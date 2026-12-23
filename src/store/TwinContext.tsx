@@ -2,10 +2,13 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   CognitivePair,
+  ConnectedSourceRecord,
   DimKey,
   LlmConfig,
   MessageThread,
   PersonRecord,
+  SourceCatalogItem,
+  TrainingTaskItem,
   TwinBias,
   TwinMindState,
   TwinRole,
@@ -14,9 +17,87 @@ import {
 import { DEFAULT_LLM_CONFIG, synthesizeTheoryOfMindWithModel } from '../services/llmProvider';
 import { generateSimulatedReply, recordSilentReply } from '../engine/replyOptimizer';
 
-const MIND_KEY = '@lokachat/twin-mind-v1';
+const MIND_KEY = '@lokachat/twin-mind-v2';
 const THREADS_KEY = '@lokachat/twin-threads-v1';
 export const DEFAULT_GOAL = 'Building a recurring-revenue exchange and verifying how institutional buyers underwrite bids';
+
+export const SOURCE_CATALOG: SourceCatalogItem[] = [
+  {
+    id: 'linkedin',
+    title: 'LinkedIn / Public Bio',
+    boost: 8,
+    placeholder: 'https://linkedin.com/in/your-profile',
+    desc: 'Collect work history, operating roles, and verified track record.',
+  },
+  {
+    id: 'x',
+    title: 'X / Public Writing',
+    boost: 7,
+    placeholder: 'https://x.com/yourhandle',
+    desc: 'Learn your voice, thesis patterns, and people you follow closely.',
+  },
+  {
+    id: 'github',
+    title: 'GitHub / Shipped Work',
+    boost: 6,
+    placeholder: 'https://github.com/yourhandle',
+    desc: 'Index repositories, technical depth, and firsthand projects.',
+  },
+  {
+    id: 'notes',
+    title: 'Personal Notes & Thesis',
+    boost: 6,
+    placeholder: 'e.g. Institutional buyers only bid once data is clean…',
+    desc: 'Import working hypotheses, deal criteria, and judgment guardrails.',
+  },
+];
+
+export const TRAINING_CATALOG: TrainingTaskItem[] = [
+  {
+    id: 'onboarding',
+    title: '3-step identity & voice setup',
+    boost: 10,
+    desc: 'Named your Twin, set your core problem, and locked message voice.',
+  },
+  {
+    id: 'tom_calibrate',
+    title: 'Calibrate Theory of Mind',
+    boost: 4,
+    desc: 'Confirm or sharpen your Twin’s live read of your unspoken focus.',
+  },
+  {
+    id: 'first_search',
+    title: 'Run a 10-check people search',
+    boost: 4,
+    desc: 'Let your Twin score real candidates against your proof criteria.',
+  },
+  {
+    id: 'auto_iterate',
+    title: 'Auto-iterate a low-match batch',
+    boost: 4,
+    desc: 'Train the Finder agent to raise ~51% matches through deeper checks.',
+  },
+  {
+    id: 'rate_candidate',
+    title: 'Rate a candidate Yes / No',
+    boost: 3,
+    desc: 'Teach your Twin which profiles truly fit your taste.',
+  },
+];
+
+export function computeSimilarity(
+  connectedSources: Record<string, ConnectedSourceRecord>,
+  completedTasks: Record<string, boolean>,
+): number {
+  let score = 54;
+  for (const src of SOURCE_CATALOG) {
+    if (connectedSources?.[src.id]?.connected) score += src.boost;
+  }
+  for (const task of TRAINING_CATALOG) {
+    if (completedTasks?.[task.id]) score += task.boost;
+  }
+  return Math.min(99, Math.max(54, score));
+}
 
 export function biasLabelOf(bias: TwinBias): string {
   return { evidence: 'Proof first', demand: 'Fast signal', owner: 'Direct owners' }[bias] || 'Proof first';
@@ -60,8 +141,10 @@ function createSeedMind(): TwinMindState {
   const role: TwinRole = 'Founder';
   const bias: TwinBias = 'evidence';
   const tone: TwinTone = 'Brief';
+  const connectedSources: Record<string, ConnectedSourceRecord> = {};
+  const completedTasks: Record<string, boolean> = {};
   return {
-    version: 1,
+    version: 2,
     onboarded: false,
     twinName,
     role,
@@ -69,6 +152,10 @@ function createSeedMind(): TwinMindState {
     bias,
     tone,
     focusDimension: '',
+    similarityPct: computeSimilarity(connectedSources, completedTasks),
+    lastSimilarityGain: '',
+    connectedSources,
+    completedTasks,
     attention: { weeks: 6, traces: 14, silences: 1, lastFlash: '' },
     hesitationInspections: [],
     liveNudge: null,
@@ -91,6 +178,9 @@ interface TwinContextValue {
   updateProfile: (patch: Partial<{ twinName: string; role: TwinRole; currentGoal: string; bias: TwinBias; tone: TwinTone }>) => void;
   updateLlmConfig: (patch: Partial<LlmConfig>) => void;
   setFocusDimension: (dim: DimKey | '') => void;
+  connectSource: (sourceId: string, rawValue: string) => void;
+  disconnectSource: (sourceId: string) => void;
+  completeTrainingTask: (taskId: string) => void;
   confirmPair: () => void;
   refinePair: (payload: { bias?: TwinBias; customText?: string; note?: string }) => void;
   recordInspectWithoutMessage: (person: PersonRecord) => void;
@@ -121,8 +211,17 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         if (!alive) return;
         if (rawMind) {
           const parsed = JSON.parse(rawMind);
-          if (parsed && parsed.version === 1) {
-            setMind({ ...createSeedMind(), ...parsed, llmConfig: { ...DEFAULT_LLM_CONFIG, ...(parsed.llmConfig || {}) } });
+          if (parsed && parsed.version === 2) {
+            const connectedSources = parsed.connectedSources || {};
+            const completedTasks = parsed.completedTasks || {};
+            setMind({
+              ...createSeedMind(),
+              ...parsed,
+              connectedSources,
+              completedTasks,
+              similarityPct: computeSimilarity(connectedSources, completedTasks),
+              llmConfig: { ...DEFAULT_LLM_CONFIG, ...(parsed.llmConfig || {}) },
+            });
           }
         }
         if (rawThreads) {
@@ -160,6 +259,8 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       const finalGoal = skipped ? prev.currentGoal : (currentGoal.trim() || DEFAULT_GOAL);
       const finalBias = skipped ? prev.bias : bias;
       const finalTone = skipped ? prev.tone : tone;
+      const completedTasks = { ...prev.completedTasks, onboarding: true };
+      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
       return {
         ...prev,
         onboarded: true,
@@ -169,6 +270,9 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         bias: finalBias,
         tone: finalTone,
         focusDimension: '',
+        completedTasks,
+        similarityPct,
+        lastSimilarityGain: `+10% similarity · now ${similarityPct}%`,
         hypothesis: finalGoal.slice(0, 108),
         cognitivePair: buildCognitivePair(finalName, finalRole, finalGoal, finalBias, finalTone),
         remembered: [`${finalName} profile: ${finalRole} · ${biasLabelOf(finalBias)} · ${finalTone}`, ...prev.remembered].slice(0, 6),
@@ -205,7 +309,6 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       return next;
     });
 
-    // If user configured a local/custom LLM, asynchronously enrich Theory of Mind inference
     if (snapshotForLlm) {
       const snap = snapshotForLlm as TwinMindState;
       if (snap.llmConfig.mode === 'custom_llm') {
@@ -233,20 +336,90 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     persistMind(prev => ({ ...prev, focusDimension: dim }));
   }, [persistMind]);
 
+  const connectSource = useCallback((sourceId: string, rawValue: string) => {
+    const src = SOURCE_CATALOG.find(s => s.id === sourceId);
+    if (!src) return;
+    persistMind(prev => {
+      const val = rawValue.trim() || src.placeholder;
+      const connectedSources: Record<string, ConnectedSourceRecord> = {
+        ...prev.connectedSources,
+        [sourceId]: { connected: true, value: val, connectedAt: Date.now() },
+      };
+      const similarityPct = computeSimilarity(connectedSources, prev.completedTasks);
+      return {
+        ...prev,
+        connectedSources,
+        similarityPct,
+        lastSimilarityGain: `+${src.boost}% from ${src.title} · now ${similarityPct}%`,
+        attention: {
+          ...prev.attention,
+          traces: prev.attention.traces + 3,
+          lastFlash: `Collected ${src.title} · similarity rose to ${similarityPct}%.`,
+        },
+        remembered: [`Authorized ${src.title} (+${src.boost}% similarity)`, ...prev.remembered].slice(0, 6),
+      };
+    });
+  }, [persistMind]);
+
+  const disconnectSource = useCallback((sourceId: string) => {
+    const src = SOURCE_CATALOG.find(s => s.id === sourceId);
+    persistMind(prev => {
+      const connectedSources = { ...prev.connectedSources };
+      delete connectedSources[sourceId];
+      const similarityPct = computeSimilarity(connectedSources, prev.completedTasks);
+      return {
+        ...prev,
+        connectedSources,
+        similarityPct,
+        lastSimilarityGain: src ? `Disconnected ${src.title} · now ${similarityPct}%` : '',
+      };
+    });
+  }, [persistMind]);
+
+  const completeTrainingTask = useCallback((taskId: string) => {
+    const task = TRAINING_CATALOG.find(t => t.id === taskId);
+    if (!task) return;
+    persistMind(prev => {
+      if (prev.completedTasks[taskId]) return prev;
+      const completedTasks = { ...prev.completedTasks, [taskId]: true };
+      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+      return {
+        ...prev,
+        completedTasks,
+        similarityPct,
+        lastSimilarityGain: `+${task.boost}% from ${task.title} · now ${similarityPct}%`,
+        attention: {
+          ...prev.attention,
+          traces: prev.attention.traces + 2,
+          lastFlash: `Trained: ${task.title} (+${task.boost}% similarity).`,
+        },
+        remembered: [`Completed training: ${task.title} (+${task.boost}%)`, ...prev.remembered].slice(0, 6),
+      };
+    });
+  }, [persistMind]);
+
   const confirmPair = useCallback(() => {
-    persistMind(prev => ({
-      ...prev,
-      attention: {
-        ...prev.attention,
-        traces: prev.attention.traces + 1,
-        lastFlash: 'Model updated → locked active Theory of Mind read.',
-      },
-      cognitivePair: {
-        ...prev.cognitivePair,
-        status: 'confirmed',
-        feedbackNote: 'Noted · Super Input locked',
-      },
-    }));
+    persistMind(prev => {
+      const wasDone = Boolean(prev.completedTasks.tom_calibrate);
+      const completedTasks = { ...prev.completedTasks, tom_calibrate: true };
+      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+      return {
+        ...prev,
+        completedTasks,
+        similarityPct,
+        lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+4% similarity · now ${similarityPct}%`,
+        attention: {
+          ...prev.attention,
+          traces: prev.attention.traces + 1,
+          lastFlash: 'Model updated → locked active Theory of Mind read.',
+        },
+        cognitivePair: {
+          ...prev.cognitivePair,
+          status: 'confirmed',
+          feedbackNote: 'Noted · Super Input locked',
+        },
+      };
+    });
   }, [persistMind]);
 
   const refinePair = useCallback(({ bias, customText, note }: { bias?: TwinBias; customText?: string; note?: string }) => {
@@ -254,10 +427,14 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       const nextBias = bias || prev.bias;
       const nextGoal = customText?.trim() || prev.currentGoal;
       const basePair = buildCognitivePair(prev.twinName, prev.role, nextGoal, nextBias, prev.tone);
+      const completedTasks = { ...prev.completedTasks, tom_calibrate: true };
+      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
       return {
         ...prev,
         bias: nextBias,
         currentGoal: nextGoal,
+        completedTasks,
+        similarityPct,
         focusDimension: bias === 'demand' ? 'contactability' : bias === 'owner' ? 'contribution' : prev.focusDimension,
         attention: {
           ...prev.attention,
@@ -321,42 +498,66 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
   const recordSearchEvent = useCallback((query: string) => {
     const clean = query.trim().replace(/\s+/g, ' ');
     const clipped = clean.length <= 92 ? clean : clean.slice(0, 92).replace(/\s+\S*$/, '') + '…';
-    persistMind(prev => ({
-      ...prev,
-      hypothesis: `Exploring: ${clipped}`,
-      hesitationInspections: [],
-      liveNudge: null,
-      attention: { ...prev.attention, traces: prev.attention.traces + 1 },
-    }));
+    persistMind(prev => {
+      const wasDone = Boolean(prev.completedTasks.first_search);
+      const completedTasks = { ...prev.completedTasks, first_search: true };
+      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+      return {
+        ...prev,
+        hypothesis: `Exploring: ${clipped}`,
+        hesitationInspections: [],
+        liveNudge: null,
+        completedTasks,
+        similarityPct,
+        lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+4% similarity · now ${similarityPct}%`,
+        attention: { ...prev.attention, traces: prev.attention.traces + 1 },
+      };
+    });
   }, [persistMind]);
 
   const recordBatchIterated = useCallback((avgMatch: number) => {
-    persistMind(prev => ({
-      ...prev,
-      attention: {
-        ...prev.attention,
-        traces: prev.attention.traces + 1,
-        lastFlash: `Auto-iterated low-match group → ${avgMatch}% avg match.`,
-      },
-      remembered: [`Auto-iterated low-match batch to ${avgMatch}% avg match`, ...prev.remembered].slice(0, 6),
-    }));
+    persistMind(prev => {
+      const wasDone = Boolean(prev.completedTasks.auto_iterate);
+      const completedTasks = { ...prev.completedTasks, auto_iterate: true };
+      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+      return {
+        ...prev,
+        completedTasks,
+        similarityPct,
+        lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+4% similarity · now ${similarityPct}%`,
+        attention: {
+          ...prev.attention,
+          traces: prev.attention.traces + 1,
+          lastFlash: `Auto-iterated low-match group → ${avgMatch}% avg match.`,
+        },
+        remembered: [`Auto-iterated low-match batch to ${avgMatch}% avg match`, ...prev.remembered].slice(0, 6),
+      };
+    });
   }, [persistMind]);
 
   const recordCandidateFeedback = useCallback((person: PersonRecord, verdict: 'yes' | 'no') => {
-    persistMind(prev => ({
-      ...prev,
-      attention: {
-        ...prev.attention,
-        traces: prev.attention.traces + 1,
-        lastFlash: verdict === 'yes'
-          ? `Model updated → favoring profiles like ${person.name}.`
-          : `Model updated → deprioritized similar to ${person.name}.`,
-      },
-      remembered: [
-        verdict === 'yes' ? `Useful match: ${person.name} (${person.organization})` : `Marked off-target: ${person.name}`,
-        ...prev.remembered,
-      ].slice(0, 6),
-    }));
+    persistMind(prev => {
+      const wasDone = Boolean(prev.completedTasks.rate_candidate);
+      const completedTasks = { ...prev.completedTasks, rate_candidate: true };
+      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+      return {
+        ...prev,
+        completedTasks,
+        similarityPct,
+        lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+3% similarity · now ${similarityPct}%`,
+        attention: {
+          ...prev.attention,
+          traces: prev.attention.traces + 1,
+          lastFlash: verdict === 'yes'
+            ? `Model updated → favoring profiles like ${person.name}.`
+            : `Model updated → deprioritized similar to ${person.name}.`,
+        },
+        remembered: [
+          verdict === 'yes' ? `Useful match: ${person.name} (${person.organization})` : `Marked off-target: ${person.name}`,
+          ...prev.remembered,
+        ].slice(0, 6),
+      };
+    });
   }, [persistMind]);
 
   const sendMessage = useCallback((person: PersonRecord, text: string) => {
@@ -435,6 +636,9 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         updateProfile,
         updateLlmConfig,
         setFocusDimension,
+        connectSource,
+        disconnectSource,
+        completeTrainingTask,
         confirmPair,
         refinePair,
         recordInspectWithoutMessage,

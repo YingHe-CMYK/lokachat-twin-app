@@ -123,9 +123,30 @@ export interface MessageThread {
 
 export interface LlmConfig {
   mode: 'local_demo' | 'custom_llm';
-  baseUrl: string;   // e.g. http://192.168.1.10:11434/v1 or https://api.your-domain.com/v1
-  model: string;     // e.g. qwen2.5:14b, llama3.3, deepseek-r1, gpt-4o-mini
-  apiKey: string;    // optional for local Ollama/vLLM
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+export interface SourceCatalogItem {
+  id: string;
+  title: string;
+  boost: number;
+  placeholder: string;
+  desc: string;
+}
+
+export interface TrainingTaskItem {
+  id: string;
+  title: string;
+  boost: number;
+  desc: string;
+}
+
+export interface ConnectedSourceRecord {
+  connected: boolean;
+  value: string;
+  connectedAt: number;
 }
 
 export interface TwinMindState {
@@ -137,6 +158,10 @@ export interface TwinMindState {
   bias: TwinBias;
   tone: TwinTone;
   focusDimension: DimKey | '';
+  similarityPct: number;
+  lastSimilarityGain: string;
+  connectedSources: Record<string, ConnectedSourceRecord>;
+  completedTasks: Record<string, boolean>;
   attention: {
     weeks: number;
     traces: number;

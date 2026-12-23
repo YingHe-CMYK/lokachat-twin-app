@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -68,6 +69,11 @@ export default function OnboardingScreen() {
 
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
           <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+            {/* Cartoon 1:1 Twin Mascot */}
+            <View style={styles.mascotWrap}>
+              <Image source={require('../assets/twin-mascot.png')} style={styles.mascotImg} resizeMode="contain" />
+            </View>
+
             {/* Step Progress */}
             <View style={styles.progressRow}>
               <View style={styles.dotsRow}>
@@ -248,13 +254,15 @@ const styles = StyleSheet.create({
   brandSub: { fontSize: 14, color: Colors.inkTertiary },
   scrollContent: {
     paddingHorizontal: 20,
-    paddingTop: 22,
+    paddingTop: 12,
     paddingBottom: 40,
     maxWidth: 560,
     width: '100%',
     alignSelf: 'center',
     gap: 14,
   },
+  mascotWrap: { alignItems: 'center', marginBottom: -4 },
+  mascotImg: { width: 88, height: 88 },
   progressRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   dotsRow: { flexDirection: 'row', gap: 6 },
   dot: { width: 28, height: 4, borderRadius: 99, backgroundColor: 'rgba(22, 50, 79, 0.14)' },

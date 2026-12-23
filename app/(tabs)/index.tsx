@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -16,15 +17,16 @@ import { Colors, Radii, Shadows } from '../../src/theme/tokens';
 import { biasLabelOf, useTwin } from '../../src/store/TwinContext';
 import { PEOPLE_CORPUS } from '../../src/data/peopleCorpus';
 import { scorePeopleSearch } from '../../src/engine/scoringEngine';
-import { DimKey, TwinBias, TwinRole, TwinTone } from '../../src/types/twin';
+import { DimKey, TwinBias } from '../../src/types/twin';
 import { ScoutCandidateCard } from '../../src/components/ScoutCandidateCard';
+import { TwinGrowthModal } from '../../src/components/TwinGrowthModal';
 
 const FUTURE_AGENTS = {
   cashflow: {
     name: 'Cashflow Exchange',
     badge: 'Coming next',
     desc: 'Underwrite recurring-revenue cash flows, compare institutional buyer bids, and verify cohort terms using the same 10-question proof engine.',
-    reuse: 'Reuses your Twin’s working hypothesis and proof-first bias with zero setup.',
+    reuse: 'Reuses your Twin’s similarity profile and proof-first bias with zero setup.',
   },
   lokaworld: {
     name: 'LokaWorld',
@@ -34,13 +36,26 @@ const FUTURE_AGENTS = {
   },
 };
 
-const ROLES: TwinRole[] = ['Founder', 'Investor', 'Operator', 'Researcher'];
 const BIASES: { id: TwinBias; label: string }[] = [
   { id: 'evidence', label: 'Proof first' },
   { id: 'demand', label: 'Fast signal' },
   { id: 'owner', label: 'Direct owners' },
 ];
-const TONES: TwinTone[] = ['Brief', 'Warm', 'Direct'];
+
+const HOME_SUGGESTIONS = [
+  {
+    label: 'Compare Pipe founder & KSD Capital buyer underwriting',
+    query: 'Find cash-flow and recurring-revenue exchange founders who unlocked institutional bids, with buyer counterparty verification.',
+  },
+  {
+    label: 'Check real cohort terms behind your 2 paused profiles',
+    query: 'Find investors who fund customer acquisition with repayment tied to subscription revenue.',
+  },
+  {
+    label: 'Find AI infra engineers who shipped inference at scale',
+    query: 'Hiring a founding AI infrastructure engineer who shipped inference systems at scale',
+  },
+];
 
 export default function TwinHomeScreen() {
   const router = useRouter();
@@ -64,20 +79,19 @@ export default function TwinHomeScreen() {
   const [roundTrail, setRoundTrail] = useState<string[]>([]);
   const [feedbackMap, setFeedbackMap] = useState<Record<string, 'yes' | 'no'>>({});
 
-  const [tuneOpen, setTuneOpen] = useState(false);
-  const [tuneName, setTuneName] = useState(mind.twinName);
-  const [tuneRole, setTuneRole] = useState<TwinRole>(mind.role);
-  const [tuneBias, setTuneBias] = useState<TwinBias>(mind.bias);
-  const [tuneTone, setTuneTone] = useState<TwinTone>(mind.tone);
-  const [tuneGoal, setTuneGoal] = useState(mind.currentGoal);
-
+  const [twinModalOpen, setTwinModalOpen] = useState(false);
+  const [tomDrawerOpen, setTomDrawerOpen] = useState(false);
   const [pairOffOpen, setPairOffOpen] = useState(false);
   const [pairCustom, setPairCustom] = useState('');
+  const [lensMenuOpen, setLensMenuOpen] = useState(false);
+  const [peopleGridOpen, setPeopleGridOpen] = useState(false);
   const [previewAgent, setPreviewAgent] = useState<'cashflow' | 'lokaworld' | null>(null);
 
   const tapHaptic = () => {
     if (Platform.OS !== 'web') Haptics.selectionAsync().catch(() => {});
   };
+
+  const sim = mind.similarityPct || 64;
 
   const scored = useMemo(() => {
     if (!activeQuery) return null;
@@ -94,7 +108,8 @@ export default function TwinHomeScreen() {
     if (!clean) return;
     tapHaptic();
     setPreviewAgent(null);
-    setTuneOpen(false);
+    setTomDrawerOpen(false);
+    setLensMenuOpen(false);
     setInputQuery(clean);
     setActiveQuery(clean);
     setIterationRound(1);
@@ -130,24 +145,6 @@ export default function TwinHomeScreen() {
     setRoundTrail([`Round 1: ${r1.lowBatchAvgPct}%`]);
   };
 
-  const openTune = () => {
-    tapHaptic();
-    if (!tuneOpen) {
-      setTuneName(mind.twinName);
-      setTuneRole(mind.role);
-      setTuneBias(mind.bias);
-      setTuneTone(mind.tone);
-      setTuneGoal(mind.currentGoal);
-    }
-    setTuneOpen(v => !v);
-  };
-
-  const saveTune = () => {
-    tapHaptic();
-    updateProfile({ twinName: tuneName, role: tuneRole, bias: tuneBias, tone: tuneTone, currentGoal: tuneGoal });
-    setTuneOpen(false);
-  };
-
   const handleFocusDim = (dim: DimKey) => {
     setFocusDimension(mind.focusDimension === dim ? '' : dim);
   };
@@ -158,13 +155,17 @@ export default function TwinHomeScreen() {
   return (
     <LinearGradient colors={[Colors.bgStart, Colors.bgMid, Colors.bgEnd]} style={styles.gradient}>
       <SafeAreaView edges={['top']} style={styles.safe}>
-        {/* Sticky Minimal Header */}
+        {/* Ultra-clean Sticky Topbar (Zero left sidebar, LokaChat palette) */}
         <View style={styles.topbar}>
-          <View style={styles.brandRow}>
+          <Pressable
+            onPress={() => { tapHaptic(); setTwinModalOpen(true); }}
+            style={styles.brandRow}
+            accessibilityLabel={`Open ${mind.twinName} similarity and authorizations`}
+          >
             <View style={styles.pulseDot} />
             <Text style={styles.brandName}>{mind.twinName}</Text>
             <Text style={styles.brandSub}>· LokaChat</Text>
-          </View>
+          </Pressable>
           {activeQuery ? (
             <Pressable
               onPress={() => { tapHaptic(); setActiveQuery(''); setInputQuery(''); }}
@@ -173,40 +174,156 @@ export default function TwinHomeScreen() {
               <Text style={styles.newSearchText}>← Home</Text>
             </Pressable>
           ) : (
-            <Text style={styles.modelPill}>
-              {mind.llmConfig.mode === 'custom_llm' ? `LLM · ${mind.llmConfig.model}` : 'On-device ready'}
-            </Text>
+            <Pressable
+              onPress={() => { tapHaptic(); router.push('/(tabs)/brain'); }}
+              style={styles.modelPillBtn}
+            >
+              <Text style={styles.modelPill}>
+                {mind.llmConfig.mode === 'custom_llm' ? `LLM · ${mind.llmConfig.model}` : 'On-device'}
+              </Text>
+            </Pressable>
           )}
         </View>
 
         <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-          {/* Persistent Top 1:1 Identity + Live Attention Pulse Bar */}
-          <View style={styles.pulseCard}>
-            <View style={styles.pulseTopRow}>
-              <View style={styles.pulseAvatar}>
-                <Text style={styles.pulseAvatarText}>{mind.twinName.slice(0, 1).toUpperCase()}</Text>
+          {/* WorkBuddy-Inspired Centered Title on Home */}
+          {!activeQuery && (
+            <View style={styles.titleBlock}>
+              <Text style={styles.titleText}>
+                {mind.twinName}, <Text style={styles.titleAccent}>I’ve got this</Text>
+              </Text>
+            </View>
+          )}
+
+          {/* WorkBuddy Stage: Capability Pills + Peeking Cartoon Twin on Right Edge + Double-Layer Composer */}
+          <View style={styles.stageBox}>
+            <View style={styles.topRail}>
+              <View style={styles.skillPills}>
+                <Pressable
+                  onPress={() => { tapHaptic(); setPreviewAgent(null); }}
+                  style={[styles.agentPill, styles.agentPillLive]}
+                >
+                  <View style={styles.agentLiveDot} />
+                  <Text style={styles.agentPillLiveText}>Find people</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => { tapHaptic(); setPreviewAgent(p => (p === 'cashflow' ? null : 'cashflow')); }}
+                  style={[styles.agentPill, previewAgent === 'cashflow' && styles.agentPillSelected]}
+                >
+                  <Text style={styles.agentPillText}>Cashflow Exchange</Text>
+                  <Text style={styles.agentNextTag}>Next</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => { tapHaptic(); setPreviewAgent(p => (p === 'lokaworld' ? null : 'lokaworld')); }}
+                  style={[styles.agentPill, previewAgent === 'lokaworld' && styles.agentPillSelected]}
+                >
+                  <Text style={styles.agentPillText}>LokaWorld</Text>
+                  <Text style={styles.agentNextTag}>Next</Text>
+                </Pressable>
               </View>
-              <View style={{ flex: 1, gap: 3 }}>
-                <View style={styles.pulseMetaRow}>
-                  <Text style={styles.pulseName}>{mind.twinName}</Text>
-                  <Text style={styles.pulseSep}>·</Text>
-                  <Text style={styles.pulseSub}>{mind.role}</Text>
-                  <Text style={styles.pulseSep}>·</Text>
-                  <Text style={styles.pulseSub}>{biasLabelOf(mind.bias)}</Text>
+
+              {/* Peeking Cartoon Twin Mascot perched on top-right edge of composer */}
+              <Pressable
+                onPress={() => { tapHaptic(); setTwinModalOpen(true); }}
+                style={styles.twinPeeker}
+                accessibilityLabel={`Open ${mind.twinName} ${sim}% similarity and authorizations`}
+                testID="twin-peeker-btn"
+              >
+                <Image
+                  source={require('../../assets/twin-mascot.png')}
+                  style={styles.peekerMascot}
+                  resizeMode="contain"
+                />
+                <View style={styles.simBubble}>
+                  <Text style={styles.simBubbleText}>{sim}%</Text>
                 </View>
-                <View style={styles.liveTag}>
-                  <View style={styles.liveTinyDot} />
-                  <Text style={styles.liveTagText} numberOfLines={1}>
-                    Watching · {mind.attention.weeks}w · {mind.attention.traces} traces · {mind.attention.silences} silence
-                  </Text>
-                </View>
-                <Text style={styles.pulseGoal} numberOfLines={2}>
-                  {mind.attention.lastFlash || mind.currentGoal}
-                </Text>
-              </View>
-              <Pressable onPress={openTune} style={styles.tuneBtn}>
-                <Text style={styles.tuneBtnText}>{tuneOpen ? 'Done' : 'Tune'}</Text>
               </Pressable>
+            </View>
+
+            {/* Double-Layer Rounded Main Composer */}
+            <View style={styles.composerShell}>
+              <View style={styles.composerMain}>
+                <TextInput
+                  value={inputQuery}
+                  onChangeText={setInputQuery}
+                  placeholder={`What are you trying to solve today? Ask ${mind.twinName} to find & verify people…`}
+                  placeholderTextColor={Colors.inkTertiary}
+                  multiline
+                  style={styles.composerInput}
+                  onSubmitEditing={() => runSearch(inputQuery)}
+                />
+                <View style={styles.composerToolbar}>
+                  <Pressable
+                    onPress={() => { tapHaptic(); setTwinModalOpen(true); }}
+                    style={styles.plusBtn}
+                    accessibilityLabel="Add links and authorizations"
+                  >
+                    <Text style={styles.plusText}>+</Text>
+                  </Pressable>
+
+                  <View style={styles.toolbarRight}>
+                    <Pressable
+                      onPress={() => { tapHaptic(); setLensMenuOpen(v => !v); }}
+                      style={styles.lensBtn}
+                    >
+                      <Text style={styles.lensBtnText}>◆ {biasLabelOf(mind.bias)} ▾</Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => runSearch(inputQuery)}
+                      style={styles.sendCircle}
+                      accessibilityLabel="Find people"
+                    >
+                      <Text style={styles.sendArrow}>↑</Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                {/* Inline Lens Popover */}
+                {lensMenuOpen && (
+                  <View style={styles.lensMenu}>
+                    {BIASES.map(b => (
+                      <Pressable
+                        key={b.id}
+                        onPress={() => {
+                          tapHaptic();
+                          updateProfile({ bias: b.id });
+                          setLensMenuOpen(false);
+                        }}
+                        style={[styles.lensOpt, mind.bias === b.id && styles.lensOptActive]}
+                      >
+                        <Text style={[styles.lensOptText, mind.bias === b.id && styles.lensOptTextActive]}>
+                          {b.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+              </View>
+
+              {/* Subtle Integrated Bottom Strip: Similarity % + Persistent Attention toggle */}
+              <View style={styles.composerSubbar}>
+                <Pressable
+                  onPress={() => { tapHaptic(); setTwinModalOpen(true); }}
+                  style={styles.subItem}
+                >
+                  <View style={styles.liveTinyDot} />
+                  <Text style={styles.subSimText}>
+                    <Text style={styles.subSimStrong}>{mind.twinName}</Text> · {sim}% similar to you ▾
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => { tapHaptic(); setTomDrawerOpen(v => !v); }}
+                  style={styles.subItem}
+                >
+                  <Text style={styles.subAttText}>
+                    Watching · {mind.attention.weeks}w · {mind.attention.traces} traces · {mind.attention.silences} silence ▾
+                  </Text>
+                </Pressable>
+              </View>
             </View>
 
             {/* Live Silent-Trigger Theory of Mind Nudge */}
@@ -227,123 +344,8 @@ export default function TwinHomeScreen() {
               </View>
             )}
 
-            {/* Inline Quick Tune Panel */}
-            {tuneOpen && (
-              <View style={styles.tunePanel}>
-                <Text style={styles.tuneLabel}>Twin name &amp; role</Text>
-                <TextInput value={tuneName} onChangeText={setTuneName} style={styles.tuneInput} maxLength={24} />
-                <View style={styles.pillsWrap}>
-                  {ROLES.map(r => (
-                    <Pressable key={r} onPress={() => setTuneRole(r)} style={[styles.chipSm, tuneRole === r && styles.chipSmActive]}>
-                      <Text style={[styles.chipSmText, tuneRole === r && styles.textWhite]}>{r}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-                <Text style={styles.tuneLabel}>Judgment &amp; tone</Text>
-                <View style={styles.pillsWrap}>
-                  {BIASES.map(b => (
-                    <Pressable key={b.id} onPress={() => setTuneBias(b.id)} style={[styles.chipSm, tuneBias === b.id && styles.chipSmActive]}>
-                      <Text style={[styles.chipSmText, tuneBias === b.id && styles.textWhite]}>{b.label}</Text>
-                    </Pressable>
-                  ))}
-                  {TONES.map(t => (
-                    <Pressable key={t} onPress={() => setTuneTone(t)} style={[styles.chipSm, tuneTone === t && styles.chipSmActive]}>
-                      <Text style={[styles.chipSmText, tuneTone === t && styles.textWhite]}>{t}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-                <Text style={styles.tuneLabel}>Current focus</Text>
-                <View style={styles.tuneGoalRow}>
-                  <TextInput value={tuneGoal} onChangeText={setTuneGoal} style={[styles.tuneInput, { flex: 1 }]} />
-                  <Pressable onPress={saveTune} style={styles.saveBtn}>
-                    <Text style={styles.saveBtnText}>Update</Text>
-                  </Pressable>
-                </View>
-              </View>
-            )}
-          </View>
-
-          {/* Home Hero (only on Home state) */}
-          {!activeQuery && (
-            <View style={styles.heroWrap}>
-              <Text style={styles.heroTitle}>
-                {mind.twinName} finds people who’ve <Text style={styles.heroAccent}>solved this before</Text>
-              </Text>
-              <Text style={styles.heroSub}>
-                Persistent attention watches long-horizon signals; Theory of Mind reads what you’re testing. Your Finder agent scores 10 checks and iterates automatically.
-              </Text>
-            </View>
-          )}
-
-          {/* Persistent Centered SCOUT Composer + 3 Multi-Agent Pills */}
-          <View style={styles.composerWrap}>
-            <View style={styles.composerCard}>
-              <TextInput
-                value={inputQuery}
-                onChangeText={setInputQuery}
-                placeholder="We have sellers on our marketplace, but no buyers yet. Who’s solved this?"
-                placeholderTextColor={Colors.inkTertiary}
-                multiline
-                style={styles.composerInput}
-                onSubmitEditing={() => runSearch(inputQuery)}
-              />
-              <View style={styles.composerFoot}>
-                <Text style={styles.composerHint}>10-question cross-verification · {mind.twinName}’s Super Input</Text>
-                <Pressable onPress={() => runSearch(inputQuery)} style={styles.findBtn}>
-                  <Text style={styles.findBtnText}>Find people ↑</Text>
-                </Pressable>
-              </View>
-            </View>
-
-            {/* 3 Clean Capability Pills: Find people (Live) + Cashflow Exchange (Next) + LokaWorld (Next) */}
-            <View style={styles.agentPillsRow}>
-              <Pressable
-                onPress={() => { tapHaptic(); setPreviewAgent(null); }}
-                style={[styles.agentPill, styles.agentPillLive]}
-              >
-                <View style={styles.agentLiveDot} />
-                <Text style={styles.agentPillLiveText}>Find people</Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => { tapHaptic(); setPreviewAgent(p => (p === 'cashflow' ? null : 'cashflow')); }}
-                style={[styles.agentPill, previewAgent === 'cashflow' && styles.agentPillSelected]}
-              >
-                <Text style={styles.agentPillText}>Cashflow Exchange</Text>
-                <Text style={styles.agentNextTag}>Next</Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => { tapHaptic(); setPreviewAgent(p => (p === 'lokaworld' ? null : 'lokaworld')); }}
-                style={[styles.agentPill, previewAgent === 'lokaworld' && styles.agentPillSelected]}
-              >
-                <Text style={styles.agentPillText}>LokaWorld</Text>
-                <Text style={styles.agentNextTag}>Next</Text>
-              </Pressable>
-            </View>
-
-            {previewAgent && (
-              <View style={styles.previewCard}>
-                <View style={styles.previewHead}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <Text style={styles.previewTitle}>{FUTURE_AGENTS[previewAgent].name}</Text>
-                    <View style={styles.previewBadge}>
-                      <Text style={styles.previewBadgeText}>{FUTURE_AGENTS[previewAgent].badge}</Text>
-                    </View>
-                  </View>
-                  <Pressable onPress={() => setPreviewAgent(null)}>
-                    <Text style={styles.previewClose}>×</Text>
-                  </Pressable>
-                </View>
-                <Text style={styles.previewDesc}>{FUTURE_AGENTS[previewAgent].desc}</Text>
-                <Text style={styles.previewReuse}>{FUTURE_AGENTS[previewAgent].reuse}</Text>
-              </View>
-            )}
-          </View>
-
-          {/* HOME STATE: Cognitive Dual Card + Curated People to Meet */}
-          {!activeQuery ? (
-            <>
+            {/* Expandable Persistent Attention × Theory of Mind Super Input Panel */}
+            {tomDrawerOpen && (
               <View style={styles.tomCard}>
                 <View style={styles.tomLayer}>
                   <Text style={styles.tomObsLabel}>{mind.cognitivePair.observedLabel}</Text>
@@ -366,7 +368,7 @@ export default function TwinHomeScreen() {
                   <View style={styles.tomCalRow}>
                     <Pressable onPress={() => { tapHaptic(); confirmPair(); setPairOffOpen(false); }}>
                       <Text style={[styles.tomCalText, mind.cognitivePair.status === 'confirmed' && styles.tomCalDone]}>
-                        Sharp
+                        Sharp (+4%)
                       </Text>
                     </Pressable>
                     <Text style={styles.pulseSep}>·</Text>
@@ -416,48 +418,95 @@ export default function TwinHomeScreen() {
                   </View>
                 )}
               </View>
+            )}
 
-              {/* Original SCOUT Curated People to Meet */}
-              <View style={styles.peopleSection}>
-                <View style={styles.peopleHead}>
-                  <Text style={styles.peopleTitle}>People to meet</Text>
-                  <Text style={styles.peopleCount}>Curated by {mind.twinName}</Text>
+            {/* Next Agent Preview Card (Cashflow Exchange / LokaWorld) */}
+            {previewAgent && (
+              <View style={styles.previewCard}>
+                <View style={styles.previewHead}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={styles.previewTitle}>{FUTURE_AGENTS[previewAgent].name}</Text>
+                    <View style={styles.previewBadge}>
+                      <Text style={styles.previewBadgeText}>{FUTURE_AGENTS[previewAgent].badge}</Text>
+                    </View>
+                  </View>
+                  <Pressable onPress={() => setPreviewAgent(null)}>
+                    <Text style={styles.previewClose}>×</Text>
+                  </Pressable>
                 </View>
-                <View style={styles.peopleGrid}>
-                  {PEOPLE_CORPUS.slice(0, 9).map(p => {
-                    const t = threads.find(th => th.candidateKey === p.key && th.messages.length > 0);
-                    return (
-                      <View key={p.key} style={styles.miniCard}>
-                        <View style={styles.miniTop}>
-                          <View style={styles.miniAvatar}>
-                            <Text style={styles.miniAvatarText}>
-                              {p.name.split(' ').map(s => s[0]).slice(0, 2).join('')}
-                            </Text>
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.miniName} numberOfLines={1}>{p.name}</Text>
-                            <Text style={styles.miniRole} numberOfLines={1}>{p.role} · {p.organization}</Text>
-                          </View>
-                        </View>
-                        <Text style={styles.miniBio} numberOfLines={3}>{p.bio}</Text>
-                        <View style={styles.miniFoot}>
-                          <Pressable
-                            onPress={() => {
-                              tapHaptic();
-                              if (t) router.push('/(tabs)/messages');
-                              else runSearch(`${p.name} ${p.organization} ${p.topicLabel}`);
-                            }}
-                          >
-                            <Text style={[styles.miniMsgText, t && styles.txtVerified]}>
-                              {t ? (t.status === 'replied' ? 'Replied →' : 'Sent →') : 'Inspect & score →'}
-                            </Text>
-                          </Pressable>
-                        </View>
-                      </View>
-                    );
-                  })}
-                </View>
+                <Text style={styles.previewDesc}>{FUTURE_AGENTS[previewAgent].desc}</Text>
+                <Text style={styles.previewReuse}>{FUTURE_AGENTS[previewAgent].reuse}</Text>
               </View>
+            )}
+          </View>
+
+          {/* HOME STATE: WorkBuddy-Style Clean Suggestion Pills + Expandable Curated 9 People */}
+          {!activeQuery ? (
+            <>
+              <View style={styles.suggestionsList}>
+                {HOME_SUGGESTIONS.map((s, idx) => (
+                  <Pressable
+                    key={idx}
+                    onPress={() => runSearch(s.query)}
+                    style={styles.suggestPill}
+                  >
+                    <Text style={styles.suggestText}>{s.label}</Text>
+                    <Text style={styles.suggestArrow}>↗</Text>
+                  </Pressable>
+                ))}
+                <Pressable
+                  onPress={() => { tapHaptic(); setPeopleGridOpen(v => !v); }}
+                  style={[styles.suggestPill, styles.suggestPillSubtle]}
+                >
+                  <Text style={styles.suggestTextSubtle}>
+                    {peopleGridOpen ? 'Hide curated 9 people' : `Browse 9 people curated by ${mind.twinName}`}
+                  </Text>
+                  <Text style={styles.suggestArrow}>{peopleGridOpen ? '↑' : '↗'}</Text>
+                </Pressable>
+              </View>
+
+              {peopleGridOpen && (
+                <View style={styles.peopleSection}>
+                  <View style={styles.peopleHead}>
+                    <Text style={styles.peopleTitle}>People to meet</Text>
+                    <Text style={styles.peopleCount}>1–9 curated by {mind.twinName}</Text>
+                  </View>
+                  <View style={styles.peopleGrid}>
+                    {PEOPLE_CORPUS.slice(0, 9).map(p => {
+                      const t = threads.find(th => th.candidateKey === p.key && th.messages.length > 0);
+                      return (
+                        <View key={p.key} style={styles.miniCard}>
+                          <View style={styles.miniTop}>
+                            <View style={styles.miniAvatar}>
+                              <Text style={styles.miniAvatarText}>
+                                {p.name.split(' ').map(s => s[0]).slice(0, 2).join('')}
+                              </Text>
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.miniName} numberOfLines={1}>{p.name}</Text>
+                              <Text style={styles.miniRole} numberOfLines={1}>{p.role} · {p.organization}</Text>
+                            </View>
+                          </View>
+                          <Text style={styles.miniBio} numberOfLines={3}>{p.bio}</Text>
+                          <View style={styles.miniFoot}>
+                            <Pressable
+                              onPress={() => {
+                                tapHaptic();
+                                if (t) router.push('/(tabs)/messages');
+                                else runSearch(`${p.name} ${p.organization} ${p.topicLabel}`);
+                              }}
+                            >
+                              <Text style={[styles.miniMsgText, t && styles.txtVerified]}>
+                                {t ? (t.status === 'replied' ? 'Replied →' : 'Sent →') : 'Inspect & score →'}
+                              </Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
             </>
           ) : scored ? (
             /* RESULTS STATE: Original SCOUT Spacious Cards + 10-Check Score + 1-Click Auto-Iterate */
@@ -487,7 +536,6 @@ export default function TwinHomeScreen() {
                 />
               ))}
 
-              {/* Low-Match Group + 1-Click Auto-Iterate Banner */}
               {lowBatch.length > 0 && (
                 <>
                   <View style={[styles.iterBanner, iterationRound >= 3 && styles.iterBannerRaised]}>
@@ -550,6 +598,9 @@ export default function TwinHomeScreen() {
             </View>
           ) : null}
         </ScrollView>
+
+        {/* WorkBuddy Fig 2 Inspired 1:1 Twin Growth, Similarity & Authorizations Modal */}
+        <TwinGrowthModal visible={twinModalOpen} onClose={() => setTwinModalOpen(false)} />
       </SafeAreaView>
     </LinearGradient>
   );
@@ -568,13 +619,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: Colors.hairline,
   },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 4 },
   pulseDot: { width: 8, height: 8, borderRadius: 99, backgroundColor: Colors.verified },
   brandName: { fontSize: 15, fontWeight: '700', color: Colors.inkPrimary },
   brandSub: { fontSize: 13.5, color: Colors.inkTertiary },
-  modelPill: {
-    fontSize: 11.5,
-    color: Colors.inkSecondary,
+  modelPillBtn: {
     backgroundColor: Colors.surfacePure,
     paddingHorizontal: 10,
     paddingVertical: 4,
@@ -582,6 +631,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.hairline,
   },
+  modelPill: { fontSize: 11.5, color: Colors.inkSecondary, fontWeight: '500' },
   newSearchBtn: {
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -593,56 +643,171 @@ const styles = StyleSheet.create({
   newSearchText: { fontSize: 12.5, fontWeight: '600', color: Colors.inkPrimary },
   scrollContent: {
     paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 42,
+    paddingTop: 22,
+    paddingBottom: 44,
     maxWidth: 780,
     width: '100%',
     alignSelf: 'center',
     gap: 18,
   },
-  pulseCard: {
-    backgroundColor: 'rgba(255,255,255,0.88)',
-    borderRadius: 18,
+  titleBlock: { alignItems: 'center', marginBottom: 2 },
+  titleText: {
+    fontSize: 30,
+    fontWeight: '700',
+    letterSpacing: -0.7,
+    color: Colors.inkPrimary,
+    textAlign: 'center',
+  },
+  titleAccent: { color: Colors.editorial },
+  stageBox: { gap: 10 },
+  topRail: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 2,
+    marginBottom: -22,
+    zIndex: 4,
+  },
+  skillPills: {
+    flex: 1,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingBottom: 22,
+  },
+  agentPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    backgroundColor: 'rgba(255,255,255,0.82)',
     borderWidth: 1,
     borderColor: Colors.hairline,
-    padding: 13,
-    gap: 10,
-    ...Shadows.card,
   },
-  pulseTopRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
-  pulseAvatar: {
+  agentPillLive: { backgroundColor: Colors.navy, borderColor: Colors.navy },
+  agentPillSelected: { backgroundColor: Colors.surfacePure, borderColor: Colors.navy },
+  agentLiveDot: { width: 6, height: 6, borderRadius: 99, backgroundColor: '#5EEAD4' },
+  agentPillLiveText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
+  agentPillText: { color: Colors.inkSecondary, fontSize: 12, fontWeight: '500' },
+  agentNextTag: { fontSize: 10, color: Colors.inkMuted, fontWeight: '600' },
+  twinPeeker: {
+    position: 'relative',
+    width: 72,
+    height: 76,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    marginRight: 4,
+  },
+  peekerMascot: { width: 68, height: 74 },
+  simBubble: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    zIndex: 10,
+    backgroundColor: Colors.verified,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: Radii.pill,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+  simBubbleText: { color: '#FFFFFF', fontSize: 10.5, fontWeight: '800' },
+  composerShell: {
+    zIndex: 5,
+    backgroundColor: '#EDF3FA',
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: 'rgba(22, 50, 79, 0.11)',
+    ...Shadows.composer,
+  },
+  composerMain: {
+    backgroundColor: Colors.surfacePure,
+    borderRadius: 23,
+    paddingHorizontal: 16,
+    paddingTop: 15,
+    paddingBottom: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(17, 34, 54, 0.06)',
+    gap: 10,
+  },
+  composerInput: {
+    fontSize: 15,
+    lineHeight: 22,
+    color: Colors.inkPrimary,
+    minHeight: 72,
+    paddingTop: 2,
+    paddingBottom: 6,
+    textAlignVertical: 'top',
+  },
+  composerToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  plusBtn: {
     width: 34,
     height: 34,
+    borderRadius: 99,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: Colors.surfaceSubtle,
+  },
+  plusText: { fontSize: 20, color: Colors.inkSecondary, lineHeight: 22 },
+  toolbarRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  lensBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+  },
+  lensBtnText: { fontSize: 12.5, fontWeight: '600', color: Colors.inkSecondary },
+  lensMenu: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: Colors.hairline,
+  },
+  lensOpt: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.surfaceSubtle,
+  },
+  lensOptActive: { backgroundColor: Colors.navy },
+  lensOptText: { fontSize: 12, fontWeight: '500', color: Colors.inkSecondary },
+  lensOptTextActive: { color: '#FFFFFF', fontWeight: '600' },
+  sendCircle: {
+    width: 36,
+    height: 36,
     borderRadius: 99,
     backgroundColor: Colors.navy,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 2,
   },
-  pulseAvatarText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
-  pulseMetaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 },
-  pulseName: { fontSize: 13.5, fontWeight: '700', color: Colors.inkPrimary },
-  pulseSep: { color: Colors.inkMuted, fontSize: 12 },
-  pulseSub: { fontSize: 12.5, color: Colors.inkSecondary },
-  liveTag: {
-    alignSelf: 'flex-start',
+  sendArrow: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  composerSubbar: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    gap: 5,
+  },
+  subItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: Colors.verifiedBg,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: Radii.pill,
+    gap: 6,
+    paddingVertical: 2,
   },
   liveTinyDot: { width: 6, height: 6, borderRadius: 99, backgroundColor: Colors.verified },
-  liveTagText: { fontSize: 11, fontWeight: '600', color: Colors.verified },
-  pulseGoal: { fontSize: 12.5, color: Colors.inkTertiary, lineHeight: 17 },
-  tuneBtn: { paddingHorizontal: 8, paddingVertical: 5 },
-  tuneBtnText: { fontSize: 12.5, fontWeight: '600', color: Colors.editorial },
+  subSimText: { fontSize: 12.5, color: Colors.inkPrimary },
+  subSimStrong: { fontWeight: '700', color: Colors.navy },
+  subAttText: { fontSize: 12, fontWeight: '600', color: Colors.verified },
   nudgeBox: {
-    backgroundColor: Colors.surfaceSubtle,
-    borderRadius: 12,
-    padding: 11,
+    backgroundColor: 'rgba(255,255,255,0.9)',
+    borderRadius: 14,
+    padding: 12,
     gap: 7,
     borderWidth: 1,
     borderColor: Colors.hairline,
@@ -652,8 +817,33 @@ const styles = StyleSheet.create({
   nudgeActions: { flexDirection: 'row', gap: 14 },
   nudgeAccept: { fontSize: 12.5, fontWeight: '700', color: Colors.editorial },
   nudgeDismiss: { fontSize: 12.5, color: Colors.inkTertiary },
-  tunePanel: { borderTopWidth: 1, borderTopColor: Colors.hairline, paddingTop: 11, gap: 9 },
-  tuneLabel: { fontSize: 11.5, fontWeight: '600', color: Colors.inkTertiary },
+  tomCard: {
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: Colors.hairline,
+    padding: 16,
+    gap: 11,
+    ...Shadows.card,
+  },
+  tomLayer: { gap: 4 },
+  tomLayerBorder: { borderTopWidth: 1, borderTopColor: Colors.hairline, paddingTop: 10 },
+  tomObsLabel: { fontSize: 11.5, fontWeight: '600', color: Colors.inkTertiary },
+  tomObsText: { fontSize: 13, lineHeight: 19, color: Colors.inkSecondary },
+  tomInfLabel: { fontSize: 11.5, fontWeight: '600', color: Colors.editorial },
+  tomInfText: { fontSize: 14.5, lineHeight: 21, fontWeight: '500', color: Colors.inkPrimary },
+  tomFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 2 },
+  deployBtn: { backgroundColor: Colors.navy, paddingHorizontal: 15, paddingVertical: 9, borderRadius: Radii.pill },
+  deployBtnText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '600' },
+  tomCalRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  tomCalText: { fontSize: 12.5, color: Colors.inkSecondary, fontWeight: '500' },
+  tomCalDone: { color: Colors.verified, fontWeight: '700' },
+  pulseSep: { color: Colors.inkMuted, fontSize: 12 },
+  offPanel: { borderTopWidth: 1, borderTopColor: Colors.hairline, paddingTop: 11, gap: 9 },
+  pillsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chipSm: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: Radii.pill, backgroundColor: Colors.surfaceSubtle },
+  chipSmText: { fontSize: 12, fontWeight: '500', color: Colors.inkPrimary },
+  tuneGoalRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   tuneInput: {
     backgroundColor: Colors.surfaceSoft,
     borderWidth: 1,
@@ -664,71 +854,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: Colors.inkPrimary,
   },
-  pillsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  chipSm: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: Radii.pill, backgroundColor: Colors.surfaceSubtle },
-  chipSmActive: { backgroundColor: Colors.navy },
-  chipSmText: { fontSize: 12, fontWeight: '500', color: Colors.inkPrimary },
-  textWhite: { color: '#FFFFFF' },
-  tuneGoalRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   saveBtn: { backgroundColor: Colors.navy, paddingHorizontal: 14, paddingVertical: 9, borderRadius: Radii.pill },
   saveBtnText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '600' },
-  heroWrap: { alignItems: 'center', gap: 8, paddingHorizontal: 6 },
-  heroTitle: {
-    fontSize: 28,
-    fontWeight: '700',
-    textAlign: 'center',
-    letterSpacing: -0.6,
-    lineHeight: 34,
-    color: Colors.inkPrimary,
-  },
-  heroAccent: { color: Colors.editorial },
-  heroSub: { fontSize: 13.5, lineHeight: 20, color: Colors.inkSecondary, textAlign: 'center' },
-  composerWrap: { gap: 10 },
-  composerCard: {
-    backgroundColor: Colors.surfacePure,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: Colors.hairlineStrong,
-    padding: 15,
-    gap: 10,
-    ...Shadows.composer,
-  },
-  composerInput: {
-    fontSize: 15,
-    lineHeight: 22,
-    color: Colors.inkPrimary,
-    minHeight: 66,
-    paddingVertical: 4,
-    textAlignVertical: 'top',
-  },
-  composerFoot: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  composerHint: { fontSize: 11.5, color: Colors.inkTertiary, flex: 1 },
-  findBtn: { backgroundColor: Colors.navy, paddingHorizontal: 16, paddingVertical: 9, borderRadius: Radii.pill },
-  findBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
-  agentPillsRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
-  agentPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: Radii.pill,
-    backgroundColor: 'rgba(255,255,255,0.78)',
-    borderWidth: 1,
-    borderColor: Colors.hairline,
-  },
-  agentPillLive: { backgroundColor: Colors.navy, borderColor: Colors.navy },
-  agentPillSelected: { backgroundColor: Colors.surfacePure, borderColor: Colors.navy },
-  agentLiveDot: { width: 6, height: 6, borderRadius: 99, backgroundColor: '#5EEAD4' },
-  agentPillLiveText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '600' },
-  agentPillText: { color: Colors.inkSecondary, fontSize: 12.5, fontWeight: '500' },
-  agentNextTag: { fontSize: 10.5, color: Colors.inkMuted, fontWeight: '600' },
   previewCard: {
     backgroundColor: Colors.surfacePure,
     borderRadius: 16,
@@ -745,28 +872,24 @@ const styles = StyleSheet.create({
   previewClose: { fontSize: 20, color: Colors.inkTertiary, paddingHorizontal: 4 },
   previewDesc: { fontSize: 13, lineHeight: 19, color: Colors.inkSecondary },
   previewReuse: { fontSize: 12, fontWeight: '500', color: Colors.verified },
-  tomCard: {
-    backgroundColor: 'rgba(255,255,255,0.9)',
-    borderRadius: 20,
+  suggestionsList: { gap: 10 },
+  suggestPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.88)',
     borderWidth: 1,
     borderColor: Colors.hairline,
-    padding: 17,
-    gap: 12,
     ...Shadows.card,
   },
-  tomLayer: { gap: 4 },
-  tomLayerBorder: { borderTopWidth: 1, borderTopColor: Colors.hairline, paddingTop: 11 },
-  tomObsLabel: { fontSize: 11.5, fontWeight: '600', color: Colors.inkTertiary },
-  tomObsText: { fontSize: 13, lineHeight: 19, color: Colors.inkSecondary },
-  tomInfLabel: { fontSize: 11.5, fontWeight: '600', color: Colors.editorial },
-  tomInfText: { fontSize: 14.5, lineHeight: 21, fontWeight: '500', color: Colors.inkPrimary },
-  tomFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 2 },
-  deployBtn: { backgroundColor: Colors.navy, paddingHorizontal: 16, paddingVertical: 9, borderRadius: Radii.pill },
-  deployBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
-  tomCalRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  tomCalText: { fontSize: 13, color: Colors.inkSecondary, fontWeight: '500' },
-  tomCalDone: { color: Colors.verified, fontWeight: '700' },
-  offPanel: { borderTopWidth: 1, borderTopColor: Colors.hairline, paddingTop: 11, gap: 9 },
+  suggestPillSubtle: { backgroundColor: 'rgba(255,255,255,0.58)' },
+  suggestText: { flex: 1, fontSize: 13.5, lineHeight: 19, fontWeight: '500', color: Colors.inkPrimary },
+  suggestTextSubtle: { flex: 1, fontSize: 13.5, lineHeight: 19, fontWeight: '500', color: Colors.inkSecondary },
+  suggestArrow: { fontSize: 14, color: Colors.inkTertiary },
   peopleSection: { gap: 12 },
   peopleHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
   peopleTitle: { fontSize: 17, fontWeight: '700', color: Colors.inkPrimary },
@@ -799,30 +922,36 @@ const styles = StyleSheet.create({
   txtVerified: { color: Colors.verified },
   resultsWrap: { gap: 14 },
   resultsMeta: { gap: 4 },
-  resultsHeading: { fontSize: 19, fontWeight: '700', color: Colors.inkPrimary, letterSpacing: -0.3 },
+  resultsHeading: { fontSize: 20, fontWeight: '700', color: Colors.inkPrimary, letterSpacing: -0.4 },
   resultsSub: { fontSize: 12.5, color: Colors.inkSecondary },
-  groupLabel: { fontSize: 13, fontWeight: '600', color: Colors.inkSecondary },
+  groupLabel: { fontSize: 13, fontWeight: '700', color: Colors.inkSecondary, marginBottom: -4 },
   iterBanner: {
-    backgroundColor: 'rgba(255,255,255,0.92)',
+    backgroundColor: '#FBF7F0',
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: Colors.cautionBorder,
+    borderColor: 'rgba(148, 96, 36, 0.24)',
     padding: 15,
     gap: 11,
-    ...Shadows.card,
   },
-  iterBannerRaised: { backgroundColor: Colors.verifiedBg, borderColor: Colors.verifiedBorder },
-  iterTitleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  iterBannerRaised: {
+    backgroundColor: '#F2FAF6',
+    borderColor: 'rgba(31, 122, 90, 0.26)',
+  },
+  iterTitleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7 },
   iterTitle: { fontSize: 14, fontWeight: '700', color: Colors.inkPrimary },
-  trailPill: { backgroundColor: Colors.verifiedBg, paddingHorizontal: 9, paddingVertical: 3, borderRadius: Radii.pill },
-  trailText: { fontSize: 11.5, fontWeight: '600', color: Colors.verified },
+  trailPill: {
+    backgroundColor: 'rgba(22, 50, 79, 0.06)',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+  },
+  trailText: { fontSize: 11.5, fontWeight: '600', color: Colors.editorial },
   iterDesc: { fontSize: 12.5, lineHeight: 18, color: Colors.inkSecondary },
   autoIterBtn: {
-    alignSelf: 'flex-start',
     backgroundColor: Colors.navy,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 11,
     borderRadius: Radii.pill,
+    alignItems: 'center',
   },
   autoIterBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   replayBtn: { alignSelf: 'flex-start', paddingVertical: 4 },

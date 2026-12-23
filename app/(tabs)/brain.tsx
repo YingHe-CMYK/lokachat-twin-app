@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -13,13 +14,15 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { Colors, Radii, Shadows } from '../../src/theme/tokens';
-import { useTwin } from '../../src/store/TwinContext';
+import { SOURCE_CATALOG, TRAINING_CATALOG, useTwin } from '../../src/store/TwinContext';
 import { testModelConnection } from '../../src/services/llmProvider';
+import { TwinGrowthModal } from '../../src/components/TwinGrowthModal';
 
 export default function BrainScreen() {
   const router = useRouter();
   const { mind, updateLlmConfig, resetOnboarding } = useTwin();
 
+  const [growthOpen, setGrowthOpen] = useState(false);
   const [mode, setMode] = useState<'local_demo' | 'custom_llm'>(mind.llmConfig.mode);
   const [baseUrl, setBaseUrl] = useState(mind.llmConfig.baseUrl);
   const [model, setModel] = useState(mind.llmConfig.model);
@@ -30,6 +33,10 @@ export default function BrainScreen() {
   const tapHaptic = () => {
     if (Platform.OS !== 'web') Haptics.selectionAsync().catch(() => {});
   };
+
+  const sim = mind.similarityPct || 64;
+  const connectedCount = SOURCE_CATALOG.filter(s => mind.connectedSources?.[s.id]?.connected).length;
+  const doneTasksCount = TRAINING_CATALOG.filter(t => mind.completedTasks?.[t.id]).length;
 
   const handleSaveModel = () => {
     tapHaptic();
@@ -59,10 +66,44 @@ export default function BrainScreen() {
     <LinearGradient colors={[Colors.bgStart, Colors.bgMid, Colors.bgEnd]} style={styles.gradient}>
       <SafeAreaView edges={['top']} style={styles.safe}>
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>{mind.twinName}’s Super Input</Text>
+          <Text style={styles.headerTitle}>{mind.twinName} · 1:1 Twin &amp; Model</Text>
         </View>
 
         <ScrollView contentContainerStyle={styles.content}>
+          {/* 1:1 Twin Similarity Summary Card with Cartoon Twin */}
+          <Pressable
+            onPress={() => { tapHaptic(); setGrowthOpen(true); }}
+            style={styles.simCard}
+          >
+            <View style={styles.simTopRow}>
+              <View style={styles.mascotBox}>
+                <Image
+                  source={require('../../assets/twin-mascot.png')}
+                  style={styles.mascotImg}
+                  resizeMode="contain"
+                />
+              </View>
+              <View style={{ flex: 1, gap: 5 }}>
+                <Text style={styles.kicker}>1:1 Similarity with you</Text>
+                <View style={styles.simScoreRow}>
+                  <Text style={styles.bigPct}>{sim}%</Text>
+                  <Text style={styles.simMeta}>
+                    {connectedCount}/{SOURCE_CATALOG.length} links · {doneTasksCount}/{TRAINING_CATALOG.length} trained
+                  </Text>
+                </View>
+                <View style={styles.barTrack}>
+                  <LinearGradient
+                    colors={[Colors.editorial, Colors.verified]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={[styles.barFill, { width: `${sim}%` }]}
+                  />
+                </View>
+              </View>
+            </View>
+            <Text style={styles.openGrowthText}>Authorize links &amp; train {mind.twinName} to boost similarity →</Text>
+          </Pressable>
+
           {/* Persistent Attention + Theory of Mind Summary */}
           <View style={styles.card}>
             <Text style={styles.kicker}>Persistent real-time intelligent attention</Text>
@@ -174,6 +215,8 @@ export default function BrainScreen() {
             <Text style={styles.rebuildText}>↺ Rebuild 1:1 Twin setup (3-step naming)</Text>
           </Pressable>
         </ScrollView>
+
+        <TwinGrowthModal visible={growthOpen} onClose={() => setGrowthOpen(false)} />
       </SafeAreaView>
     </LinearGradient>
   );
@@ -192,6 +235,31 @@ const styles = StyleSheet.create({
   },
   headerTitle: { fontSize: 17, fontWeight: '700', color: Colors.inkPrimary },
   content: { padding: 16, gap: 14, maxWidth: 760, width: '100%', alignSelf: 'center', paddingBottom: 40 },
+  simCard: {
+    backgroundColor: Colors.surfacePure,
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: Colors.hairline,
+    padding: 16,
+    gap: 12,
+    ...Shadows.card,
+  },
+  simTopRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  mascotBox: {
+    width: 72,
+    height: 72,
+    borderRadius: 18,
+    backgroundColor: '#E9F3FD',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mascotImg: { width: 62, height: 62 },
+  simScoreRow: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 8 },
+  bigPct: { fontSize: 28, fontWeight: '800', color: Colors.verified, letterSpacing: -0.6 },
+  simMeta: { fontSize: 12, color: Colors.inkSecondary },
+  barTrack: { height: 7, borderRadius: 99, backgroundColor: '#E8F0F8', overflow: 'hidden', marginTop: 2 },
+  barFill: { height: '100%', borderRadius: 99 },
+  openGrowthText: { fontSize: 13, fontWeight: '600', color: Colors.editorial },
   card: {
     backgroundColor: Colors.surfacePure,
     borderRadius: 20,
