@@ -1151,7 +1151,8 @@ export interface RemoteRoomMessage {
   message_id: string;
   room_id: string;
   sender_name: string;
-  sender_role: string;
+  role?: string;
+  sender_role?: string;
   content: string;
   provider?: string;
   model?: string;
@@ -1166,17 +1167,23 @@ export async function postRoomMessageRemote(
     senderRole?: string;
     content: string;
     nostrEventId?: string;
+    participantId?: string;
   },
 ): Promise<{ ok: boolean; message?: RemoteRoomMessage }> {
   if (!cachedApiBaseUrl) return { ok: false };
+  const roleVal = payload.senderRole || 'human';
   const res = await fetchJsonWithTimeout<Record<string, unknown>>(
     `/api/v1/rooms/${encodeURIComponent(roomId)}/messages`,
     {
       method: 'POST',
       body: JSON.stringify({
+        speaker_name: payload.senderName,
         sender_name: payload.senderName,
-        sender_role: payload.senderRole || 'human',
+        speaker_role: roleVal,
+        role: roleVal,
+        text: payload.content,
         content: payload.content,
+        participant_id: payload.participantId || undefined,
         nostr_event_id: payload.nostrEventId || '',
       }),
     },
@@ -1241,6 +1248,7 @@ export async function sendChatTurnRemote(input: {
   externalModel?: string;
   upstreamSkillUrl?: string;
   hfModelId?: string;
+  persistUserMessage?: boolean;
 }): Promise<SendChatTurnResult> {
   // 0. Priority 1: Live External Running Agent Endpoint (OpenClaw / ElizaOS / OpenAI-Compatible)
   if (input.externalEndpointUrl && input.externalEndpointUrl.trim()) {
@@ -1329,6 +1337,7 @@ export async function sendChatTurnRemote(input: {
           user_message: input.userMessage,
           user_name: input.userName || 'You',
           nostr_event_id: input.nostrEventId || '',
+          persist_user_message: input.persistUserMessage ?? true,
           provider: backendProvider,
           api_key: byok?.apiKey?.trim() || undefined,
           base_url: backendBaseUrl,

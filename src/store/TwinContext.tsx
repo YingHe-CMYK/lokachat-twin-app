@@ -710,16 +710,30 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       setActiveCall(prev => {
         if (!prev || prev.roomId !== roomId) return prev;
         const existingIds = new Set(prev.turns.map(t => t.id));
-        const existingSigs = new Set(
-          prev.turns.map(t => `${t.senderName.toLowerCase()}::${t.text.trim()}`),
+        const existingNostrIds = new Set(
+          prev.turns.map(t => t.nostrEventId).filter((v): v is string => Boolean(v)),
+        );
+        const existingHumanTexts = new Set(
+          prev.turns.filter(t => t.sender === 'you').map(t => t.text.trim()),
+        );
+        const existingAiTexts = new Set(
+          prev.turns.filter(t => t.sender !== 'you').map(t => t.text.trim()),
         );
         const additions: RoundtableTurn[] = [];
         for (const msg of res.messages) {
           const cleanText = (msg.content || '').trim();
           if (!cleanText) continue;
-          const sig = `${(msg.sender_name || '').toLowerCase()}::${cleanText}`;
-          if (existingIds.has(msg.message_id) || existingSigs.has(sig)) continue;
-          const isHuman = msg.sender_role === 'human' || msg.sender_role === 'user';
+          if (existingIds.has(msg.message_id)) continue;
+          if (msg.nostr_event_id && existingNostrIds.has(msg.nostr_event_id)) continue;
+          const resolvedRole = (msg.role || msg.sender_role || '').toLowerCase();
+          const isHuman = resolvedRole === 'human' || resolvedRole === 'user';
+          if (isHuman && existingHumanTexts.has(cleanText)) continue;
+          if (!isHuman && existingAiTexts.has(cleanText)) continue;
+
+          if (isHuman) existingHumanTexts.add(cleanText);
+          else existingAiTexts.add(cleanText);
+          existingIds.add(msg.message_id);
+
           additions.push({
             id: msg.message_id,
             sender: isHuman ? 'you' : 'peer',
@@ -1531,6 +1545,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
             ? authSessionRef.current.email.split('@')[0]
             : 'You',
           nostrEventId: i === 0 ? nostrEventId : '',
+          persistUserMessage: i === 0,
           byok: byokConfigRef.current,
           history: rollingHistory.slice(-12),
           trainingMemories: trainingForLlm,
@@ -1629,7 +1644,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     async (rawText: string) => {
       const clean = rawText.trim();
       const current = activeCallRef.current;
-      if (!clean || !current) return;
+      if (!clean || !current || current.awaitingReply) return;
 
       const sealedYou = await sealVaultMessage({
         roomId: current.roomId,

@@ -9,14 +9,26 @@
     "userInterfaceStyle": "light",
     "backgroundColor": "#F5F6F8",
     "plugins": [
-      "expo-router"
+      "expo-router",
+      [
+        "expo-av",
+        {
+          "microphonePermission": "Allow LokaChat Twin to access your microphone for live voice roundtables and Whisper transcription."
+        }
+      ]
     ],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "global.loka.twin"
+      "bundleIdentifier": "global.loka.twin",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Allow LokaChat Twin to access your microphone for live voice roundtables and Whisper speech-to-text."
+      }
     },
     "android": {
       "package": "global.loka.twin",
+      "permissions": [
+        "RECORD_AUDIO"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",

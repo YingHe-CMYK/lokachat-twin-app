@@ -509,7 +509,7 @@ export default function DirectoryScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search legends, icons, GitHub agents, or 2,180 founders…"
+            placeholder="Search 46 AI minds/agents or 2,174 founders…"
             placeholderTextColor={Colors.inkTertiary}
             style={styles.searchInput}
             returnKeyType="search"
@@ -1028,7 +1028,7 @@ export default function DirectoryScreen() {
             </View>
           ) : null}
 
-          {/* 3. GitHub Top Open-Source AI Agents (14 Agents with Star Counts + GitHub Links) */}
+          {/* 3. GitHub Top Open-Source AI Agents (26 Agents · 46 Total Built-In Minds) */}
           {showGithubAgents && filteredGithubAgents.length > 0 ? (
             <View style={styles.legendsDirectoryBlock}>
               <View style={styles.resultsHeader}>
@@ -1125,7 +1125,7 @@ export default function DirectoryScreen() {
             </View>
           ) : null}
 
-          {/* 4. Real Builders (2,180 Verified Founders) */}
+          {/* 4. Real Builders (2,174 Verified Founders) */}
           {showBuilders ? (
             <>
               <View style={styles.resultsHeader}>

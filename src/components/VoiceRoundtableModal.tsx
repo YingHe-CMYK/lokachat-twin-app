@@ -42,9 +42,12 @@ import { getLegendById, LEGEND_PORTRAITS } from '../data/legends';
 import { hasDirectLlmConfigured } from '../services/directLlm';
 import {
   cancelNativeRecording,
+  resolveOpenAiKey,
   speakNativeText,
   startNativeRecording,
+  startWebMediaRecording,
   stopAndTranscribeRecording,
+  stopAndTranscribeWebRecording,
   stopNativeVoice,
 } from '../services/nativeVoice';
 import { getSessionBearerToken } from '../services/platformApi';
@@ -274,12 +277,21 @@ export function VoiceRoundtableModal() {
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const spokenTurnIdsRef = useRef<Set<string>>(new Set());
+  const speechQueueRef = useRef<RoundtableTurn[]>([]);
+  const isSpeakingQueueRef = useRef<boolean>(false);
+  const usingWebMediaRecorderRef = useRef<boolean>(false);
   const nextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recognitionRef = useRef<WebSpeechRecognition | null>(null);
   const speakerMutedRef = useRef(speakerMuted);
   speakerMutedRef.current = speakerMuted;
+  const apiBaseUrlRef = useRef(apiBaseUrl);
+  apiBaseUrlRef.current = apiBaseUrl;
+  const byokConfigRef = useRef(byokConfig);
+  byokConfigRef.current = byokConfig;
 
   const stopSpeechAndTimers = useCallback(() => {
+    speechQueueRef.current = [];
+    isSpeakingQueueRef.current = false;
     if (nextTimerRef.current) {
       clearTimeout(nextTimerRef.current);
       nextTimerRef.current = null;
@@ -297,11 +309,112 @@ export function VoiceRoundtableModal() {
     setActiveSpeakerLabel('');
   }, []);
 
+  const drainSpeechQueue = useCallback(() => {
+    if (isSpeakingQueueRef.current) return;
+    if (speakerMutedRef.current) {
+      speechQueueRef.current = [];
+      setActiveSpeakerId(null);
+      setActiveSpeakerLabel('');
+      return;
+    }
+
+    const nextTurn = speechQueueRef.current.shift();
+    if (!nextTurn) {
+      setActiveSpeakerId(null);
+      setActiveSpeakerLabel('');
+      return;
+    }
+
+    isSpeakingQueueRef.current = true;
+    const speakerKey = nextTurn.speakerId || nextTurn.senderName;
+    setActiveSpeakerId(speakerKey);
+    setActiveSpeakerLabel(nextTurn.senderName);
+
+    let settled = false;
+    const advanceNext = (delayMs = 240) => {
+      if (settled) return;
+      settled = true;
+      if (nextTimerRef.current) {
+        clearTimeout(nextTimerRef.current);
+        nextTimerRef.current = null;
+      }
+      nextTimerRef.current = setTimeout(() => {
+        isSpeakingQueueRef.current = false;
+        drainSpeechQueue();
+      }, delayMs);
+    };
+
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      speakNativeText(nextTurn.text, {
+        speakerId: nextTurn.speakerId || nextTurn.senderName,
+        voicePitch: clampPitch(nextTurn.voicePitch),
+        voiceRate: clampRate(nextTurn.voiceRate),
+        voiceLangHint: nextTurn.voiceLangHint || 'en-US',
+        backendBaseUrl: apiBaseUrlRef.current,
+        llmConfig: byokConfigRef.current,
+        muted: speakerMutedRef.current,
+        onDone: () => advanceNext(240),
+      }).catch(() => advanceNext(400));
+      return;
+    }
+
+    // Web: try Neural OpenAI MP3 first if verified OpenAI key exists; otherwise natural Web Speech whitelist
+    const hasOpenAiTts = Boolean(resolveOpenAiKey(byokConfigRef.current));
+    if (hasOpenAiTts) {
+      speakNativeText(nextTurn.text, {
+        speakerId: nextTurn.speakerId || nextTurn.senderName,
+        voicePitch: clampPitch(nextTurn.voicePitch),
+        voiceRate: clampRate(nextTurn.voiceRate),
+        voiceLangHint: nextTurn.voiceLangHint || 'en-US',
+        backendBaseUrl: apiBaseUrlRef.current,
+        llmConfig: byokConfigRef.current,
+        muted: speakerMutedRef.current,
+        onDone: () => advanceNext(240),
+      }).catch(() => advanceNext(400));
+      return;
+    }
+
+    const synth = getWebSpeechSynthesis();
+    const UtteranceCtor = getWebSpeechUtteranceCtor();
+    if (!synth || !UtteranceCtor) {
+      advanceNext(900);
+      return;
+    }
+
+    try {
+      synth.cancel();
+      const utterance = new UtteranceCtor(nextTurn.text);
+      utterance.lang = nextTurn.voiceLangHint || 'en-US';
+      utterance.pitch = clampPitch(nextTurn.voicePitch);
+      utterance.rate = clampRate(nextTurn.voiceRate);
+
+      const allVoices = synth.getVoices ? synth.getVoices() : [];
+      const chosenVoice = pickNaturalEnglishVoice(allVoices, nextTurn.senderName);
+      if (chosenVoice) {
+        utterance.voice = chosenVoice;
+        utterance.lang = chosenVoice.lang || utterance.lang;
+      }
+
+      utterance.onend = () => advanceNext(260);
+      utterance.onerror = () => advanceNext(260);
+      synth.speak(utterance);
+
+      const safetyMs = Math.max(4200, Math.min(14000, nextTurn.text.length * 75));
+      nextTimerRef.current = setTimeout(() => {
+        advanceNext(200);
+      }, safetyMs);
+    } catch {
+      advanceNext(400);
+    }
+  }, []);
+
   // Reset per-call state
   useEffect(() => {
     if (!activeCall) {
       stopSpeechAndTimers();
       cancelNativeRecording().catch(() => {});
+      usingWebMediaRecorderRef.current = false;
       spokenTurnIdsRef.current.clear();
       setElapsed(0);
       setMicMuted(false);
@@ -312,6 +425,7 @@ export function VoiceRoundtableModal() {
       return;
     }
     spokenTurnIdsRef.current.clear();
+    usingWebMediaRecorderRef.current = false;
     setElapsed(0);
     setVoiceNotice('');
     setInviteDetailsOpen(false);
@@ -322,6 +436,7 @@ export function VoiceRoundtableModal() {
       clearInterval(timer);
       stopSpeechAndTimers();
       cancelNativeRecording().catch(() => {});
+      usingWebMediaRecorderRef.current = false;
     };
   }, [activeCall?.callId, stopSpeechAndTimers]);
 
@@ -345,111 +460,23 @@ export function VoiceRoundtableModal() {
     }
   }, [activeCall?.turns.length]);
 
-  // Real Voice Output (expo-av OpenAI Neural TTS -> native expo-speech on iOS/Android; Web Speech/Neural on Web)
+  // FIFO Speech Queue Enqueue — prevents Agent #2 from cutting off Agent #1 mid-sentence during Relay All
   useEffect(() => {
     if (!activeCall || activeCall.turns.length === 0) return;
 
-    const latestTurn: RoundtableTurn = activeCall.turns[activeCall.turns.length - 1];
-    if (latestTurn.sender === 'you') return;
-    if (spokenTurnIdsRef.current.has(latestTurn.id)) return;
-    spokenTurnIdsRef.current.add(latestTurn.id);
-
-    const clearSpeaking = (delayMs: number) => {
-      if (nextTimerRef.current) clearTimeout(nextTimerRef.current);
-      nextTimerRef.current = setTimeout(() => {
-        setActiveSpeakerId(null);
-        setActiveSpeakerLabel('');
-      }, delayMs);
-    };
-
-    const speakerKey = latestTurn.speakerId || latestTurn.senderName;
-    setActiveSpeakerId(speakerKey);
-    setActiveSpeakerLabel(latestTurn.senderName);
-
-    if (speakerMutedRef.current) {
-      clearSpeaking(1200);
-      return;
+    let enqueuedAny = false;
+    for (const turn of activeCall.turns) {
+      if (turn.sender === 'you') continue;
+      if (spokenTurnIdsRef.current.has(turn.id)) continue;
+      spokenTurnIdsRef.current.add(turn.id);
+      speechQueueRef.current.push(turn);
+      enqueuedAny = true;
     }
 
-    if (Platform.OS !== 'web') {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      speakNativeText(latestTurn.text, {
-        speakerId: latestTurn.speakerId || latestTurn.senderName,
-        voicePitch: clampPitch(latestTurn.voicePitch),
-        voiceRate: clampRate(latestTurn.voiceRate),
-        voiceLangHint: latestTurn.voiceLangHint || 'en-US',
-        backendBaseUrl: apiBaseUrl,
-        llmConfig: byokConfig,
-        muted: speakerMutedRef.current,
-        onDone: () => clearSpeaking(260),
-      }).catch(() => clearSpeaking(1800));
-      return;
+    if (enqueuedAny) {
+      drainSpeechQueue();
     }
-
-    // Web: try Neural OpenAI MP3 first if OpenAI key or backend TTS exists; otherwise natural Web Speech whitelist
-    const hasOpenAiTts =
-      Boolean(byokConfig.apiKey?.trim()) &&
-      (byokConfig.provider === 'openai' ||
-        (byokConfig.provider === 'auto' &&
-          byokConfig.apiKey.trim().startsWith('sk-') &&
-          !byokConfig.apiKey.trim().startsWith('sk-ant-') &&
-          !byokConfig.apiKey.trim().startsWith('sk-or-')));
-
-    if (hasOpenAiTts) {
-      speakNativeText(latestTurn.text, {
-        speakerId: latestTurn.speakerId || latestTurn.senderName,
-        voicePitch: clampPitch(latestTurn.voicePitch),
-        voiceRate: clampRate(latestTurn.voiceRate),
-        voiceLangHint: latestTurn.voiceLangHint || 'en-US',
-        backendBaseUrl: apiBaseUrl,
-        llmConfig: byokConfig,
-        muted: speakerMutedRef.current,
-        onDone: () => clearSpeaking(260),
-      }).catch(() => clearSpeaking(1800));
-      return;
-    }
-
-    const synth = getWebSpeechSynthesis();
-    const UtteranceCtor = getWebSpeechUtteranceCtor();
-
-    if (!synth || !UtteranceCtor) {
-      clearSpeaking(1200);
-      return;
-    }
-
-    let settled = false;
-    const finishTurn = () => {
-      if (settled) return;
-      settled = true;
-      clearSpeaking(320);
-    };
-
-    try {
-      synth.cancel();
-      const utterance = new UtteranceCtor(latestTurn.text);
-      utterance.lang = latestTurn.voiceLangHint || 'en-US';
-      utterance.pitch = clampPitch(latestTurn.voicePitch);
-      utterance.rate = clampRate(latestTurn.voiceRate);
-
-      const allVoices = synth.getVoices ? synth.getVoices() : [];
-      const chosenVoice = pickNaturalEnglishVoice(allVoices, latestTurn.senderName);
-      if (chosenVoice) {
-        utterance.voice = chosenVoice;
-        utterance.lang = chosenVoice.lang || utterance.lang;
-      }
-
-      utterance.onend = finishTurn;
-      utterance.onerror = finishTurn;
-      synth.speak(utterance);
-
-      const safetyMs = Math.max(3800, Math.min(12500, latestTurn.text.length * 72));
-      nextTimerRef.current = setTimeout(() => {
-        if (!settled) finishTurn();
-      }, safetyMs);
-    } catch {
-      clearSpeaking(1800);
-    }
-  }, [activeCall, apiBaseUrl, byokConfig]);
+  }, [activeCall?.turns, drainSpeechQueue]);
 
   // Independent one-tap Sound On/Off toggle
   const handleToggleSpeakerMute = () => {
@@ -458,10 +485,9 @@ export function VoiceRoundtableModal() {
     }
     setSpeakerMuted(prev => {
       const next = !prev;
+      speakerMutedRef.current = next;
       if (next) {
-        stopNativeVoice().catch(() => {});
-        const synth = getWebSpeechSynthesis();
-        if (synth) synth.cancel();
+        stopSpeechAndTimers();
       }
       return next;
     });
@@ -475,8 +501,9 @@ export function VoiceRoundtableModal() {
     setMicMuted(prev => {
       const next = !prev;
       if (next && listeningVoice) {
-        if (Platform.OS !== 'web') {
+        if (Platform.OS !== 'web' || usingWebMediaRecorderRef.current) {
           cancelNativeRecording().catch(() => {});
+          usingWebMediaRecorderRef.current = false;
         } else if (recognitionRef.current) {
           try {
             recognitionRef.current.stop();
@@ -549,7 +576,32 @@ export function VoiceRoundtableModal() {
       return;
     }
 
-    // Web: Browser SpeechRecognition
+    // Web: Browser SpeechRecognition -> clean MediaRecorder + Whisper STT fallback when unavailable
+    if (transcribingVoice) return;
+    if (usingWebMediaRecorderRef.current && listeningVoice) {
+      usingWebMediaRecorderRef.current = false;
+      setListeningVoice(false);
+      setTranscribingVoice(true);
+      try {
+        const stt = await stopAndTranscribeWebRecording({
+          backendBaseUrl: apiBaseUrl,
+          llmConfig: byokConfig,
+          bearerToken: getSessionBearerToken(),
+        });
+        if (stt.ok && stt.text) {
+          await handleSend(stt.text);
+        } else {
+          setVoiceNotice(
+            stt.error ||
+              'Add an OpenAI API key in Twin Hub → Models (or configure OPENAI_API_KEY on backend) to transcribe voice recordings.',
+          );
+        }
+      } finally {
+        setTranscribingVoice(false);
+      }
+      return;
+    }
+
     const RecCtor = getWebSpeechRecognitionCtor();
     if (RecCtor) {
       if (listeningVoice && recognitionRef.current) {
@@ -585,6 +637,15 @@ export function VoiceRoundtableModal() {
       }
     }
 
+    // Fallback when SpeechRecognition is unavailable on Web (e.g. Safari/Firefox): MediaRecorder -> Whisper STT
+    const webStarted = await startWebMediaRecording();
+    if (webStarted.ok) {
+      usingWebMediaRecorderRef.current = true;
+      setListeningVoice(true);
+      return;
+    }
+
+    setVoiceNotice(webStarted.error || 'Voice input unavailable in this browser. Type below.');
     inputRef.current?.focus();
   };
 

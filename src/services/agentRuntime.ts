@@ -523,14 +523,57 @@ export async function loadCustomExternalAgents(
     });
     clearTimeout(timer);
     if (res.ok) {
-      const data = (await res.json()) as { agents?: CustomExternalAgent[]; items?: CustomExternalAgent[] } | CustomExternalAgent[];
-      const remoteList = Array.isArray(data)
+      const data = (await res.json()) as {
+        agents?: Array<Record<string, unknown>>;
+        items?: Array<Record<string, unknown>>;
+      } | Array<Record<string, unknown>>;
+      const rawList = Array.isArray(data)
         ? data
         : Array.isArray(data.agents)
           ? data.agents
           : Array.isArray(data.items)
             ? data.items
             : [];
+      const remoteList: CustomExternalAgent[] = rawList
+        .filter(item => item && typeof item === 'object')
+        .map(raw => {
+          const modeRaw = String(raw.mode ?? raw.sourceKind ?? 'endpoint');
+          const sourceKind: CustomExternalAgent['sourceKind'] =
+            modeRaw === 'github_skill'
+              ? 'github_skill'
+              : modeRaw === 'hf_model' || modeRaw === 'hf_weights'
+                ? 'hf_weights'
+                : 'external_endpoint';
+          const protoRaw = String(raw.endpoint_protocol ?? raw.externalProtocol ?? 'openai_compatible');
+          const externalProtocol: ExternalEndpointProtocol =
+            protoRaw === 'elizaos' || protoRaw === 'elizaos_rest'
+              ? 'elizaos_rest'
+              : protoRaw === 'openclaw_gateway'
+                ? 'openclaw_gateway'
+                : 'openai_compatible';
+          const name = String(raw.name ?? 'External Agent');
+          return {
+            id: String(raw.id ?? raw.agent_id ?? `ext_${Date.now().toString(36)}`),
+            name,
+            initials: initialsOf(name),
+            role: String(raw.role ?? 'External Connected Agent'),
+            organization: String(raw.org ?? raw.organization ?? 'External'),
+            tagline: String(raw.bio ?? raw.tagline ?? ''),
+            sourceKind,
+            externalEndpointUrl: typeof raw.endpoint_url === 'string' && raw.endpoint_url ? raw.endpoint_url : typeof raw.externalEndpointUrl === 'string' ? raw.externalEndpointUrl : undefined,
+            externalProtocol: sourceKind === 'external_endpoint' ? externalProtocol : undefined,
+            externalModel: typeof raw.model === 'string' && raw.model ? raw.model : typeof raw.externalModel === 'string' ? raw.externalModel : undefined,
+            upstreamSkillUrl: typeof raw.upstream_skill_url === 'string' && raw.upstream_skill_url ? raw.upstream_skill_url : typeof raw.upstreamSkillUrl === 'string' ? raw.upstreamSkillUrl : undefined,
+            hfModelId: typeof raw.hf_model_id === 'string' && raw.hf_model_id ? raw.hf_model_id : typeof raw.hfModelId === 'string' ? raw.hfModelId : undefined,
+            createdAt:
+              typeof raw.createdAt === 'number'
+                ? raw.createdAt
+                : typeof raw.created_at === 'string' && !Number.isNaN(Date.parse(raw.created_at))
+                  ? Date.parse(raw.created_at)
+                  : Date.now(),
+            syncedToBackend: true,
+          };
+        });
       if (remoteList.length > 0) {
         const map = new Map<string, CustomExternalAgent>();
         for (const a of [...remoteList, ...localAgents]) {
@@ -590,10 +633,36 @@ export async function saveCustomExternalAgent(
       const timer = setTimeout(() => controller.abort(), 3500);
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+
+      // Exact schema match for backend `CustomExternalAgentIn`
+      const backendMode: 'endpoint' | 'github_skill' | 'hf_model' =
+        agent.sourceKind === 'github_skill'
+          ? 'github_skill'
+          : agent.sourceKind === 'hf_weights'
+            ? 'hf_model'
+            : 'endpoint';
+      const backendProtocol: 'openai_compatible' | 'elizaos' | 'a2a' =
+        agent.externalProtocol === 'elizaos_rest' ? 'elizaos' : 'openai_compatible';
+
+      const backendPayload = {
+        name: agent.name,
+        role: agent.role,
+        org: agent.organization,
+        bio: agent.tagline,
+        mode: backendMode,
+        endpoint_url: agent.externalEndpointUrl || '',
+        endpoint_protocol: backendProtocol,
+        upstream_skill_url: agent.upstreamSkillUrl || '',
+        hf_model_id: agent.hfModelId || '',
+        secret_key: agent.externalApiKey || '',
+        model: agent.externalModel || '',
+        tags: [backendMode],
+      };
+
       const res = await fetch(`${base}/api/v1/agents/custom`, {
         method: 'POST',
         headers,
-        body: JSON.stringify(agent),
+        body: JSON.stringify(backendPayload),
         signal: controller.signal,
       });
       clearTimeout(timer);
