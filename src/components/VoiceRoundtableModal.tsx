@@ -1,0 +1,1886 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  Image,
+  KeyboardAvoidingView,
+  Linking,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
+import {
+  Brain,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  Lock,
+  Mail,
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Volume2,
+  VolumeX,
+} from 'lucide-react-native';
+import { Colors, Radii, Shadows } from '../theme/tokens';
+import { LEGEND_PORTRAITS } from '../data/legends';
+import { RoundtableTurn, useTwin } from '../store/TwinContext';
+import { EmailInviteRecipient } from '../types/twin';
+
+interface WebSpeechVoice {
+  lang: string;
+  name: string;
+}
+
+interface WebSpeechUtterance {
+  text: string;
+  lang: string;
+  pitch: number;
+  rate: number;
+  voice?: WebSpeechVoice;
+  onstart?: () => void;
+  onend?: () => void;
+  onerror?: () => void;
+}
+
+interface WebSpeechSynthesis {
+  speak: (utterance: WebSpeechUtterance) => void;
+  cancel: () => void;
+  getVoices: () => WebSpeechVoice[];
+}
+
+interface WebSpeechRecognitionEvent {
+  results?: {
+    [index: number]: {
+      [index: number]: {
+        transcript?: string;
+      };
+    };
+  };
+}
+
+interface WebSpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult?: (ev: WebSpeechRecognitionEvent) => void;
+  onend?: () => void;
+  onerror?: () => void;
+  start: () => void;
+  stop: () => void;
+}
+
+function getWebSpeechSynthesis(): WebSpeechSynthesis | null {
+  if (Platform.OS !== 'web') return null;
+  const g = globalThis as unknown as {
+    window?: { speechSynthesis?: WebSpeechSynthesis };
+    speechSynthesis?: WebSpeechSynthesis;
+  };
+  return g.window?.speechSynthesis || g.speechSynthesis || null;
+}
+
+function getWebSpeechUtteranceCtor(): (new (text: string) => WebSpeechUtterance) | null {
+  if (Platform.OS !== 'web') return null;
+  const g = globalThis as unknown as {
+    window?: { SpeechSynthesisUtterance?: new (text: string) => WebSpeechUtterance };
+    SpeechSynthesisUtterance?: new (text: string) => WebSpeechUtterance;
+  };
+  return g.window?.SpeechSynthesisUtterance || g.SpeechSynthesisUtterance || null;
+}
+
+function getWebSpeechRecognitionCtor(): (new () => WebSpeechRecognition) | null {
+  if (Platform.OS !== 'web') return null;
+  const g = globalThis as unknown as {
+    window?: {
+      SpeechRecognition?: new () => WebSpeechRecognition;
+      webkitSpeechRecognition?: new () => WebSpeechRecognition;
+    };
+  };
+  return g.window?.SpeechRecognition || g.window?.webkitSpeechRecognition || null;
+}
+
+const NATURAL_VOICE_WHITELIST = ['google us english', 'samantha', 'daniel', 'karen'];
+const MECHANICAL_VOICE_BLACKLIST_RE =
+  /albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|eddy|flo|good news|grandma|grandpa|hysterical|jester|junior|kathy|organ|ralph|reed|rocko|sandy|shelley|superstar|trinoids|whisper|wobble|zarvox|espeak|robot|novelty|compact/i;
+
+function pickNaturalEnglishVoice(
+  allVoices: WebSpeechVoice[],
+  speakerName: string,
+): WebSpeechVoice | undefined {
+  const cleanEnglish = allVoices.filter(
+    v => /^en[-_]/i.test(v.lang) && !MECHANICAL_VOICE_BLACKLIST_RE.test(v.name),
+  );
+  if (cleanEnglish.length === 0) return undefined;
+
+  const whitelisted: WebSpeechVoice[] = [];
+  for (const preferred of NATURAL_VOICE_WHITELIST) {
+    const match = cleanEnglish.find(v => v.name.toLowerCase().includes(preferred));
+    if (match && !whitelisted.some(w => w.name === match.name)) {
+      whitelisted.push(match);
+    }
+  }
+
+  const pool = whitelisted.length > 0 ? whitelisted : cleanEnglish;
+  return pool[hashSpeaker(speakerName) % pool.length];
+}
+
+function clampPitch(raw?: number): number {
+  const val = typeof raw === 'number' && Number.isFinite(raw) ? raw : 1.0;
+  return Math.max(0.97, Math.min(1.04, val));
+}
+
+function clampRate(raw?: number): number {
+  const val = typeof raw === 'number' && Number.isFinite(raw) ? raw : 0.99;
+  return Math.max(0.96, Math.min(1.02, val));
+}
+
+function hashSpeaker(name: string): number {
+  let h = 0;
+  for (let i = 0; i < name.length; i += 1) {
+    h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  return h;
+}
+
+function formatElapsed(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function formatInviteSummaryNames(names: string[]): string {
+  if (names.length === 0) return 'matched builders';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} & ${names[1]}`;
+  return `${names[0]}, ${names[1]} +${names.length - 2}`;
+}
+
+function VoiceWaveformBars({ active }: { active: boolean }) {
+  const b1 = useRef(new Animated.Value(0.35)).current;
+  const b2 = useRef(new Animated.Value(0.7)).current;
+  const b3 = useRef(new Animated.Value(0.45)).current;
+  const b4 = useRef(new Animated.Value(0.6)).current;
+
+  useEffect(() => {
+    if (!active) {
+      b1.setValue(0.25);
+      b2.setValue(0.25);
+      b3.setValue(0.25);
+      b4.setValue(0.25);
+      return;
+    }
+    const anims = [
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(b1, { toValue: 1, duration: 280, useNativeDriver: true }),
+          Animated.timing(b1, { toValue: 0.3, duration: 310, useNativeDriver: true }),
+        ]),
+      ),
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(b2, { toValue: 0.35, duration: 230, useNativeDriver: true }),
+          Animated.timing(b2, { toValue: 1, duration: 260, useNativeDriver: true }),
+        ]),
+      ),
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(b3, { toValue: 0.95, duration: 320, useNativeDriver: true }),
+          Animated.timing(b3, { toValue: 0.28, duration: 250, useNativeDriver: true }),
+        ]),
+      ),
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(b4, { toValue: 0.4, duration: 210, useNativeDriver: true }),
+          Animated.timing(b4, { toValue: 0.9, duration: 290, useNativeDriver: true }),
+        ]),
+      ),
+    ];
+    anims.forEach(a => a.start());
+    return () => anims.forEach(a => a.stop());
+  }, [active, b1, b2, b3, b4]);
+
+  return (
+    <View style={styles.waveBars}>
+      {[b1, b2, b3, b4].map((val, idx) => (
+        <Animated.View
+          key={idx}
+          style={[
+            styles.waveBar,
+            active && styles.waveBarActive,
+            { transform: [{ scaleY: val }] },
+          ]}
+        />
+      ))}
+    </View>
+  );
+}
+
+export function VoiceRoundtableModal() {
+  const {
+    activeCall,
+    endActiveCall,
+    sendRoundtableUtterance,
+    advanceRoundtableScript,
+    resendRoomEmailInvites,
+    confirmInviteJoinAndRing,
+    vaultIdentity,
+    mind,
+  } = useTwin();
+
+  const [draft, setDraft] = useState('');
+  const [micMuted, setMicMuted] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [listeningVoice, setListeningVoice] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
+  const [activeSpeakerLabel, setActiveSpeakerLabel] = useState<string>('');
+  const [inviteDetailsOpen, setInviteDetailsOpen] = useState(false);
+  const [resendingInvite, setResendingInvite] = useState(false);
+  const [simulatingJoinRing, setSimulatingJoinRing] = useState(false);
+
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const spokenTurnIdsRef = useRef<Set<string>>(new Set());
+  const nextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recognitionRef = useRef<WebSpeechRecognition | null>(null);
+  const speakerMutedRef = useRef(speakerMuted);
+  speakerMutedRef.current = speakerMuted;
+
+  const stopSpeechAndTimers = useCallback(() => {
+    if (nextTimerRef.current) {
+      clearTimeout(nextTimerRef.current);
+      nextTimerRef.current = null;
+    }
+    const synth = getWebSpeechSynthesis();
+    if (synth) {
+      try {
+        synth.cancel();
+      } catch {
+        // ignore synthesis cancel error
+      }
+    }
+    setActiveSpeakerId(null);
+    setActiveSpeakerLabel('');
+  }, []);
+
+  // Reset per-call state
+  useEffect(() => {
+    if (!activeCall) {
+      stopSpeechAndTimers();
+      spokenTurnIdsRef.current.clear();
+      setElapsed(0);
+      setMicMuted(false);
+      setListeningVoice(false);
+      setInviteDetailsOpen(false);
+      return;
+    }
+    spokenTurnIdsRef.current.clear();
+    setElapsed(0);
+    setInviteDetailsOpen(false);
+    const timer = setInterval(() => {
+      setElapsed(prev => prev + 1);
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+      stopSpeechAndTimers();
+    };
+  }, [activeCall?.callId, stopSpeechAndTimers]);
+
+  // Pulse halo animation
+  useEffect(() => {
+    if (!activeCall) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, { toValue: 1.14, duration: 850, useNativeDriver: true }),
+        Animated.timing(pulseAnim, { toValue: 1, duration: 850, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [activeCall, pulseAnim]);
+
+  // Auto-scroll transcript as turns arrive
+  useEffect(() => {
+    if (activeCall?.turns.length) {
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+    }
+  }, [activeCall?.turns.length]);
+
+  // Real Speech Synthesis (Web) & Haptics + Live Pacing (Native) whenever a new peer/AI turn appears
+  useEffect(() => {
+    if (!activeCall || activeCall.turns.length === 0) return;
+
+    const latestTurn: RoundtableTurn = activeCall.turns[activeCall.turns.length - 1];
+    if (latestTurn.sender === 'you') return;
+    if (spokenTurnIdsRef.current.has(latestTurn.id)) return;
+    spokenTurnIdsRef.current.add(latestTurn.id);
+
+    const scheduleAdvance = (delayMs: number) => {
+      if (nextTimerRef.current) clearTimeout(nextTimerRef.current);
+      nextTimerRef.current = setTimeout(() => {
+        setActiveSpeakerId(null);
+        setActiveSpeakerLabel('');
+        advanceRoundtableScript().catch(() => {});
+      }, delayMs);
+    };
+
+    const speakerKey = latestTurn.speakerId || latestTurn.senderName;
+    setActiveSpeakerId(speakerKey);
+    setActiveSpeakerLabel(latestTurn.senderName);
+
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      const nativeDuration = Math.max(2400, Math.min(5400, latestTurn.text.length * 38));
+      scheduleAdvance(nativeDuration);
+      return;
+    }
+
+    // Web: real window.speechSynthesis with distinct English voices per speaker
+    const synth = getWebSpeechSynthesis();
+    const UtteranceCtor = getWebSpeechUtteranceCtor();
+
+    if (!synth || !UtteranceCtor || speakerMutedRef.current) {
+      const mutedDuration = Math.max(2200, Math.min(4600, latestTurn.text.length * 32));
+      scheduleAdvance(mutedDuration);
+      return;
+    }
+
+    let settled = false;
+    const finishTurn = () => {
+      if (settled) return;
+      settled = true;
+      scheduleAdvance(520);
+    };
+
+    try {
+      synth.cancel();
+      const utterance = new UtteranceCtor(latestTurn.text);
+      utterance.lang = latestTurn.voiceLangHint || 'en-US';
+      utterance.pitch = clampPitch(latestTurn.voicePitch);
+      utterance.rate = clampRate(latestTurn.voiceRate);
+
+      const allVoices = synth.getVoices ? synth.getVoices() : [];
+      const chosenVoice = pickNaturalEnglishVoice(allVoices, latestTurn.senderName);
+      if (chosenVoice) {
+        utterance.voice = chosenVoice;
+        utterance.lang = chosenVoice.lang || utterance.lang;
+      }
+
+      utterance.onend = finishTurn;
+      utterance.onerror = finishTurn;
+      synth.speak(utterance);
+
+      // Safety fallback in case browser autoplay policy pauses speechSynthesis
+      const safetyMs = Math.max(3800, Math.min(11500, latestTurn.text.length * 72));
+      nextTimerRef.current = setTimeout(() => {
+        if (!settled) finishTurn();
+      }, safetyMs);
+    } catch {
+      scheduleAdvance(2800);
+    }
+  }, [activeCall, advanceRoundtableScript]);
+
+  // Independent one-tap Sound On/Off toggle
+  const handleToggleSpeakerMute = () => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    setSpeakerMuted(prev => {
+      const next = !prev;
+      if (next) {
+        const synth = getWebSpeechSynthesis();
+        if (synth) synth.cancel();
+      }
+      return next;
+    });
+  };
+
+  // Independent one-tap Mic On/Off toggle
+  const handleToggleMic = () => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    setMicMuted(prev => {
+      const next = !prev;
+      if (next && listeningVoice && recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+        setListeningVoice(false);
+      }
+      return next;
+    });
+  };
+
+  if (!activeCall) return null;
+
+  const handleSend = async (textOverride?: string) => {
+    const payload = (textOverride ?? draft).trim();
+    if (!payload) return;
+    // Immediately interrupt ongoing speech when user interjects
+    stopSpeechAndTimers();
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    if (!textOverride) setDraft('');
+    await sendRoundtableUtterance(payload);
+  };
+
+  const handleVoiceInterject = () => {
+    // If mic is currently muted, unmute cleanly first; otherwise start speech interjection
+    if (micMuted) {
+      setMicMuted(false);
+    }
+    // Immediately interrupt current speaker so user gets the floor
+    stopSpeechAndTimers();
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    }
+
+    if (Platform.OS === 'web') {
+      const RecCtor = getWebSpeechRecognitionCtor();
+      if (RecCtor) {
+        if (listeningVoice && recognitionRef.current) {
+          recognitionRef.current.stop();
+          setListeningVoice(false);
+          return;
+        }
+        try {
+          const rec = new RecCtor();
+          rec.lang = 'en-US';
+          rec.interimResults = false;
+          rec.maxAlternatives = 1;
+          rec.onresult = ev => {
+            const spoken = ev.results?.[0]?.[0]?.transcript?.trim();
+            setListeningVoice(false);
+            if (spoken) {
+              handleSend(spoken).catch(() => {});
+            }
+          };
+          rec.onerror = () => {
+            setListeningVoice(false);
+            inputRef.current?.focus();
+          };
+          rec.onend = () => {
+            setListeningVoice(false);
+          };
+          recognitionRef.current = rec;
+          setListeningVoice(true);
+          rec.start();
+          return;
+        } catch {
+          setListeningVoice(false);
+        }
+      }
+    }
+
+    inputRef.current?.focus();
+  };
+
+  const handleResendInvites = async () => {
+    if (resendingInvite) return;
+    setResendingInvite(true);
+    try {
+      await resendRoomEmailInvites();
+    } finally {
+      setResendingInvite(false);
+    }
+  };
+
+  const handleSimulateAcceptedRing = async (recipient?: EmailInviteRecipient) => {
+    if (simulatingJoinRing) return;
+    stopSpeechAndTimers();
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    }
+    setSimulatingJoinRing(true);
+    try {
+      await confirmInviteJoinAndRing(recipient);
+    } finally {
+      setSimulatingJoinRing(false);
+    }
+  };
+
+  const handleEndCall = async () => {
+    stopSpeechAndTimers();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    await endActiveCall();
+  };
+
+  const builderParticipants = activeCall.participants.filter(p => p.kind === 'builder');
+  const hasBuilderOutreach =
+    builderParticipants.length > 0 ||
+    activeCall.invitingEmail ||
+    Boolean(activeCall.emailInviteReceipt);
+  const inviteNames = activeCall.emailInviteReceipt
+    ? activeCall.emailInviteReceipt.recipients.map(r => r.name)
+    : builderParticipants.map(p => p.name);
+  const inviteSummaryLine = activeCall.invitingEmail
+    ? `Sending outreach invites to ${formatInviteSummaryNames(inviteNames)}…`
+    : `Invited ${formatInviteSummaryNames(inviteNames)} · Outreach active`;
+
+  return (
+    <Modal visible animationType="slide" transparent={false} statusBarTranslucent>
+      <View style={styles.root}>
+        <SafeAreaView style={styles.safe}>
+          <KeyboardAvoidingView
+            style={styles.flex}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+            {/* Header Bar with Independent Mic On/Off & Sound On/Off One-Tap Controls */}
+            <View style={styles.header}>
+              <View style={styles.headerLeft}>
+                <View style={styles.onAirPill}>
+                  <View style={styles.liveDot} />
+                  <Text style={styles.onAirText}>ON AIR</Text>
+                </View>
+                <Text style={styles.timerText}>{formatElapsed(elapsed)}</Text>
+              </View>
+
+              <View style={styles.headerRight}>
+                <Pressable
+                  onPress={handleToggleMic}
+                  style={({ pressed }) => [
+                    styles.headerTogglePill,
+                    micMuted && styles.headerTogglePillOff,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityLabel={micMuted ? 'Turn microphone on' : 'Turn microphone off'}
+                >
+                  {micMuted ? (
+                    <MicOff color={Colors.signalDanger} size={13} strokeWidth={2.2} />
+                  ) : (
+                    <Mic color={Colors.inkPrimary} size={13} strokeWidth={2.2} />
+                  )}
+                  <Text
+                    style={[
+                      styles.headerToggleText,
+                      micMuted && styles.headerToggleTextOff,
+                    ]}
+                  >
+                    {micMuted ? 'Mic Off' : 'Mic On'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleToggleSpeakerMute}
+                  style={({ pressed }) => [
+                    styles.headerTogglePill,
+                    speakerMuted && styles.headerTogglePillOff,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityLabel={speakerMuted ? 'Turn sound on' : 'Turn sound off'}
+                >
+                  {speakerMuted ? (
+                    <VolumeX color={Colors.signalDanger} size={13} strokeWidth={2.2} />
+                  ) : (
+                    <Volume2 color={Colors.inkPrimary} size={13} strokeWidth={2.2} />
+                  )}
+                  <Text
+                    style={[
+                      styles.headerToggleText,
+                      speakerMuted && styles.headerToggleTextOff,
+                    ]}
+                  >
+                    {speakerMuted ? 'Sound Off' : 'Sound On'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleEndCall}
+                  style={({ pressed }) => [styles.endBtn, pressed && styles.pressed]}
+                  accessibilityLabel="End voice call"
+                >
+                  <PhoneOff color="#FFFFFF" size={14} strokeWidth={2.2} />
+                  <Text style={styles.endBtnText}>End</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {/* Real Builders Auto-Invite & Continuous Outreach Pure White Ceramic Capsule */}
+            {hasBuilderOutreach ? (
+              <View style={styles.inviteCapsuleWrap}>
+                <Pressable
+                  onPress={() => setInviteDetailsOpen(prev => !prev)}
+                  style={({ pressed }) => [styles.inviteCapsule, pressed && styles.pressed]}
+                >
+                  <View style={styles.inviteCapsuleLeft}>
+                    {activeCall.invitingEmail ? (
+                      <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                    ) : (
+                      <Mail color={Colors.signalLive} size={14} strokeWidth={2} />
+                    )}
+                    <Text style={styles.inviteCapsuleText} numberOfLines={1}>
+                      {inviteSummaryLine}
+                    </Text>
+                  </View>
+                  {inviteDetailsOpen ? (
+                    <ChevronUp color={Colors.inkSecondary} size={15} strokeWidth={2} />
+                  ) : (
+                    <ChevronDown color={Colors.inkSecondary} size={15} strokeWidth={2} />
+                  )}
+                </Pressable>
+
+                {inviteDetailsOpen && activeCall.emailInviteReceipt ? (
+                  <View style={styles.inviteDetailCard}>
+                    <View style={styles.inviteDetailHeader}>
+                      <Text style={styles.inviteDetailEyebrow}>
+                        3-CHANNEL REACH &amp; CONTINUOUS OUTREACH
+                      </Text>
+                      <View style={styles.inviteSourceBadge}>
+                        <Text style={styles.inviteSourceText}>
+                          {activeCall.emailInviteReceipt.source === 'api'
+                            ? 'API SENT'
+                            : 'QUEUED LOCAL'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* Continuous Outreach Status + Call-On-Join Promise */}
+                    <View style={styles.outreachStatusBanner}>
+                      <View style={styles.liveDot} />
+                      <Text style={styles.outreachStatusText}>
+                        Outreach active · Auto follow-up in 4h · We&apos;ll call you the moment they
+                        join
+                      </Text>
+                    </View>
+
+                    <ScrollView
+                      style={styles.inviteDetailScroll}
+                      contentContainerStyle={styles.inviteDetailScrollContent}
+                      nestedScrollEnabled
+                      showsVerticalScrollIndicator={false}
+                    >
+                      {activeCall.emailInviteReceipt.recipients.map((rec, idx) => {
+                        const channels = rec.channels || [];
+                        const bestChannelObj =
+                          channels.find(c => c.channel === rec.best_channel) || channels[0];
+                        const rationaleText = bestChannelObj?.rationale || '';
+                        const xTarget =
+                          rec.x_url ||
+                          channels.find(c => c.channel === 'x' && c.available)?.target ||
+                          '';
+                        const linkedinTarget =
+                          rec.linkedin_url ||
+                          channels.find(c => c.channel === 'linkedin' && c.available)?.target ||
+                          '';
+                        const showDmPreview =
+                          (rec.best_channel === 'x' && Boolean(rec.x_dm)) ||
+                          (rec.best_channel === 'linkedin' && Boolean(rec.linkedin_dm));
+                        const dmCopy =
+                          rec.best_channel === 'x'
+                            ? rec.x_dm
+                            : rec.best_channel === 'linkedin'
+                              ? rec.linkedin_dm
+                              : '';
+
+                        return (
+                          <View key={`${rec.email}_${idx}`} style={styles.inviteRecipientBlock}>
+                            <View style={styles.inviteRecipientTop}>
+                              <View style={styles.inviteRecipientInfo}>
+                                <Text style={styles.inviteRecipientName}>
+                                  {rec.name} · {rec.organization}
+                                </Text>
+                                <Text style={styles.inviteRecipientEmail}>{rec.email}</Text>
+                              </View>
+                              <Text style={styles.inviteRecipientStatus}>Waiting</Text>
+                            </View>
+
+                            {/* 3-Channel Reach Rate Comparison (Email vs X vs LinkedIn) */}
+                            {channels.length > 0 ? (
+                              <View style={styles.reachPillsRow}>
+                                {channels.map(ch => {
+                                  const isBest = ch.channel === rec.best_channel;
+                                  const isAutoEmail =
+                                    ch.channel === 'email' && Boolean(rec.dual_send_email_fallback);
+                                  const shortName =
+                                    ch.channel === 'x'
+                                      ? 'X DM'
+                                      : ch.channel === 'linkedin'
+                                        ? 'LinkedIn'
+                                        : 'Email';
+                                  const suffix = isBest
+                                    ? ' · Best'
+                                    : isAutoEmail
+                                      ? ' · Auto-sent'
+                                      : '';
+                                  return (
+                                    <View
+                                      key={`${rec.name}_${ch.channel}`}
+                                      style={[
+                                        styles.reachPill,
+                                        isBest && styles.reachPillBest,
+                                        !ch.available && styles.reachPillMuted,
+                                      ]}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.reachPillText,
+                                          isBest && styles.reachPillTextBest,
+                                        ]}
+                                      >
+                                        {shortName} {ch.reach_rate_pct}%{suffix}
+                                      </Text>
+                                    </View>
+                                  );
+                                })}
+                              </View>
+                            ) : null}
+
+                            {/* 1-Sentence Rationale */}
+                            {rationaleText ? (
+                              <Text style={styles.reachRationale} numberOfLines={2}>
+                                {rationaleText}
+                              </Text>
+                            ) : null}
+
+                            {/* High-Conversion English Email / DM Preview */}
+                            {rec.subject || rec.body_preview || dmCopy ? (
+                              <View style={styles.copyPreviewBox}>
+                                {rec.subject ? (
+                                  <Text style={styles.copyPreviewSubject} numberOfLines={1}>
+                                    Subject: {rec.subject}
+                                  </Text>
+                                ) : null}
+                                <Text style={styles.copyPreviewBody} numberOfLines={3}>
+                                  {showDmPreview && dmCopy ? dmCopy : rec.body_preview || dmCopy}
+                                </Text>
+                              </View>
+                            ) : null}
+
+                            {/* Direct Linking.openURL Buttons for X & LinkedIn */}
+                            {xTarget || linkedinTarget ? (
+                              <View style={styles.channelActionsRow}>
+                                {xTarget ? (
+                                  <Pressable
+                                    onPress={() => {
+                                      Linking.openURL(xTarget).catch(() => {});
+                                    }}
+                                    style={({ pressed }) => [
+                                      styles.channelLinkBtn,
+                                      rec.best_channel === 'x' && styles.channelLinkBtnPrimary,
+                                      pressed && styles.pressed,
+                                    ]}
+                                  >
+                                    <ExternalLink
+                                      color={
+                                        rec.best_channel === 'x'
+                                          ? Colors.ctaInk
+                                          : Colors.inkPrimary
+                                      }
+                                      size={11}
+                                      strokeWidth={2.2}
+                                    />
+                                    <Text
+                                      style={[
+                                        styles.channelLinkText,
+                                        rec.best_channel === 'x' && styles.channelLinkTextPrimary,
+                                      ]}
+                                    >
+                                      Open X DM
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+
+                                {linkedinTarget ? (
+                                  <Pressable
+                                    onPress={() => {
+                                      Linking.openURL(linkedinTarget).catch(() => {});
+                                    }}
+                                    style={({ pressed }) => [
+                                      styles.channelLinkBtn,
+                                      rec.best_channel === 'linkedin' &&
+                                        styles.channelLinkBtnPrimary,
+                                      pressed && styles.pressed,
+                                    ]}
+                                  >
+                                    <ExternalLink
+                                      color={
+                                        rec.best_channel === 'linkedin'
+                                          ? Colors.ctaInk
+                                          : Colors.inkPrimary
+                                      }
+                                      size={11}
+                                      strokeWidth={2.2}
+                                    />
+                                    <Text
+                                      style={[
+                                        styles.channelLinkText,
+                                        rec.best_channel === 'linkedin' &&
+                                          styles.channelLinkTextPrimary,
+                                      ]}
+                                    >
+                                      Open LinkedIn
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+                              </View>
+                            ) : null}
+                          </View>
+                        );
+                      })}
+                    </ScrollView>
+
+                    <View style={styles.inviteDetailFooter}>
+                      <Pressable
+                        onPress={() =>
+                          handleSimulateAcceptedRing(activeCall.emailInviteReceipt?.recipients[0])
+                        }
+                        disabled={simulatingJoinRing}
+                        style={({ pressed }) => [
+                          styles.simulateRingBtn,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        {simulatingJoinRing ? (
+                          <ActivityIndicator size="small" color={Colors.ctaInk} />
+                        ) : (
+                          <Phone color={Colors.ctaInk} size={12} strokeWidth={2.2} />
+                        )}
+                        <Text style={styles.simulateRingBtnText}>
+                          {simulatingJoinRing
+                            ? 'Triggering Call…'
+                            : 'Simulate Accepted → Ring Now'}
+                        </Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={handleResendInvites}
+                        style={({ pressed }) => [styles.resendMiniBtn, pressed && styles.pressed]}
+                      >
+                        <RefreshCw color={Colors.inkPrimary} size={11} strokeWidth={2.2} />
+                        <Text style={styles.resendMiniText}>
+                          {resendingInvite ? 'Sending…' : 'Resend'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* Gravity Orbital Voice Stage — Unified Auto-Composed Optimal Cast */}
+            <View style={styles.stageCard}>
+              <View style={styles.stageTopRow}>
+                <View style={styles.e2eeMiniRow}>
+                  <ShieldCheck color={Colors.signalLive} size={12} strokeWidth={2} />
+                  <Text style={styles.stageEyebrow}>
+                    AUTO CAST · NIP-01 · {vaultIdentity.cipherName}
+                  </Text>
+                </View>
+
+                {activeCall.capturedTrainingCount > 0 ? (
+                  <View style={styles.trainingPill}>
+                    <Brain color={Colors.signalLive} size={11} strokeWidth={2.2} />
+                    <Text style={styles.trainingPillText}>
+                      Twin Training +{activeCall.capturedTrainingCount}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <Text style={styles.stageTitle} numberOfLines={2}>
+                {activeCall.topic}
+              </Text>
+
+              {/* Multi-Speaker Orbital Stage (Unified Legend + Real Builders + Your 1:1 Twin) */}
+              <View style={styles.orbitRow}>
+                {activeCall.participants.slice(0, 3).map(p => {
+                  const speaking = activeSpeakerId === p.id;
+                  return (
+                    <View key={p.id} style={styles.nodeCol}>
+                      <View style={styles.orbitRingWrap}>
+                        {speaking ? (
+                          <Animated.View
+                            style={[
+                              styles.speakingHalo,
+                              { transform: [{ scale: pulseAnim }] },
+                            ]}
+                          />
+                        ) : null}
+                        <View
+                          style={[
+                            styles.nodeCircle,
+                            p.kind === 'legend' && styles.nodeCircleLegend,
+                            speaking && styles.nodeCircleActive,
+                            { overflow: 'hidden' },
+                          ]}
+                        >
+                          {LEGEND_PORTRAITS[p.id.replace(/^legend:/, '')] ? (
+                            <Image
+                              source={LEGEND_PORTRAITS[p.id.replace(/^legend:/, '')]}
+                              style={{ width: '100%', height: '100%' }}
+                              resizeMode="cover"
+                            />
+                          ) : (
+                            <Text style={styles.nodeInitials}>{p.initials}</Text>
+                          )}
+                        </View>
+                      </View>
+                      <Text style={styles.nodeName} numberOfLines={1}>
+                        {p.name.split(' ')[0]}
+                      </Text>
+                      <Text style={styles.nodeRole} numberOfLines={1}>
+                        {speaking ? 'Speaking…' : p.kind === 'legend' ? 'Legend AI' : 'Outreach'}
+                      </Text>
+                    </View>
+                  );
+                })}
+
+                {/* User + 1:1 Twin Node */}
+                <View style={styles.nodeCol}>
+                  <View style={styles.orbitRingWrap}>
+                    {activeSpeakerId === 'twin' || listeningVoice ? (
+                      <Animated.View
+                        style={[
+                          styles.speakingHalo,
+                          { transform: [{ scale: pulseAnim }] },
+                        ]}
+                      />
+                    ) : null}
+                    <View
+                      style={[
+                        styles.nodeCircle,
+                        (activeSpeakerId === 'twin' || listeningVoice) && styles.nodeCircleActive,
+                        micMuted && styles.nodeCircleMuted,
+                      ]}
+                    >
+                      <Text style={styles.nodeInitials}>
+                        {(mind.twinName || 'NO').slice(0, 2).toUpperCase()}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={styles.nodeName} numberOfLines={1}>
+                    {mind.twinName || 'Nora'}
+                  </Text>
+                  <Text style={styles.nodeRole} numberOfLines={1}>
+                    {listeningVoice
+                      ? 'Listening…'
+                      : activeSpeakerId === 'twin'
+                        ? 'Speaking'
+                        : micMuted
+                          ? 'Mic Off'
+                          : 'You · Twin'}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Live Voice Floor Indicator + Acoustic Waveform */}
+              <View style={styles.floorBar}>
+                <VoiceWaveformBars active={Boolean(activeSpeakerId) && !speakerMuted} />
+                <Text style={styles.floorText} numberOfLines={1}>
+                  {listeningVoice
+                    ? 'Listening to your voice… speak now'
+                    : activeSpeakerLabel
+                      ? `${activeSpeakerLabel} is speaking · Interject anytime`
+                      : 'Live room ready · Speak or type your conclusion'}
+                </Text>
+              </View>
+            </View>
+
+            {/* Live Encrypted Transcript Feed */}
+            <ScrollView
+              ref={scrollRef}
+              style={styles.transcript}
+              contentContainerStyle={styles.transcriptContent}
+              showsVerticalScrollIndicator={false}
+              indicatorStyle="black"
+            >
+              {activeCall.turns.map(turn => {
+                const isYou = turn.sender === 'you';
+                const isTwin = turn.sender === 'ai';
+                return (
+                  <View
+                    key={turn.id}
+                    style={[
+                      styles.turnBubble,
+                      isYou ? styles.turnYou : isTwin ? styles.turnTwin : styles.turnPeer,
+                    ]}
+                  >
+                    <View style={styles.turnMeta}>
+                      <View style={styles.turnSenderRow}>
+                        <Text style={styles.turnSender}>{turn.senderName}</Text>
+                        {turn.savedToTraining || isTwin ? (
+                          <View style={styles.savedMiniBadge}>
+                            <Text style={styles.savedMiniText}>
+                              {isYou ? 'YOUR CONCLUSION' : 'TWIN TRAINING'}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      <View style={styles.sealBadge}>
+                        <Lock color={Colors.inkTertiary} size={10} strokeWidth={2} />
+                        <Text style={styles.sealText}>
+                          {turn.nostrEventId ? `#${turn.nostrEventId.slice(0, 7)}` : 'SEALED'}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.turnText}>{turn.text}</Text>
+                  </View>
+                );
+              })}
+            </ScrollView>
+
+            {/* Contextual Quick Prompts (Tap to Interrupt & Ask Immediately) */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.promptRail}
+              contentContainerStyle={styles.promptRailContent}
+            >
+              {activeCall.suggestedQuestions.map((q, idx) => (
+                <Pressable
+                  key={`sq_${idx}`}
+                  onPress={() => handleSend(q)}
+                  style={({ pressed }) => [styles.promptChip, pressed && styles.pressed]}
+                >
+                  <Text style={styles.promptChipText} numberOfLines={1}>
+                    {q}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+
+            {/* Bottom Independent Audio Toggles + Instant Interrupt Composer */}
+            <View style={styles.composerWrap}>
+              <View style={styles.bottomAudioRow}>
+                <Pressable
+                  onPress={handleToggleMic}
+                  style={({ pressed }) => [
+                    styles.audioControlBtn,
+                    micMuted && styles.audioControlBtnOff,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityLabel={micMuted ? 'Turn microphone on' : 'Turn microphone off'}
+                >
+                  {micMuted ? (
+                    <MicOff color={Colors.signalDanger} size={14} strokeWidth={2.2} />
+                  ) : (
+                    <Mic color={Colors.inkPrimary} size={14} strokeWidth={2.2} />
+                  )}
+                  <Text
+                    style={[
+                      styles.audioControlText,
+                      micMuted && styles.audioControlTextOff,
+                    ]}
+                  >
+                    {micMuted ? 'Mic Off' : 'Mic On'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleToggleSpeakerMute}
+                  style={({ pressed }) => [
+                    styles.audioControlBtn,
+                    speakerMuted && styles.audioControlBtnOff,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityLabel={speakerMuted ? 'Turn sound on' : 'Turn sound off'}
+                >
+                  {speakerMuted ? (
+                    <VolumeX color={Colors.signalDanger} size={14} strokeWidth={2.2} />
+                  ) : (
+                    <Volume2 color={Colors.inkPrimary} size={14} strokeWidth={2.2} />
+                  )}
+                  <Text
+                    style={[
+                      styles.audioControlText,
+                      speakerMuted && styles.audioControlTextOff,
+                    ]}
+                  >
+                    {speakerMuted ? 'Sound Off' : 'Sound On'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.composerRow}>
+                <Pressable
+                  onPress={handleVoiceInterject}
+                  style={({ pressed }) => [
+                    styles.micBtn,
+                    listeningVoice && styles.micBtnListening,
+                    micMuted && !listeningVoice && styles.micBtnMuted,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityLabel="Interrupt and speak"
+                >
+                  {micMuted && !listeningVoice ? (
+                    <MicOff color={Colors.signalDanger} size={18} strokeWidth={2} />
+                  ) : (
+                    <Mic
+                      color={listeningVoice ? Colors.ctaInk : Colors.inkPrimary}
+                      size={18}
+                      strokeWidth={2}
+                    />
+                  )}
+                </Pressable>
+
+                <TextInput
+                  ref={inputRef}
+                  value={draft}
+                  onChangeText={setDraft}
+                  placeholder="Interrupt with your conclusion or question…"
+                  placeholderTextColor={Colors.inkTertiary}
+                  style={styles.input}
+                  returnKeyType="send"
+                  onSubmitEditing={() => handleSend()}
+                />
+
+                <Pressable
+                  onPress={() => handleSend()}
+                  style={({ pressed }) => [styles.sendBtn, pressed && styles.pressed]}
+                  accessibilityLabel="Send roundtable interjection"
+                >
+                  <Send color={Colors.ctaInk} size={16} strokeWidth={2.2} />
+                </Pressable>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: Colors.bgCanvas,
+  },
+  safe: {
+    flex: 1,
+  },
+  flex: {
+    flex: 1,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    backgroundColor: Colors.bgChassis,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
+  },
+  headerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  onAirPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 99,
+    backgroundColor: Colors.signalLive,
+  },
+  onAirText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: Colors.signalLive,
+  },
+  timerText: {
+    fontSize: 13,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    color: Colors.inkSecondary,
+  },
+  headerTogglePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    height: 32,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
+  },
+  headerTogglePillOff: {
+    backgroundColor: Colors.signalDangerBg,
+    borderColor: Colors.signalDangerBorder,
+  },
+  headerToggleText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  headerToggleTextOff: {
+    color: Colors.signalDanger,
+  },
+  endBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 13,
+    height: 34,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalDanger,
+    ...Shadows.buttonDark,
+  },
+  endBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  pressed: {
+    opacity: 0.76,
+    transform: [{ scale: 0.985 }],
+  },
+  inviteCapsuleWrap: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    gap: 8,
+  },
+  inviteCapsule: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
+  },
+  inviteCapsuleLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  inviteCapsuleText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  inviteDetailCard: {
+    padding: 13,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 9,
+    ...Shadows.card,
+  },
+  inviteDetailHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  inviteDetailEyebrow: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: Colors.inkTertiary,
+  },
+  inviteSourceBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  inviteSourceText: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  outreachStatusBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  outreachStatusText: {
+    flex: 1,
+    fontSize: 11,
+    lineHeight: 15.5,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  inviteDetailScroll: {
+    maxHeight: 280,
+  },
+  inviteDetailScrollContent: {
+    gap: 10,
+  },
+  inviteRecipientBlock: {
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+    gap: 7,
+  },
+  inviteRecipientTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  inviteRecipientInfo: {
+    flex: 1,
+    gap: 1,
+  },
+  inviteRecipientName: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  inviteRecipientEmail: {
+    fontSize: 11,
+    color: Colors.inkTertiary,
+  },
+  inviteRecipientStatus: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  reachPillsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  reachPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  reachPillBest: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  reachPillMuted: {
+    opacity: 0.55,
+  },
+  reachPillText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  reachPillTextBest: {
+    color: Colors.signalLive,
+    fontWeight: '700',
+  },
+  reachRationale: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: Colors.inkSecondary,
+  },
+  copyPreviewBox: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 3,
+  },
+  copyPreviewSubject: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  copyPreviewBody: {
+    fontSize: 11.5,
+    lineHeight: 16.5,
+    color: Colors.inkSecondary,
+  },
+  channelActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingTop: 2,
+  },
+  channelLinkBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
+  },
+  channelLinkBtnPrimary: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  channelLinkText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  channelLinkTextPrimary: {
+    color: Colors.ctaInk,
+  },
+  inviteDetailFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+  },
+  inviteUrlText: {
+    flex: 1,
+    fontSize: 10.5,
+    color: Colors.inkTertiary,
+  },
+  simulateRingBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  simulateRingBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  resendMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
+  },
+  resendMiniText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  stageCard: {
+    marginHorizontal: 16,
+    marginTop: 10,
+    padding: 15,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 10,
+    ...Shadows.card,
+  },
+  stageTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  e2eeMiniRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  stageEyebrow: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: Colors.inkTertiary,
+  },
+  trainingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  trainingPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  stageTitle: {
+    fontSize: 16.5,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+    color: Colors.inkPrimary,
+  },
+  recessedTrack: {
+    flexDirection: 'row',
+    backgroundColor: '#ECEEF2',
+    borderRadius: Radii.pill,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: 'rgba(15, 23, 42, 0.06)',
+  },
+  recessedOption: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 32,
+    borderRadius: Radii.pill,
+  },
+  recessedOptionActive: {
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: 'rgba(15, 23, 42, 0.08)',
+    ...Shadows.segmentThumb,
+  },
+  recessedText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  recessedTextActive: {
+    color: Colors.inkPrimary,
+    fontWeight: '700',
+  },
+  orbitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingTop: 2,
+  },
+  nodeCol: {
+    alignItems: 'center',
+    flex: 1,
+    gap: 3,
+  },
+  orbitRingWrap: {
+    width: 64,
+    height: 64,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  speakingHalo: {
+    position: 'absolute',
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    borderWidth: 1.5,
+    borderColor: Colors.signalLive,
+    backgroundColor: Colors.signalLiveBg,
+  },
+  nodeCircle: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nodeCircleLegend: {
+    borderColor: Colors.inkPrimary,
+    borderWidth: 1.4,
+    backgroundColor: Colors.bgChassis,
+  },
+  nodeCircleActive: {
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1.6,
+    borderColor: Colors.inkPrimary,
+    ...Shadows.buttonLight,
+  },
+  nodeCircleMuted: {
+    borderColor: Colors.signalDangerBorder,
+    opacity: 0.65,
+  },
+  nodeInitials: {
+    fontSize: 15.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  nodeName: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    maxWidth: 102,
+  },
+  nodeRole: {
+    fontSize: 10.5,
+    color: Colors.inkTertiary,
+  },
+  floorBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  waveBars: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    height: 16,
+  },
+  waveBar: {
+    width: 3,
+    height: 14,
+    borderRadius: 2,
+    backgroundColor: Colors.inkMuted,
+  },
+  waveBarActive: {
+    backgroundColor: Colors.signalLive,
+  },
+  floorText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  transcript: {
+    flex: 1,
+    marginTop: 8,
+  },
+  transcriptContent: {
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+    gap: 9,
+  },
+  turnBubble: {
+    padding: 13,
+    borderRadius: Radii.md,
+    borderWidth: 1,
+    gap: 6,
+  },
+  turnPeer: {
+    backgroundColor: Colors.surfaceGlass,
+    borderColor: Colors.borderSubtle,
+    marginRight: 16,
+  },
+  turnTwin: {
+    backgroundColor: Colors.bgChassis,
+    borderColor: Colors.borderActive,
+    marginRight: 10,
+    ...Shadows.buttonLight,
+  },
+  turnYou: {
+    backgroundColor: Colors.surfaceActive,
+    borderColor: Colors.borderActive,
+    marginLeft: 20,
+  },
+  turnMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  turnSenderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  turnSender: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  savedMiniBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  savedMiniText: {
+    fontSize: 8.5,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    color: Colors.signalLive,
+  },
+  sealBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  sealText: {
+    fontSize: 9.5,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+  },
+  turnText: {
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: Colors.inkPrimary,
+  },
+  promptRail: {
+    maxHeight: 44,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+  },
+  promptRailContent: {
+    paddingHorizontal: 16,
+    paddingVertical: 7,
+    gap: 8,
+    alignItems: 'center',
+  },
+  promptChip: {
+    maxWidth: 260,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
+  },
+  promptChipText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  composerWrap: {
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+    backgroundColor: Colors.bgChassis,
+    paddingHorizontal: 16,
+    paddingTop: 9,
+    paddingBottom: 12,
+    gap: 8,
+  },
+  bottomAudioRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  audioControlBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 34,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
+  },
+  audioControlBtnOff: {
+    backgroundColor: Colors.signalDangerBg,
+    borderColor: Colors.signalDangerBorder,
+  },
+  audioControlText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  audioControlTextOff: {
+    color: Colors.signalDanger,
+  },
+  composerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  micBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.buttonLight,
+  },
+  micBtnListening: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  micBtnMuted: {
+    borderColor: Colors.signalDangerBorder,
+    backgroundColor: Colors.signalDangerBg,
+  },
+  input: {
+    flex: 1,
+    height: 42,
+    paddingHorizontal: 14,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    color: Colors.inkPrimary,
+    fontSize: 13.5,
+  },
+  sendBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.buttonDark,
+  },
+});

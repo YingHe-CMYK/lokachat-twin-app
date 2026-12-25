@@ -1,19 +1,44 @@
 import React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { Redirect } from 'expo-router';
 import { useTwin } from '../src/store/TwinContext';
 import { Colors } from '../src/theme/tokens';
 
 export default function EntryScreen() {
-  const { hydrated, mind } = useTwin();
+  const { hydrated, authSession } = useTwin();
 
   if (!hydrated) {
     return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: Colors.bgStart }}>
-        <ActivityIndicator color={Colors.navy} />
+      <View style={styles.splash}>
+        <Text style={styles.brand}>LokaChat</Text>
+        <ActivityIndicator size="small" color={Colors.inkPrimary} />
       </View>
     );
   }
 
-  return <Redirect href={mind.onboarded ? '/(tabs)' : '/onboarding'} />;
+  const isReady = Boolean(
+    authSession?.verified && authSession?.twinNamed && authSession.twinName.trim().length > 0,
+  );
+
+  if (isReady) {
+    return <Redirect href="/(tabs)" />;
+  }
+
+  return <Redirect href="/onboarding" />;
 }
+
+const styles = StyleSheet.create({
+  splash: {
+    flex: 1,
+    backgroundColor: Colors.bgCanvas,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 14,
+  },
+  brand: {
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: -0.5,
+    color: Colors.inkPrimary,
+  },
+});

@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Image,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -10,268 +10,547 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  KeyRound,
+  Mail,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../src/theme/tokens';
-import { DEFAULT_GOAL, useTwin } from '../src/store/TwinContext';
-import { TwinBias, TwinRole, TwinTone } from '../src/types/twin';
+import { useTwin } from '../src/store/TwinContext';
 
-const NAME_PRESETS = ['Nora', 'Atlas', 'Lin', 'Milo'];
-const ROLES: TwinRole[] = ['Founder', 'Investor', 'Operator', 'Researcher'];
-const BIASES: { id: TwinBias; label: string }[] = [
-  { id: 'evidence', label: 'Proof first' },
-  { id: 'demand', label: 'Fast signal' },
-  { id: 'owner', label: 'Direct owners' },
-];
-const TONES: TwinTone[] = ['Brief', 'Warm', 'Direct'];
-const GOAL_PRESETS = [
-  { label: 'Cash-flow exchange', value: DEFAULT_GOAL },
-  { label: 'AI infra hiring', value: 'Hiring a founding AI infrastructure engineer who shipped inference systems at scale' },
-  { label: 'SaaS → API thesis', value: 'Validating whether enterprise buyers are shifting SaaS budgets toward model APIs' },
-];
+const TWIN_NAME_PRESETS = ['Nora', 'Atlas', 'Sora'];
+
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'NO';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
 
 export default function OnboardingScreen() {
   const router = useRouter();
-  const { mind, completeOnboarding } = useTwin();
+  const {
+    authSession,
+    mind,
+    apiOnline,
+    vaultIdentity,
+    requestEmailCode,
+    verifyEmailSession,
+    saveTwinName,
+  } = useTwin();
 
-  const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [twinName, setTwinName] = useState(mind.twinName || 'Nora');
-  const [role, setRole] = useState<TwinRole>(mind.role || 'Founder');
-  const [goal, setGoal] = useState(mind.currentGoal || DEFAULT_GOAL);
-  const [bias, setBias] = useState<TwinBias>(mind.bias || 'evidence');
-  const [tone, setTone] = useState<TwinTone>(mind.tone || 'Brief');
+  const [step, setStep] = useState<1 | 2>(() =>
+    authSession?.verified && !authSession?.twinNamed ? 2 : 1,
+  );
+
+  // Step 1 — Email Verification State
+  const [email, setEmail] = useState(authSession?.email || '');
+  const [codeSent, setCodeSent] = useState(false);
+  const [devCode, setDevCode] = useState('');
+  const [code, setCode] = useState('');
+  const [sendingCode, setSendingCode] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [statusNote, setStatusNote] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Step 2 — Name Your 1:1 Twin State
+  const [twinName, setTwinName] = useState(authSession?.twinName || mind.twinName || 'Nora');
+  const [savingTwin, setSavingTwin] = useState(false);
+
+  useEffect(() => {
+    if (authSession?.verified && !authSession?.twinNamed) {
+      setEmail(authSession.email);
+      setStep(2);
+    }
+  }, [authSession?.email, authSession?.twinNamed, authSession?.verified]);
 
   const displayName = twinName.trim() || 'Nora';
+  const displayEmail = (authSession?.email || email || 'founder@loka.chat').trim().toLowerCase();
 
   const tapHaptic = () => {
-    if (Platform.OS !== 'web') Haptics.selectionAsync().catch(() => {});
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
   };
 
-  const finish = (skipped = false) => {
+  const handleSendCode = async () => {
+    setErrorMsg('');
+    setStatusNote('');
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setErrorMsg('Please enter a valid email address.');
+      return;
+    }
     tapHaptic();
-    completeOnboarding({ twinName: displayName, role, currentGoal: goal, bias, tone, skipped });
-    router.replace('/(tabs)');
+    setSendingCode(true);
+    try {
+      const res = await requestEmailCode(trimmed);
+      if (!res.ok) {
+        setErrorMsg(res.message);
+        return;
+      }
+      setCodeSent(true);
+      setDevCode(res.devCode || '');
+      setStatusNote(res.message);
+    } finally {
+      setSendingCode(false);
+    }
+  };
+
+  const handleFillDevCode = () => {
+    if (!devCode) return;
+    tapHaptic();
+    setCode(devCode);
+    setErrorMsg('');
+  };
+
+  const handleVerify = async () => {
+    setErrorMsg('');
+    const cleanCode = code.trim();
+    if (!cleanCode || cleanCode.length < 4) {
+      setErrorMsg('Enter the verification code to continue.');
+      return;
+    }
+    tapHaptic();
+    setVerifying(true);
+    try {
+      const res = await verifyEmailSession(email, cleanCode);
+      if (!res.ok) {
+        setErrorMsg(res.message);
+        return;
+      }
+      if (res.session?.twinName) {
+        setTwinName(res.session.twinName);
+      }
+      setStep(2);
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleSaveTwin = async () => {
+    if (savingTwin) return;
+    tapHaptic();
+    setSavingTwin(true);
+    try {
+      await saveTwinName(displayName);
+      router.replace('/(tabs)');
+    } finally {
+      setSavingTwin(false);
+    }
   };
 
   return (
-    <LinearGradient colors={[Colors.bgStart, Colors.bgMid, Colors.bgEnd]} style={styles.gradient}>
+    <View style={styles.root}>
       <SafeAreaView style={styles.safe}>
-        {/* Minimal Brand Header */}
+        {/* Minimal Ceramic Top Bar */}
         <View style={styles.topbar}>
           <View style={styles.brandRow}>
-            <View style={styles.pulseDot} />
-            <Text style={styles.brandName}>{displayName}</Text>
-            <Text style={styles.brandSub}>· LokaChat</Text>
+            <Text style={styles.brandTitle}>LokaChat</Text>
+            <View style={styles.statusChip}>
+              <View style={[styles.liveDot, !apiOnline && styles.liveDotMuted]} />
+              <Text style={styles.statusChipText}>
+                {apiOnline ? 'API Live' : 'Local Ready'}
+              </Text>
+            </View>
           </View>
+          <Text style={styles.stepBadge}>Step {step} of 2</Text>
         </View>
 
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-          <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-            {/* Cartoon 1:1 Twin Mascot */}
-            <View style={styles.mascotWrap}>
-              <Image source={require('../assets/twin-mascot.png')} style={styles.mascotImg} resizeMode="contain" />
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.flex}
+        >
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            {/* 2-Bar Ceramic Progress Indicator */}
+            <View style={styles.progressTrackRow}>
+              <View style={[styles.progressBar, styles.progressBarActive]} />
+              <View style={[styles.progressBar, step === 2 && styles.progressBarActive]} />
             </View>
 
-            {/* Step Progress */}
-            <View style={styles.progressRow}>
-              <View style={styles.dotsRow}>
-                {[1, 2, 3].map(n => (
-                  <View key={n} style={[styles.dot, step >= n && styles.dotDone]} />
-                ))}
-              </View>
-              <Text style={styles.stepLabel}>Step {step} of 3</Text>
-            </View>
-
-            {step === 1 && (
-              <>
-                <Text style={styles.title}>Name your 1:1 Twin</Text>
-                <Text style={styles.subtitle}>
-                  One personal AI that watches long-horizon signals, understands your intent, and dispatches super agents like Find people.
-                </Text>
+            {/* ==================== STEP 1: SIGN IN / REGISTER ==================== */}
+            {step === 1 ? (
+              <View style={styles.stepWrap}>
+                <View style={styles.headerBlock}>
+                  <Text style={styles.eyebrow}>STEP 1 · SIGN IN / REGISTER</Text>
+                  <Text style={styles.title}>Verify your email</Text>
+                  <Text style={styles.subtitle}>
+                    Sign in or create your LokaChat identity. Your sovereign Nostr keypair is
+                    generated on-device.
+                  </Text>
+                </View>
 
                 <View style={styles.card}>
-                  <Text style={styles.label}>Twin’s name</Text>
-                  <TextInput
-                    value={twinName}
-                    onChangeText={setTwinName}
-                    placeholder="e.g. Nora, Atlas, Alex…"
-                    placeholderTextColor={Colors.inkTertiary}
-                    maxLength={24}
-                    style={[styles.input, styles.nameInput]}
-                  />
-                  <View style={styles.pillsWrap}>
-                    {NAME_PRESETS.map(preset => {
-                      const active = twinName.trim().toLowerCase() === preset.toLowerCase();
+                  <Text style={styles.fieldLabel}>EMAIL ADDRESS</Text>
+                  <View style={styles.inputRow}>
+                    <Mail color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
+                    <TextInput
+                      value={email}
+                      onChangeText={val => {
+                        setEmail(val);
+                        setErrorMsg('');
+                      }}
+                      placeholder="you@company.com"
+                      placeholderTextColor={Colors.inkTertiary}
+                      keyboardType="email-address"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      returnKeyType="done"
+                      onSubmitEditing={handleSendCode}
+                      style={styles.textInput}
+                    />
+                  </View>
+
+                  <Pressable
+                    onPress={handleSendCode}
+                    disabled={sendingCode}
+                    style={({ pressed }) => [
+                      codeSent ? styles.ceramicBtn : styles.primaryBtn,
+                      pressed && styles.btnPressed,
+                    ]}
+                  >
+                    {sendingCode ? (
+                      <ActivityIndicator
+                        size="small"
+                        color={codeSent ? Colors.inkPrimary : Colors.ctaInk}
+                      />
+                    ) : (
+                      <Mail
+                        color={codeSent ? Colors.inkPrimary : Colors.ctaInk}
+                        size={15}
+                        strokeWidth={2}
+                      />
+                    )}
+                    <Text style={codeSent ? styles.ceramicBtnText : styles.primaryBtnText}>
+                      {sendingCode
+                        ? 'Sending Code…'
+                        : codeSent
+                          ? 'Resend Code'
+                          : 'Send Code'}
+                    </Text>
+                  </Pressable>
+
+                  {statusNote ? <Text style={styles.statusNote}>{statusNote}</Text> : null}
+
+                  {/* One-Tap Dev Code Helper Pill */}
+                  {codeSent && devCode ? (
+                    <Pressable
+                      onPress={handleFillDevCode}
+                      style={({ pressed }) => [styles.devCodeBanner, pressed && styles.btnPressed]}
+                    >
+                      <View style={styles.devCodeLeft}>
+                        <Sparkles color={Colors.signalLive} size={14} strokeWidth={2} />
+                        <Text style={styles.devCodeText}>
+                          Dev code: <Text style={styles.devCodeStrong}>{devCode}</Text>
+                        </Text>
+                      </View>
+                      <View style={styles.devFillPill}>
+                        <Text style={styles.devFillPillText}>Tap to fill</Text>
+                      </View>
+                    </Pressable>
+                  ) : null}
+
+                  {codeSent ? (
+                    <View style={styles.verifyBlock}>
+                      <View style={styles.divider} />
+                      <Text style={styles.fieldLabel}>6-DIGIT VERIFICATION CODE</Text>
+                      <View style={styles.inputRow}>
+                        <KeyRound color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
+                        <TextInput
+                          value={code}
+                          onChangeText={val => {
+                            setCode(val.replace(/[^0-9a-zA-Z]/g, '').slice(0, 8));
+                            setErrorMsg('');
+                          }}
+                          placeholder="Enter 6-digit code"
+                          placeholderTextColor={Colors.inkTertiary}
+                          keyboardType="number-pad"
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          returnKeyType="go"
+                          onSubmitEditing={handleVerify}
+                          style={[styles.textInput, styles.codeInput]}
+                        />
+                      </View>
+
+                      <Pressable
+                        onPress={handleVerify}
+                        disabled={verifying}
+                        style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
+                      >
+                        {verifying ? (
+                          <ActivityIndicator size="small" color={Colors.ctaInk} />
+                        ) : (
+                          <>
+                            <Text style={styles.primaryBtnText}>Verify &amp; Continue</Text>
+                            <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                          </>
+                        )}
+                      </Pressable>
+                    </View>
+                  ) : null}
+
+                  {errorMsg ? (
+                    <View style={styles.errorBox}>
+                      <Text style={styles.errorText}>{errorMsg}</Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                {/* Sovereign Key Footnote */}
+                <View style={styles.securityNote}>
+                  <ShieldCheck color={Colors.signalLive} size={14} strokeWidth={2} />
+                  <Text style={styles.securityNoteText}>
+                    E2EE Identity ready · Epoch #{vaultIdentity.keyEpoch} · {vaultIdentity.cipherName}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+
+            {/* ==================== STEP 2: NAME YOUR 1:1 TWIN ==================== */}
+            {step === 2 ? (
+              <View style={styles.stepWrap}>
+                <View style={styles.headerBlock}>
+                  <Text style={styles.eyebrow}>STEP 2 · NAME YOUR 1:1 TWIN</Text>
+                  <Text style={styles.title}>Name your 1:1 Twin</Text>
+                  <Text style={styles.subtitle}>
+                    This is your 1:1 AI Twin—your personal cognitive counterpart that joins voice
+                    roundtables with you and distills your conclusions into permanent memory.
+                  </Text>
+                </View>
+
+                {/* Pure White Ceramic Twin Nameplate Preview */}
+                <View style={styles.nameplateCard}>
+                  <View style={styles.nameplateTop}>
+                    <View style={styles.nameplateBadge}>
+                      <View style={styles.liveDot} />
+                      <Text style={styles.nameplateBadgeText}>1:1 AI TWIN · ACTIVE</Text>
+                    </View>
+                    <Text style={styles.nameplateEpoch}>EPOCH #{vaultIdentity.keyEpoch}</Text>
+                  </View>
+
+                  <View style={styles.nameplateBody}>
+                    <View style={styles.monogramRing}>
+                      <Text style={styles.monogramText}>{initialsOf(displayName)}</Text>
+                    </View>
+                    <View style={styles.nameplateMeta}>
+                      <Text style={styles.nameplateName} numberOfLines={1}>
+                        {displayName}
+                      </Text>
+                      <Text style={styles.nameplateTagline}>This is your 1:1 AI Twin</Text>
+                      <Text style={styles.nameplateEmail} numberOfLines={1}>
+                        Paired with {displayEmail}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.nameplateFooter}>
+                    <CheckCircle2 color={Colors.signalLive} size={13} strokeWidth={2} />
+                    <Text style={styles.nameplateFooterText}>
+                      Auto-captures your conclusions &amp; twin synthesis from every voice room
+                    </Text>
+                  </View>
+                </View>
+
+                {/* Name Input + Quick Select Presets */}
+                <View style={styles.card}>
+                  <Text style={styles.fieldLabel}>TWIN NAME</Text>
+                  <View style={styles.inputRow}>
+                    <Sparkles color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
+                    <TextInput
+                      value={twinName}
+                      onChangeText={setTwinName}
+                      placeholder="Nora, Atlas, Sora…"
+                      placeholderTextColor={Colors.inkTertiary}
+                      maxLength={24}
+                      returnKeyType="done"
+                      onSubmitEditing={handleSaveTwin}
+                      style={[styles.textInput, styles.twinNameInput]}
+                    />
+                  </View>
+
+                  <View style={styles.presetsRow}>
+                    {TWIN_NAME_PRESETS.map(preset => {
+                      const active = displayName.toLowerCase() === preset.toLowerCase();
                       return (
                         <Pressable
                           key={preset}
-                          onPress={() => { tapHaptic(); setTwinName(preset); }}
-                          style={[styles.presetBtn, active && styles.presetBtnActive]}
+                          onPress={() => {
+                            tapHaptic();
+                            setTwinName(preset);
+                          }}
+                          style={({ pressed }) => [
+                            styles.presetChip,
+                            active && styles.presetChipActive,
+                            pressed && styles.btnPressed,
+                          ]}
                         >
-                          <Text style={[styles.presetText, active && styles.presetTextActive]}>{preset}</Text>
+                          <Text
+                            style={[
+                              styles.presetChipText,
+                              active && styles.presetChipTextActive,
+                            ]}
+                          >
+                            {preset}
+                          </Text>
                         </Pressable>
                       );
                     })}
                   </View>
 
-                  <View style={styles.cardFoot}>
-                    <Pressable onPress={() => finish(true)} style={styles.ghostBtn}>
-                      <Text style={styles.ghostBtnText}>Skip · default</Text>
+                  <View style={styles.step2Actions}>
+                    <Pressable
+                      onPress={() => {
+                        tapHaptic();
+                        setStep(1);
+                      }}
+                      style={({ pressed }) => [styles.backBtn, pressed && styles.btnPressed]}
+                    >
+                      <ArrowLeft color={Colors.inkPrimary} size={15} strokeWidth={2} />
+                      <Text style={styles.backBtnText}>Back</Text>
                     </Pressable>
-                    <Pressable onPress={() => { tapHaptic(); setStep(2); }} style={styles.primaryBtn}>
-                      <Text style={styles.primaryBtnText}>Continue →</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              </>
-            )}
 
-            {step === 2 && (
-              <>
-                <Text style={styles.title}>Tell {displayName} what you’re solving</Text>
-                <Text style={styles.subtitle}>
-                  Share your role and core focus so {displayName}’s Theory of Mind knows what counts as a 95%+ match.
-                </Text>
-
-                <View style={styles.card}>
-                  <Text style={styles.label}>Your role</Text>
-                  <View style={styles.pillsWrap}>
-                    {ROLES.map(r => (
-                      <Pressable
-                        key={r}
-                        onPress={() => { tapHaptic(); setRole(r); }}
-                        style={[styles.chipBtn, role === r && styles.chipBtnActive]}
-                      >
-                        <Text style={[styles.chipText, role === r && styles.chipTextActive]}>{r}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-
-                  <Text style={[styles.label, { marginTop: 8 }]}>Main problem you’re trying to crack</Text>
-                  <TextInput
-                    value={goal}
-                    onChangeText={setGoal}
-                    placeholder="What are you building or verifying?"
-                    placeholderTextColor={Colors.inkTertiary}
-                    multiline
-                    style={[styles.input, styles.goalInput]}
-                  />
-                  <View style={styles.pillsWrap}>
-                    {GOAL_PRESETS.map(p => (
-                      <Pressable
-                        key={p.label}
-                        onPress={() => { tapHaptic(); setGoal(p.value); }}
-                        style={styles.presetBtn}
-                      >
-                        <Text style={styles.presetText}>{p.label}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-
-                  <View style={styles.cardFoot}>
-                    <Pressable onPress={() => { tapHaptic(); setStep(1); }} style={styles.ghostBtn}>
-                      <Text style={styles.ghostBtnText}>← Back</Text>
-                    </Pressable>
-                    <Pressable onPress={() => { tapHaptic(); setStep(3); }} style={styles.primaryBtn}>
-                      <Text style={styles.primaryBtnText}>Continue →</Text>
+                    <Pressable
+                      onPress={handleSaveTwin}
+                      disabled={savingTwin}
+                      style={({ pressed }) => [
+                        styles.primaryBtn,
+                        styles.flex,
+                        pressed && styles.btnPressed,
+                      ]}
+                    >
+                      {savingTwin ? (
+                        <ActivityIndicator size="small" color={Colors.ctaInk} />
+                      ) : (
+                        <>
+                          <Text style={styles.primaryBtnText}>Enter with {displayName}</Text>
+                          <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                        </>
+                      )}
                     </Pressable>
                   </View>
                 </View>
-              </>
-            )}
-
-            {step === 3 && (
-              <>
-                <Text style={styles.title}>How {displayName} judges &amp; writes</Text>
-                <Text style={styles.subtitle}>
-                  Set your default ranking lens and message voice. {displayName} keeps refining silently as you use it.
-                </Text>
-
-                <View style={styles.card}>
-                  <Text style={styles.label}>How to weigh evidence</Text>
-                  <View style={styles.pillsWrap}>
-                    {BIASES.map(b => (
-                      <Pressable
-                        key={b.id}
-                        onPress={() => { tapHaptic(); setBias(b.id); }}
-                        style={[styles.chipBtn, bias === b.id && styles.chipBtnActive]}
-                      >
-                        <Text style={[styles.chipText, bias === b.id && styles.chipTextActive]}>{b.label}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-
-                  <Text style={[styles.label, { marginTop: 8 }]}>Message voice</Text>
-                  <View style={styles.pillsWrap}>
-                    {TONES.map(t => (
-                      <Pressable
-                        key={t}
-                        onPress={() => { tapHaptic(); setTone(t); }}
-                        style={[styles.chipBtn, tone === t && styles.chipBtnActive]}
-                      >
-                        <Text style={[styles.chipText, tone === t && styles.chipTextActive]}>{t}</Text>
-                      </Pressable>
-                    ))}
-                  </View>
-
-                  <View style={styles.cardFoot}>
-                    <Pressable onPress={() => { tapHaptic(); setStep(2); }} style={styles.ghostBtn}>
-                      <Text style={styles.ghostBtnText}>← Back</Text>
-                    </Pressable>
-                    <Pressable onPress={() => finish(false)} style={styles.primaryBtn}>
-                      <Text style={styles.primaryBtnText}>Meet {displayName} →</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              </>
-            )}
+              </View>
+            ) : null}
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
-    </LinearGradient>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  gradient: { flex: 1 },
-  safe: { flex: 1 },
+  root: {
+    flex: 1,
+    backgroundColor: Colors.bgCanvas,
+  },
+  safe: {
+    flex: 1,
+  },
+  flex: {
+    flex: 1,
+  },
   topbar: {
-    height: 54,
-    paddingHorizontal: 20,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    backgroundColor: Colors.bgChassis,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
   },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  pulseDot: {
-    width: 8,
-    height: 8,
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  brandTitle: {
+    fontSize: 19,
+    fontWeight: '700',
+    letterSpacing: -0.5,
+    color: Colors.inkPrimary,
+  },
+  statusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
     borderRadius: 99,
-    backgroundColor: Colors.verified,
+    backgroundColor: Colors.signalLive,
   },
-  brandName: { fontSize: 15, fontWeight: '600', color: Colors.inkPrimary },
-  brandSub: { fontSize: 14, color: Colors.inkTertiary },
+  liveDotMuted: {
+    backgroundColor: Colors.inkTertiary,
+  },
+  statusChipText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  stepBadge: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+    fontVariant: ['tabular-nums'],
+  },
   scrollContent: {
     paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 40,
-    maxWidth: 560,
+    paddingTop: 20,
+    paddingBottom: 42,
+    maxWidth: 520,
     width: '100%',
     alignSelf: 'center',
-    gap: 14,
+    gap: 18,
   },
-  mascotWrap: { alignItems: 'center', marginBottom: -4 },
-  mascotImg: { width: 88, height: 88 },
-  progressRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  dotsRow: { flexDirection: 'row', gap: 6 },
-  dot: { width: 28, height: 4, borderRadius: 99, backgroundColor: 'rgba(22, 50, 79, 0.14)' },
-  dotDone: { backgroundColor: Colors.navy },
-  stepLabel: { fontSize: 12, color: Colors.inkTertiary },
+  progressTrackRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  progressBar: {
+    flex: 1,
+    height: 4,
+    borderRadius: Radii.pill,
+    backgroundColor: 'rgba(15, 23, 42, 0.10)',
+  },
+  progressBarActive: {
+    backgroundColor: Colors.ctaBg,
+  },
+  stepWrap: {
+    gap: 16,
+  },
+  headerBlock: {
+    gap: 6,
+  },
+  eyebrow: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+    color: Colors.inkTertiary,
+  },
   title: {
     fontSize: 28,
     fontWeight: '700',
-    letterSpacing: -0.6,
+    letterSpacing: -0.7,
     color: Colors.inkPrimary,
     lineHeight: 34,
   },
@@ -279,65 +558,309 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 21,
     color: Colors.inkSecondary,
-    marginBottom: 6,
   },
   card: {
-    backgroundColor: Colors.surfacePure,
+    backgroundColor: Colors.bgChassis,
     borderRadius: Radii.xl,
     borderWidth: 1,
-    borderColor: Colors.hairline,
+    borderColor: Colors.borderSubtle,
     padding: 20,
     gap: 12,
     ...Shadows.composer,
   },
-  label: { fontSize: 13, fontWeight: '600', color: Colors.inkPrimary },
-  input: {
-    backgroundColor: Colors.surfaceSoft,
-    borderWidth: 1,
-    borderColor: Colors.hairlineStrong,
-    borderRadius: Radii.md,
+  fieldLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1.1,
+    color: Colors.inkTertiary,
+  },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    height: 48,
     paddingHorizontal: 14,
-    paddingVertical: 11,
-    fontSize: 14,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  textInput: {
+    flex: 1,
+    fontSize: 15,
     color: Colors.inkPrimary,
   },
-  nameInput: { fontSize: 17, fontWeight: '600', height: 50 },
-  goalInput: { minHeight: 74, textAlignVertical: 'top' },
-  pillsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  presetBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: Radii.sm,
-    backgroundColor: Colors.surfaceSubtle,
+  codeInput: {
+    fontSize: 18,
+    fontWeight: '700',
+    letterSpacing: 3,
+    fontVariant: ['tabular-nums'],
   },
-  presetBtnActive: { backgroundColor: Colors.navy },
-  presetText: { fontSize: 12.5, fontWeight: '500', color: Colors.inkSecondary },
-  presetTextActive: { color: '#FFFFFF' },
-  chipBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
+  twinNameInput: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  primaryBtn: {
+    height: 48,
+    paddingHorizontal: 20,
     borderRadius: Radii.pill,
-    backgroundColor: Colors.surfaceSubtle,
+    backgroundColor: Colors.ctaBg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    ...Shadows.buttonDark,
   },
-  chipBtnActive: { backgroundColor: Colors.navy },
-  chipText: { fontSize: 13, fontWeight: '500', color: Colors.inkPrimary },
-  chipTextActive: { color: '#FFFFFF' },
-  cardFoot: {
+  primaryBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  ceramicBtn: {
+    height: 44,
+    paddingHorizontal: 18,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    ...Shadows.buttonLight,
+  },
+  ceramicBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  btnPressed: {
+    opacity: 0.78,
+    transform: [{ scale: 0.985 }],
+  },
+  statusNote: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: Colors.inkSecondary,
+  },
+  devCodeBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 10,
-    paddingTop: 14,
-    borderTopWidth: 1,
-    borderTopColor: Colors.hairline,
+    gap: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+    ...Shadows.buttonLight,
   },
-  ghostBtn: { paddingVertical: 8, paddingHorizontal: 4 },
-  ghostBtnText: { fontSize: 13.5, color: Colors.inkSecondary, fontWeight: '500' },
-  primaryBtn: {
-    backgroundColor: Colors.navy,
-    paddingHorizontal: 20,
-    paddingVertical: 11,
+  devCodeLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  devCodeText: {
+    fontSize: 12.5,
+    color: Colors.inkSecondary,
+    fontWeight: '500',
+  },
+  devCodeStrong: {
+    color: Colors.inkPrimary,
+    fontWeight: '700',
+    letterSpacing: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  devFillPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
   },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
+  devFillPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  verifyBlock: {
+    gap: 12,
+    marginTop: 2,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: Colors.borderSubtle,
+    marginVertical: 2,
+  },
+  errorBox: {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.signalDangerBg,
+    borderWidth: 1,
+    borderColor: Colors.signalDangerBorder,
+  },
+  errorText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Colors.signalDanger,
+  },
+  securityNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 4,
+  },
+  securityNoteText: {
+    fontSize: 11.5,
+    color: Colors.inkTertiary,
+    fontWeight: '500',
+  },
+  nameplateCard: {
+    backgroundColor: Colors.bgChassis,
+    borderRadius: Radii.xl,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    padding: 18,
+    gap: 14,
+    ...Shadows.composer,
+  },
+  nameplateTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  nameplateBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  nameplateBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.9,
+    color: Colors.signalLive,
+  },
+  nameplateEpoch: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    color: Colors.inkTertiary,
+  },
+  nameplateBody: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  monogramRing: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1.5,
+    borderColor: Colors.inkPrimary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.buttonLight,
+  },
+  monogramText: {
+    fontSize: 21,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+    color: Colors.inkPrimary,
+  },
+  nameplateMeta: {
+    flex: 1,
+    gap: 2,
+  },
+  nameplateName: {
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: -0.4,
+    color: Colors.inkPrimary,
+  },
+  nameplateTagline: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  nameplateEmail: {
+    fontSize: 12,
+    color: Colors.inkTertiary,
+  },
+  nameplateFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+  },
+  nameplateFooterText: {
+    flex: 1,
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: Colors.inkSecondary,
+  },
+  presetsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  presetChip: {
+    flex: 1,
+    height: 40,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.buttonLight,
+  },
+  presetChipActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  presetChipText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  presetChipTextActive: {
+    color: Colors.ctaInk,
+  },
+  step2Actions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 4,
+  },
+  backBtn: {
+    height: 48,
+    paddingHorizontal: 16,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    ...Shadows.buttonLight,
+  },
+  backBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
 });

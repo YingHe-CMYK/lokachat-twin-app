@@ -2,6 +2,75 @@ export type TwinRole = 'Founder' | 'Investor' | 'Operator' | 'Researcher';
 export type TwinBias = 'evidence' | 'demand' | 'owner';
 export type TwinTone = 'Brief' | 'Warm' | 'Direct';
 export type DimKey = 'businessFit' | 'contribution' | 'outcomes' | 'crossVerify' | 'contactability';
+export type DiscussionMode = 'unified' | 'legends' | 'builders';
+
+export interface AuthSession {
+  userId: string;
+  email: string;
+  token?: string;
+  verified: boolean;
+  twinName: string;
+  twinNamed: boolean;
+  signedInAt: number;
+  source: 'api' | 'local';
+}
+
+export type InviteChannelKey = 'email' | 'x' | 'linkedin';
+
+export interface InviteChannelScore {
+  channel: InviteChannelKey;
+  label: string;
+  reach_rate_pct: number;
+  available: boolean;
+  target: string;
+  handle: string;
+  rationale: string;
+}
+
+export interface EmailInviteRecipient {
+  invite_id?: string;
+  name: string;
+  email: string;
+  role: string;
+  organization: string;
+  status: 'sent' | 'queued_local' | 'joined';
+  best_channel?: InviteChannelKey;
+  dual_send_email_fallback?: boolean;
+  channels?: InviteChannelScore[];
+  subject?: string;
+  body_preview?: string;
+  x_dm?: string;
+  x_url?: string;
+  linkedin_dm?: string;
+  linkedin_url?: string;
+  mailto_url?: string;
+}
+
+export type EmailInviteRecord = EmailInviteRecipient;
+
+export interface EmailInviteReceipt {
+  id: string;
+  roomId: string;
+  topic: string;
+  recipients: EmailInviteRecipient[];
+  sentAt: number;
+  inviteUrl: string;
+  source: 'api' | 'local';
+  note?: string;
+}
+
+export interface TwinTrainingRecord {
+  id: string;
+  roomId: string;
+  topic: string;
+  mode: DiscussionMode;
+  participants: string[];
+  yourConclusion: string;
+  twinConclusion: string;
+  twinName: string;
+  createdAt: number;
+  syncedToBackend: boolean;
+}
 
 export interface SourceLink {
   label: string;

@@ -1,9 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  AuthSession,
   CognitivePair,
   ConnectedSourceRecord,
   DimKey,
+  DiscussionMode,
+  EmailInviteReceipt,
+  EmailInviteRecipient,
   LlmConfig,
   MessageThread,
   PersonRecord,
@@ -13,13 +17,59 @@ import {
   TwinMindState,
   TwinRole,
   TwinTone,
+  TwinTrainingRecord,
 } from '../types/twin';
 import { DEFAULT_LLM_CONFIG, synthesizeTheoryOfMindWithModel } from '../services/llmProvider';
 import { generateSimulatedReply, recordSilentReply } from '../engine/replyOptimizer';
+import { scorePeopleSearch } from '../engine/scoringEngine';
+import { MOONSHOT_IDEAS, MoonshotIdea } from '../data/moonshotIdeas';
+import {
+  buildLegendInterjectionReply,
+  buildLegendOpeningLine,
+  buildTwinConclusionSummary,
+  getLegendById,
+  LegendProfile,
+  matchLegendsForIdea,
+} from '../data/legends';
+import {
+  acceptCallRemote,
+  CallInvitation,
+  checkPlatformHealth,
+  confirmInviteJoinRemote,
+  declineCallRemote,
+  DEFAULT_PLATFORM_API_URL,
+  endCallRemote,
+  fetchTwinTrainingRemote,
+  inviteCallRemote,
+  loadApiBaseUrl,
+  PlatformHealthResult,
+  pollPendingCallsRemote,
+  saveApiBaseUrl,
+  saveTwinNameRemote,
+  SaveTwinNameResult,
+  saveTwinTrainingRemote,
+  sendAuthCode,
+  SendAuthCodeResult,
+  sendEmailInvitesRemote,
+  verifyAuthCode,
+  VerifyAuthCodeResult,
+} from '../services/platformApi';
+import {
+  createFreshVaultIdentity,
+  decryptVaultEvent,
+  loadNostrVaultState,
+  NostrVaultEvent,
+  NostrVaultIdentity,
+  saveNostrVaultState,
+  sealAndSyncNostrEvent,
+} from '../services/nostrVault';
 
 const MIND_KEY = '@lokachat/twin-mind-v2';
 const THREADS_KEY = '@lokachat/twin-threads-v1';
-export const DEFAULT_GOAL = 'Building a recurring-revenue exchange and verifying how institutional buyers underwrite bids';
+const AUTH_SESSION_KEY = '@lokachat/auth-session-v1';
+const TWIN_TRAINING_KEY = '@lokachat/twin-training-v1';
+export const DEFAULT_GOAL =
+  'Building a recurring-revenue exchange and verifying how institutional buyers underwrite bids';
 
 export const SOURCE_CATALOG: SourceCatalogItem[] = [
   {
@@ -49,6 +99,13 @@ export const SOURCE_CATALOG: SourceCatalogItem[] = [
     boost: 6,
     placeholder: 'e.g. Institutional buyers only bid once data is clean…',
     desc: 'Import working hypotheses, deal criteria, and judgment guardrails.',
+  },
+  {
+    id: 'nostr_graph',
+    title: 'Nostr Relay Social Graph',
+    boost: 5,
+    placeholder: 'wss://relay.loka.chat',
+    desc: 'Sync cryptographic web-of-trust edges and verified peer keys.',
   },
 ];
 
@@ -85,6 +142,70 @@ export const TRAINING_CATALOG: TrainingTaskItem[] = [
   },
 ];
 
+export interface RoundtableParticipant {
+  id: string;
+  name: string;
+  initials: string;
+  role: string;
+  organization: string;
+  kind: 'legend' | 'builder' | 'twin';
+  voicePitch?: number;
+  voiceRate?: number;
+  voiceLangHint?: 'en-US' | 'en-GB';
+  email?: string;
+}
+
+export interface PendingScriptLine {
+  speakerId: string;
+  sender: 'peer' | 'ai';
+  senderName: string;
+  text: string;
+  voicePitch?: number;
+  voiceRate?: number;
+  voiceLangHint?: 'en-US' | 'en-GB';
+}
+
+export interface RoundtableTurn {
+  id: string;
+  sender: 'you' | 'peer' | 'ai';
+  senderName: string;
+  speakerId?: string;
+  text: string;
+  createdAt: number;
+  nostrEventId?: string;
+  syncedToBackend?: boolean;
+  cipher?: string;
+  voicePitch?: number;
+  voiceRate?: number;
+  voiceLangHint?: 'en-US' | 'en-GB';
+  savedToTraining?: boolean;
+}
+
+export interface ActiveVoiceCall {
+  callId: string;
+  roomId: string;
+  topic: string;
+  ideaSubtitle?: string;
+  query?: string;
+  category?: string;
+  mode: DiscussionMode;
+  peerName: string;
+  peerRole: string;
+  peerOrg: string;
+  peerInitials: string;
+  participants: RoundtableParticipant[];
+  legendsBackup: RoundtableParticipant[];
+  buildersBackup: RoundtableParticipant[];
+  emailInviteReceipt: EmailInviteReceipt | null;
+  invitingEmail: boolean;
+  capturedTrainingCount: number;
+  pendingScript: PendingScriptLine[];
+  startedAt: number;
+  source: 'api' | 'local';
+  suggestedQuestions: string[];
+  turns: RoundtableTurn[];
+}
+
 export function computeSimilarity(
   connectedSources: Record<string, ConnectedSourceRecord>,
   completedTasks: Record<string, boolean>,
@@ -103,26 +224,36 @@ export function biasLabelOf(bias: TwinBias): string {
   return { evidence: 'Proof first', demand: 'Fast signal', owner: 'Direct owners' }[bias] || 'Proof first';
 }
 
-function buildCognitivePair(twinName: string, role: TwinRole, goal: string, bias: TwinBias, tone: TwinTone): CognitivePair {
-  const isCashflow = /recurring|exchange|underwrit|cash[- ]?flow|receivable|pipe|bid|交易所|现金流/i.test(goal);
+function buildCognitivePair(
+  twinName: string,
+  role: TwinRole,
+  goal: string,
+  bias: TwinBias,
+  tone: TwinTone,
+): CognitivePair {
+  const isCashflow = /recurring|exchange|underwrit|cash[- ]?flow|receivable|pipe|bid/i.test(goal);
   if (isCashflow) {
     return {
       id: 'pair_primary',
       observedLabel: 'Persistent attention · 6w · 14 traces · 1 silence',
-      observed: 'Over 6 weeks you kept returning to recurring-revenue underwriting notes, opened 2 acquisition-financing profiles twice, and sent 0 messages.',
+      observed:
+        'Over 6 weeks you kept returning to recurring-revenue underwriting notes, opened 2 acquisition-financing profiles twice, and sent 0 messages.',
       inferredLabel: `Theory of Mind · ${twinName}’s read`,
-      inferred: 'You doubt growth pitches—what’s still unproven is why institutional buyers bid on day one, and opaque cohort terms made you pause.',
+      inferred:
+        'You doubt growth pitches—what’s still unproven is why institutional buyers bid on day one, and opaque cohort terms made you pause.',
       actionLabel: 'Deploy Find people →',
-      actionQuery: 'Find cash-flow and recurring-revenue exchange founders who unlocked institutional bids, with buyer counterparty verification.',
+      actionQuery:
+        'Find cash-flow and recurring-revenue exchange founders who unlocked institutional bids, with buyer counterparty verification.',
       status: 'active',
       feedbackNote: '',
     };
   }
-  const biasText = bias === 'demand'
-    ? 'reachable decision-makers'
-    : bias === 'owner'
-      ? 'hands-on builders who shipped it themselves'
-      : 'firsthand operating proof over credentials';
+  const biasText =
+    bias === 'demand'
+      ? 'reachable decision-makers'
+      : bias === 'owner'
+        ? 'hands-on builders who shipped it themselves'
+        : 'firsthand operating proof over credentials';
   return {
     id: 'pair_primary',
     observedLabel: 'Persistent attention · live profile signals',
@@ -141,11 +272,13 @@ function createSeedMind(): TwinMindState {
   const role: TwinRole = 'Founder';
   const bias: TwinBias = 'evidence';
   const tone: TwinTone = 'Brief';
-  const connectedSources: Record<string, ConnectedSourceRecord> = {};
-  const completedTasks: Record<string, boolean> = {};
+  const connectedSources: Record<string, ConnectedSourceRecord> = {
+    nostr_graph: { connected: true, value: 'wss://relay.loka.chat', connectedAt: Date.now() },
+  };
+  const completedTasks: Record<string, boolean> = { onboarding: true };
   return {
     version: 2,
-    onboarded: false,
+    onboarded: true,
     twinName,
     role,
     currentGoal: DEFAULT_GOAL,
@@ -169,12 +302,276 @@ function createSeedMind(): TwinMindState {
   };
 }
 
+function initialsFrom(name: string): string {
+  const parts = (name || 'LC').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return 'LC';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function buildPeerRoundtableReply(peerName: string, peerOrg: string, topic: string, userText: string): string {
+  const lower = userText.toLowerCase();
+  if (/first|step|start|week|today|prototype|ship/.test(lower)) {
+    return `If we scope "${topic}" down to a 14-day proof, the only milestone that matters is one live end-to-end trace. At ${peerOrg}, shipping the smallest verifiable artifact unlocked every serious partner.`;
+  }
+  if (/risk|fail|block|hard|constraint|bottleneck|why/.test(lower)) {
+    return `The real failure mode wasn’t model quality—it was unverified ground truth. Once we audited the raw data pipeline at ${peerOrg}, counterparty trust flipped from skeptical to immediate.`;
+  }
+  if (/cost|budget|price|hardware|compute|gpu/.test(lower)) {
+    return `Keep fixed burn near zero until the first 10 real users validate the loop. Open weights + commodity hardware got us 90% of the signal at 5% of the cost.`;
+  }
+  return `Strong point on "${topic}". From what we learned at ${peerOrg}, pairing domain operators with a tight verification loop beats raw scale every time. Want to map the exact first cohort right now?`;
+}
+
+function legendToParticipant(legend: LegendProfile): RoundtableParticipant {
+  return {
+    id: legend.id,
+    name: legend.name,
+    initials: legend.initials,
+    role: legend.role,
+    organization: legend.organization,
+    kind: 'legend',
+    voicePitch: legend.voicePitch,
+    voiceRate: legend.voiceRate,
+    voiceLangHint: legend.voiceLangHint,
+  };
+}
+
+function buildFallbackBuildersForTopic(topic: string, query?: string): RoundtableParticipant[] {
+  const scored = scorePeopleSearch(query || topic || 'founder systems builder', { bias: 'evidence' });
+  return scored.candidates.slice(0, 2).map((c, idx) => ({
+    id: c.key,
+    name: c.person.name,
+    initials: initialsFrom(c.person.name),
+    role: c.person.role,
+    organization: c.person.organization,
+    kind: 'builder' as const,
+    voicePitch: idx === 0 ? 0.98 : 1.02,
+    voiceRate: idx === 0 ? 0.99 : 1.01,
+    voiceLangHint: idx === 0 ? ('en-US' as const) : ('en-GB' as const),
+  }));
+}
+
+function buildOpeningScriptForMode(params: {
+  mode: DiscussionMode;
+  topic: string;
+  participants: RoundtableParticipant[];
+  twinName: string;
+}): PendingScriptLine[] {
+  const { mode, topic, participants, twinName } = params;
+  const legendMembers = participants.filter(p => p.kind === 'legend');
+  const builderMembers = participants.filter(p => p.kind === 'builder');
+
+  // Unified Optimal Cast (1 Legend Agent + 2 Real Builders)
+  if (mode === 'unified' || (legendMembers.length > 0 && builderMembers.length > 0)) {
+    const leadLegend = legendMembers[0];
+    const leadBuilder = builderMembers[0];
+    const builderNames = builderMembers.map(b => b.name).join(' & ') || 'your matched builders';
+    const lines: PendingScriptLine[] = [];
+
+    if (leadLegend) {
+      const legProfile = getLegendById(leadLegend.id);
+      lines.push({
+        speakerId: leadLegend.id,
+        sender: 'peer',
+        senderName: leadLegend.name,
+        text: legProfile
+          ? buildLegendOpeningLine(legProfile, topic, false)
+          : `On "${topic}", strip away every assumption and test the invariant core first.`,
+        voicePitch: leadLegend.voicePitch ?? 0.99,
+        voiceRate: leadLegend.voiceRate ?? 0.98,
+        voiceLangHint: leadLegend.voiceLangHint ?? 'en-GB',
+      });
+    }
+
+    if (leadBuilder) {
+      lines.push({
+        speakerId: leadBuilder.id,
+        sender: 'peer',
+        senderName: `${leadBuilder.name} · Builder Brief`,
+        text: `From ${leadBuilder.organization}’s firsthand track record on "${topic}": the fastest proof is locking one real counterparty or customer test before scaling infrastructure.`,
+        voicePitch: leadBuilder.voicePitch ?? 0.98,
+        voiceRate: leadBuilder.voiceRate ?? 1.0,
+        voiceLangHint: leadBuilder.voiceLangHint ?? 'en-US',
+      });
+    }
+
+    lines.push({
+      speakerId: 'twin',
+      sender: 'ai',
+      senderName: `${twinName} (1:1 Twin)`,
+      text: `Outreach is active for ${builderNames}—we will call you the moment they accept. Meanwhile ${leadLegend ? leadLegend.name : 'our panel'} is live right now. Share your conviction anytime and I’ll log it into Twin Training.`,
+      voicePitch: 1.02,
+      voiceRate: 1.0,
+      voiceLangHint: 'en-US',
+    });
+
+    return lines;
+  }
+
+  const first = participants[0];
+  const second = participants[1];
+
+  if (mode === 'legends') {
+    const leg1 = first ? getLegendById(first.id) : undefined;
+    const leg2 = second ? getLegendById(second.id) : undefined;
+    const lines: PendingScriptLine[] = [];
+
+    if (first) {
+      lines.push({
+        speakerId: first.id,
+        sender: 'peer',
+        senderName: first.name,
+        text: leg1
+          ? buildLegendOpeningLine(leg1, topic, false)
+          : `On "${topic}", let us strip away every assumption and test the invariant core first.`,
+        voicePitch: first.voicePitch ?? 0.98,
+        voiceRate: first.voiceRate ?? 0.98,
+        voiceLangHint: first.voiceLangHint ?? 'en-GB',
+      });
+    }
+    if (second) {
+      lines.push({
+        speakerId: second.id,
+        sender: 'peer',
+        senderName: second.name,
+        text: leg2
+          ? buildLegendOpeningLine(leg2, topic, true)
+          : `Agreed—and we should wire a verifiable benchtop proof for "${topic}" within 72 hours.`,
+        voicePitch: second.voicePitch ?? 1.02,
+        voiceRate: second.voiceRate ?? 1.0,
+        voiceLangHint: second.voiceLangHint ?? 'en-US',
+      });
+    }
+    lines.push({
+      speakerId: 'twin',
+      sender: 'ai',
+      senderName: `${twinName} (1:1 Twin)`,
+      text: `I’m tracking both angles on "${topic}". Jump in anytime with your conviction—I’ll capture your conclusion and my synthesis straight into Twin Training.`,
+      voicePitch: 1.02,
+      voiceRate: 1.0,
+      voiceLangHint: 'en-US',
+    });
+    return lines;
+  }
+
+  // Builders-only briefing
+  const namesJoined = participants.map(p => p.name).join(' & ') || 'your matched builders';
+  const lines: PendingScriptLine[] = [];
+  lines.push({
+    speakerId: 'twin',
+    sender: 'ai',
+    senderName: `${twinName} (1:1 Twin)`,
+    text: `Live room open for "${topic}". Outreach is active for ${namesJoined}—while they join, let’s sharpen the exact question we want to test first.`,
+    voicePitch: 1.02,
+    voiceRate: 1.0,
+    voiceLangHint: 'en-US',
+  });
+  if (first) {
+    lines.push({
+      speakerId: first.id,
+      sender: 'peer',
+      senderName: `${first.name} · Builder Brief`,
+      text: `From ${first.organization}’s operating track record on "${topic}": the fastest path is isolating one live counterparty or customer proof before writing infrastructure.`,
+      voicePitch: first.voicePitch ?? 0.98,
+      voiceRate: first.voiceRate ?? 0.99,
+      voiceLangHint: first.voiceLangHint ?? 'en-US',
+    });
+  }
+  if (second) {
+    lines.push({
+      speakerId: second.id,
+      sender: 'peer',
+      senderName: `${second.name} · Builder Brief`,
+      text: `At ${second.organization}, we saw the exact same bottleneck—once raw verification data was transparent, adoption flipped immediately. What constraint are you testing first?`,
+      voicePitch: second.voicePitch ?? 1.02,
+      voiceRate: second.voiceRate ?? 1.01,
+      voiceLangHint: second.voiceLangHint ?? 'en-GB',
+    });
+  }
+  return lines;
+}
+
 interface TwinContextValue {
   hydrated: boolean;
   mind: TwinMindState;
   threads: MessageThread[];
   unreadCount: number;
-  completeOnboarding: (payload: { twinName: string; role: TwinRole; currentGoal: string; bias: TwinBias; tone: TwinTone; skipped?: boolean }) => void;
+  // Auth & 2-step onboarding session
+  authSession: AuthSession | null;
+  requestEmailCode: (email: string) => Promise<SendAuthCodeResult>;
+  verifyEmailSession: (email: string, code: string) => Promise<VerifyAuthCodeResult>;
+  saveTwinName: (twinName: string) => Promise<SaveTwinNameResult>;
+  signOutAndResetSetup: () => Promise<void>;
+  // Dual Discussion Mode
+  discussionMode: DiscussionMode;
+  setDiscussionMode: (mode: DiscussionMode) => void;
+  // Twin Training conclusions
+  twinTraining: TwinTrainingRecord[];
+  recordTwinTrainingConclusion: (input: {
+    roomId: string;
+    topic: string;
+    mode: DiscussionMode;
+    participants: string[];
+    yourConclusion: string;
+    twinConclusion: string;
+  }) => Promise<TwinTrainingRecord>;
+  syncTwinTraining: () => Promise<void>;
+  // Platform backend status
+  apiBaseUrl: string;
+  apiOnline: boolean;
+  apiHealth: PlatformHealthResult | null;
+  updateApiBaseUrl: (rawUrl: string) => Promise<PlatformHealthResult>;
+  pingPlatformApi: () => Promise<PlatformHealthResult>;
+  // Nostr E2EE Vault
+  vaultIdentity: NostrVaultIdentity;
+  vaultEvents: NostrVaultEvent[];
+  sealVaultMessage: (input: { roomId: string; roomTitle: string; senderName: string; plaintext: string; kind?: number }) => Promise<NostrVaultEvent>;
+  rotateVaultKey: () => Promise<NostrVaultIdentity>;
+  updateRelayUrl: (relayUrl: string) => Promise<void>;
+  decryptVaultEventLocal: (event: NostrVaultEvent) => Promise<{ ok: boolean; plaintext?: string; error?: string }>;
+  // Incoming Call & Voice Roundtable
+  incomingCall: CallInvitation | null;
+  activeCall: ActiveVoiceCall | null;
+  triggerSimulatedCall: (custom?: {
+    callerName?: string;
+    callerRole?: string;
+    callerOrg?: string;
+    topic?: string;
+    ideaId?: string;
+    ideaSubtitle?: string;
+  }) => Promise<CallInvitation>;
+  acceptIncomingCall: () => Promise<void>;
+  declineIncomingCall: () => Promise<void>;
+  startDirectCall: (params: {
+    peerName: string;
+    peerRole: string;
+    peerOrg: string;
+    topic: string;
+    ideaSubtitle?: string;
+    query?: string;
+    category?: string;
+    mode?: DiscussionMode;
+    participants?: RoundtableParticipant[];
+    buildersBackup?: RoundtableParticipant[];
+    legendsBackup?: RoundtableParticipant[];
+    suggestedQuestions?: string[];
+  }) => Promise<void>;
+  advanceRoundtableScript: () => Promise<RoundtableTurn | null>;
+  switchActiveCallMode: (nextMode: DiscussionMode) => Promise<void>;
+  resendRoomEmailInvites: () => Promise<EmailInviteReceipt | null>;
+  confirmInviteJoinAndRing: (recipient?: EmailInviteRecipient) => Promise<CallInvitation | null>;
+  sendRoundtableUtterance: (text: string) => Promise<void>;
+  endActiveCall: () => Promise<void>;
+  // Existing Twin actions
+  completeOnboarding: (payload: {
+    twinName: string;
+    role: TwinRole;
+    currentGoal: string;
+    bias: TwinBias;
+    tone: TwinTone;
+    skipped?: boolean;
+  }) => void;
   updateProfile: (patch: Partial<{ twinName: string; role: TwinRole; currentGoal: string; bias: TwinBias; tone: TwinTone }>) => void;
   updateLlmConfig: (patch: Partial<LlmConfig>) => void;
   setFocusDimension: (dim: DimKey | '') => void;
@@ -199,39 +596,166 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
   const [mind, setMind] = useState<TwinMindState>(createSeedMind);
   const [threads, setThreads] = useState<MessageThread[]>([]);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [discussionMode, setDiscussionMode] = useState<DiscussionMode>('unified');
+  const [twinTraining, setTwinTraining] = useState<TwinTrainingRecord[]>([]);
 
+  const authSessionRef = useRef<AuthSession | null>(null);
+  authSessionRef.current = authSession;
+  const mindRef = useRef<TwinMindState>(mind);
+  mindRef.current = mind;
+
+  // Platform API state
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(DEFAULT_PLATFORM_API_URL);
+  const [apiHealth, setApiHealth] = useState<PlatformHealthResult | null>(null);
+  const apiOnline = Boolean(apiHealth?.ok);
+
+  // Nostr Vault state
+  const [vaultIdentity, setVaultIdentity] = useState<NostrVaultIdentity>(() => createFreshVaultIdentity(1));
+  const [vaultEvents, setVaultEvents] = useState<NostrVaultEvent[]>([]);
+  const vaultIdentityRef = useRef<NostrVaultIdentity>(vaultIdentity);
+  vaultIdentityRef.current = vaultIdentity;
+
+  // Incoming Call + Voice Roundtable state
+  const [incomingCall, setIncomingCall] = useState<CallInvitation | null>(null);
+  const [activeCall, setActiveCall] = useState<ActiveVoiceCall | null>(null);
+  const seenCallIdsRef = useRef<Set<string>>(new Set());
+  const incomingCallRef = useRef<CallInvitation | null>(null);
+  const activeCallRef = useRef<ActiveVoiceCall | null>(null);
+  incomingCallRef.current = incomingCall;
+  activeCallRef.current = activeCall;
+
+  // Hydrate auth session, twin training, mind, threads, platform URL & Nostr vault
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const [rawMind, rawThreads] = await Promise.all([
+        const [rawMind, rawThreads, rawSession, rawTraining, savedUrl, vaultState] = await Promise.all([
           AsyncStorage.getItem(MIND_KEY),
           AsyncStorage.getItem(THREADS_KEY),
+          AsyncStorage.getItem(AUTH_SESSION_KEY),
+          AsyncStorage.getItem(TWIN_TRAINING_KEY),
+          loadApiBaseUrl(),
+          loadNostrVaultState(),
         ]);
         if (!alive) return;
+
+        let parsedSession: AuthSession | null = null;
+        if (rawSession) {
+          try {
+            const s = JSON.parse(rawSession) as AuthSession;
+            if (s && typeof s.email === 'string') {
+              parsedSession = s;
+              setAuthSession(s);
+            }
+          } catch {
+            // ignore corrupted session
+          }
+        }
+
+        if (rawTraining) {
+          try {
+            const parsedTr = JSON.parse(rawTraining);
+            if (Array.isArray(parsedTr)) {
+              setTwinTraining(parsedTr as TwinTrainingRecord[]);
+            }
+          } catch {
+            // ignore corrupted training records
+          }
+        }
+
         if (rawMind) {
           const parsed = JSON.parse(rawMind);
           if (parsed && parsed.version === 2) {
             const connectedSources = parsed.connectedSources || {};
             const completedTasks = parsed.completedTasks || {};
+            const resolvedTwinName =
+              (parsedSession?.twinName && parsedSession.twinName.trim()) || parsed.twinName || 'Nora';
             setMind({
               ...createSeedMind(),
               ...parsed,
+              twinName: resolvedTwinName,
+              onboarded: Boolean(parsedSession?.verified && parsedSession?.twinNamed),
               connectedSources,
               completedTasks,
               similarityPct: computeSimilarity(connectedSources, completedTasks),
               llmConfig: { ...DEFAULT_LLM_CONFIG, ...(parsed.llmConfig || {}) },
             });
           }
+        } else if (parsedSession?.twinName) {
+          setMind(prev => ({
+            ...prev,
+            twinName: parsedSession!.twinName,
+            onboarded: Boolean(parsedSession!.verified && parsedSession!.twinNamed),
+          }));
         }
+
         if (rawThreads) {
           const parsedT = JSON.parse(rawThreads);
           if (Array.isArray(parsedT)) setThreads(parsedT);
         }
-      } catch {}
+        setApiBaseUrl(savedUrl);
+        setVaultIdentity(vaultState.identity);
+        setVaultEvents(vaultState.events);
+
+        // Initial non-blocking health check + remote twin training sync
+        checkPlatformHealth(savedUrl)
+          .then(res => {
+            if (!alive) return;
+            setApiHealth(res);
+            if (res.ok) {
+              fetchTwinTrainingRemote({
+                email: parsedSession?.email,
+                userId: parsedSession?.userId,
+              })
+                .then(remote => {
+                  if (!alive || !remote.ok || remote.records.length === 0) return;
+                  setTwinTraining(prev => {
+                    const map = new Map<string, TwinTrainingRecord>();
+                    for (const r of [...remote.records, ...prev]) {
+                      if (!map.has(r.id)) map.set(r.id, r);
+                    }
+                    const merged = Array.from(map.values())
+                      .sort((a, b) => b.createdAt - a.createdAt)
+                      .slice(0, 80);
+                    AsyncStorage.setItem(TWIN_TRAINING_KEY, JSON.stringify(merged)).catch(() => {});
+                    return merged;
+                  });
+                })
+                .catch(() => {});
+            }
+          })
+          .catch(() => {});
+      } catch {
+        // fallback gracefully
+      }
       if (alive) setHydrated(true);
     })();
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Poll `/api/v1/calls/pending?user_id=me` every 3s for real backend call invitations
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      if (!alive || incomingCallRef.current || activeCallRef.current) return;
+      const pending = await pollPendingCallsRemote('me');
+      if (!alive || !pending.length) return;
+      const fresh = pending.find(
+        c => !seenCallIdsRef.current.has(c.id) && (c.status === 'pending' || c.status === 'ringing'),
+      );
+      if (fresh) {
+        seenCallIdsRef.current.add(fresh.id);
+        setIncomingCall(fresh);
+      }
+    };
+    const timer = setInterval(poll, 3000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
   }, []);
 
   const persistMind = useCallback((updater: (prev: TwinMindState) => TwinMindState) => {
@@ -250,153 +774,1047 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const completeOnboarding = useCallback(({ twinName, role, currentGoal, bias, tone, skipped }: {
-    twinName: string; role: TwinRole; currentGoal: string; bias: TwinBias; tone: TwinTone; skipped?: boolean;
-  }) => {
-    persistMind(prev => {
-      const finalName = skipped ? prev.twinName : (twinName.trim().slice(0, 24) || 'Nora');
-      const finalRole = skipped ? prev.role : role;
-      const finalGoal = skipped ? prev.currentGoal : (currentGoal.trim() || DEFAULT_GOAL);
-      const finalBias = skipped ? prev.bias : bias;
-      const finalTone = skipped ? prev.tone : tone;
-      const completedTasks = { ...prev.completedTasks, onboarding: true };
-      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
-      return {
-        ...prev,
-        onboarded: true,
-        twinName: finalName,
-        role: finalRole,
-        currentGoal: finalGoal,
-        bias: finalBias,
-        tone: finalTone,
-        focusDimension: '',
-        completedTasks,
-        similarityPct,
-        lastSimilarityGain: `+10% similarity · now ${similarityPct}%`,
-        hypothesis: finalGoal.slice(0, 108),
-        cognitivePair: buildCognitivePair(finalName, finalRole, finalGoal, finalBias, finalTone),
-        remembered: [`${finalName} profile: ${finalRole} · ${biasLabelOf(finalBias)} · ${finalTone}`, ...prev.remembered].slice(0, 6),
-      };
-    });
-  }, [persistMind]);
+  const pingPlatformApi = useCallback(async () => {
+    const res = await checkPlatformHealth();
+    setApiHealth(res);
+    return res;
+  }, []);
 
-  const updateProfile = useCallback((patch: Partial<{ twinName: string; role: TwinRole; currentGoal: string; bias: TwinBias; tone: TwinTone }>) => {
-    let snapshotForLlm: TwinMindState | null = null;
-    persistMind(prev => {
-      const twinName = patch.twinName?.trim().slice(0, 24) || prev.twinName;
-      const role = patch.role || prev.role;
-      const currentGoal = patch.currentGoal?.trim() || prev.currentGoal;
-      const bias = patch.bias || prev.bias;
-      const tone = patch.tone || prev.tone;
-      const next: TwinMindState = {
-        ...prev,
-        twinName,
-        role,
-        currentGoal,
-        bias,
-        tone,
-        focusDimension: patch.bias ? '' : prev.focusDimension,
-        hypothesis: currentGoal.slice(0, 108),
-        attention: {
-          ...prev.attention,
-          traces: prev.attention.traces + 1,
-          lastFlash: `Model updated → ${biasLabelOf(bias).toLowerCase()}, ${tone.toLowerCase()} voice.`,
-        },
-        cognitivePair: buildCognitivePair(twinName, role, currentGoal, bias, tone),
-        remembered: [`Tuned ${twinName}: ${role} · ${biasLabelOf(bias)} · ${tone}`, ...prev.remembered.filter(l => !l.startsWith(`Tuned ${twinName}:`))].slice(0, 6),
-      };
-      snapshotForLlm = next;
-      return next;
-    });
+  const updateApiBaseUrl = useCallback(async (rawUrl: string) => {
+    const normalized = await saveApiBaseUrl(rawUrl);
+    setApiBaseUrl(normalized);
+    const res = await checkPlatformHealth(normalized);
+    setApiHealth(res);
+    return res;
+  }, []);
 
-    if (snapshotForLlm) {
-      const snap = snapshotForLlm as TwinMindState;
-      if (snap.llmConfig.mode === 'custom_llm') {
-        synthesizeTheoryOfMindWithModel(snap.llmConfig, snap.twinName, snap.role, snap.currentGoal, snap.attention.traces)
-          .then(inferred => {
-            if (!inferred) return;
-            persistMind(prev => ({
-              ...prev,
-              cognitivePair: { ...prev.cognitivePair, inferred, feedbackNote: 'Live local LLM inference' },
-            }));
-          })
-          .catch(() => {});
+  const sealVaultMessage = useCallback(
+    async (input: { roomId: string; roomTitle: string; senderName: string; plaintext: string; kind?: number }) => {
+      const sealed = await sealAndSyncNostrEvent({
+        identity: vaultIdentityRef.current,
+        ...input,
+      });
+      setVaultEvents(prev => {
+        const next = [sealed, ...prev].slice(0, 60);
+        saveNostrVaultState({ identity: vaultIdentityRef.current, events: next }).catch(() => {});
+        return next;
+      });
+      return sealed;
+    },
+    [],
+  );
+
+  const rotateVaultKey = useCallback(async () => {
+    const current = vaultIdentityRef.current;
+    const nextIdentity = createFreshVaultIdentity(current.keyEpoch + 1, current.relayUrl);
+    vaultIdentityRef.current = nextIdentity;
+    setVaultIdentity(nextIdentity);
+    setVaultEvents(prev => {
+      saveNostrVaultState({ identity: nextIdentity, events: prev }).catch(() => {});
+      return prev;
+    });
+    return nextIdentity;
+  }, []);
+
+  const updateRelayUrl = useCallback(async (relayUrl: string) => {
+    const clean = relayUrl.trim() || 'wss://relay.loka.chat';
+    const nextIdentity: NostrVaultIdentity = { ...vaultIdentityRef.current, relayUrl: clean };
+    vaultIdentityRef.current = nextIdentity;
+    setVaultIdentity(nextIdentity);
+    setVaultEvents(prev => {
+      saveNostrVaultState({ identity: nextIdentity, events: prev }).catch(() => {});
+      return prev;
+    });
+  }, []);
+
+  const decryptVaultEventLocal = useCallback(async (event: NostrVaultEvent) => {
+    return decryptVaultEvent(event, vaultIdentityRef.current);
+  }, []);
+
+  /* ---------- Auth & 2-Step Onboarding Session ---------- */
+
+  const requestEmailCode = useCallback(async (email: string) => {
+    return sendAuthCode(email);
+  }, []);
+
+  const verifyEmailSession = useCallback(
+    async (email: string, code: string) => {
+      const res = await verifyAuthCode(email, code);
+      if (res.ok && res.session) {
+        const nextSession = res.session;
+        authSessionRef.current = nextSession;
+        setAuthSession(nextSession);
+        AsyncStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(nextSession)).catch(() => {});
+        if (nextSession.twinName) {
+          persistMind(prev => ({
+            ...prev,
+            twinName: nextSession.twinName,
+            onboarded: Boolean(nextSession.verified && nextSession.twinNamed),
+            cognitivePair: buildCognitivePair(
+              nextSession.twinName,
+              prev.role,
+              prev.currentGoal,
+              prev.bias,
+              prev.tone,
+            ),
+          }));
+        }
       }
-    }
-  }, [persistMind]);
+      return res;
+    },
+    [persistMind],
+  );
 
-  const updateLlmConfig = useCallback((patch: Partial<LlmConfig>) => {
+  const saveTwinName = useCallback(
+    async (rawTwinName: string) => {
+      const cleanName = rawTwinName.trim().slice(0, 24) || 'Nora';
+      const currentSession = authSessionRef.current;
+      const email = currentSession?.email || 'founder@loka.chat';
+      const res = await saveTwinNameRemote({
+        email,
+        twinName: cleanName,
+        userId: currentSession?.userId,
+        token: currentSession?.token,
+      });
+
+      const updatedSession: AuthSession = {
+        userId: currentSession?.userId || `usr_${Date.now().toString(36)}`,
+        email,
+        token: currentSession?.token,
+        verified: true,
+        twinName: res.twinName,
+        twinNamed: true,
+        signedInAt: currentSession?.signedInAt || Date.now(),
+        source: res.source,
+      };
+      authSessionRef.current = updatedSession;
+      setAuthSession(updatedSession);
+      await AsyncStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(updatedSession)).catch(() => {});
+
+      persistMind(prev => {
+        const completedTasks = { ...prev.completedTasks, onboarding: true };
+        const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+        return {
+          ...prev,
+          onboarded: true,
+          twinName: res.twinName,
+          completedTasks,
+          similarityPct,
+          lastSimilarityGain: `1:1 Twin "${res.twinName}" calibrated · ${similarityPct}%`,
+          cognitivePair: buildCognitivePair(res.twinName, prev.role, prev.currentGoal, prev.bias, prev.tone),
+          remembered: [
+            `Named 1:1 Twin: ${res.twinName} (${email})`,
+            ...prev.remembered.filter(l => !l.startsWith('Named 1:1 Twin:')),
+          ].slice(0, 6),
+        };
+      });
+      return res;
+    },
+    [persistMind],
+  );
+
+  const signOutAndResetSetup = useCallback(async () => {
+    setActiveCall(null);
+    setIncomingCall(null);
+    authSessionRef.current = null;
+    setAuthSession(null);
+    await AsyncStorage.removeItem(AUTH_SESSION_KEY).catch(() => {});
     persistMind(prev => ({
       ...prev,
-      llmConfig: { ...prev.llmConfig, ...patch },
+      onboarded: false,
     }));
   }, [persistMind]);
 
-  const setFocusDimension = useCallback((dim: DimKey | '') => {
-    persistMind(prev => ({ ...prev, focusDimension: dim }));
-  }, [persistMind]);
+  /* ---------- Twin Training (Your Conclusion + Twin Conclusion) ---------- */
 
-  const connectSource = useCallback((sourceId: string, rawValue: string) => {
-    const src = SOURCE_CATALOG.find(s => s.id === sourceId);
-    if (!src) return;
-    persistMind(prev => {
-      const val = rawValue.trim() || src.placeholder;
-      const connectedSources: Record<string, ConnectedSourceRecord> = {
-        ...prev.connectedSources,
-        [sourceId]: { connected: true, value: val, connectedAt: Date.now() },
+  const recordTwinTrainingConclusion = useCallback(
+    async (input: {
+      roomId: string;
+      topic: string;
+      mode: DiscussionMode;
+      participants: string[];
+      yourConclusion: string;
+      twinConclusion: string;
+    }): Promise<TwinTrainingRecord> => {
+      const id = `tr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const twinName = mindRef.current.twinName || 'Nora';
+      const createdAt = Date.now();
+      const draftRecord: TwinTrainingRecord = {
+        id,
+        roomId: input.roomId,
+        topic: input.topic,
+        mode: input.mode,
+        participants: input.participants,
+        yourConclusion: input.yourConclusion,
+        twinConclusion: input.twinConclusion,
+        twinName,
+        createdAt,
+        syncedToBackend: false,
       };
-      const similarityPct = computeSimilarity(connectedSources, prev.completedTasks);
-      return {
+
+      setTwinTraining(prev => {
+        const next = [draftRecord, ...prev].slice(0, 80);
+        AsyncStorage.setItem(TWIN_TRAINING_KEY, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
+
+      persistMind(prev => ({
         ...prev,
-        connectedSources,
-        similarityPct,
-        lastSimilarityGain: `+${src.boost}% from ${src.title} · now ${similarityPct}%`,
         attention: {
           ...prev.attention,
-          traces: prev.attention.traces + 3,
-          lastFlash: `Collected ${src.title} · similarity rose to ${similarityPct}%.`,
+          traces: prev.attention.traces + 1,
+          lastFlash: `Captured conclusion on ${input.topic} into Twin Training.`,
         },
-        remembered: [`Authorized ${src.title} (+${src.boost}% similarity)`, ...prev.remembered].slice(0, 6),
-      };
-    });
-  }, [persistMind]);
+        remembered: [
+          `Trained on "${input.topic}": ${input.yourConclusion.slice(0, 56)}`,
+          ...prev.remembered,
+        ].slice(0, 6),
+      }));
 
-  const disconnectSource = useCallback((sourceId: string) => {
-    const src = SOURCE_CATALOG.find(s => s.id === sourceId);
-    persistMind(prev => {
-      const connectedSources = { ...prev.connectedSources };
-      delete connectedSources[sourceId];
-      const similarityPct = computeSimilarity(connectedSources, prev.completedTasks);
-      return {
-        ...prev,
-        connectedSources,
-        similarityPct,
-        lastSimilarityGain: src ? `Disconnected ${src.title} · now ${similarityPct}%` : '',
-      };
-    });
-  }, [persistMind]);
+      const remoteRes = await saveTwinTrainingRemote({
+        id,
+        roomId: input.roomId,
+        topic: input.topic,
+        mode: input.mode,
+        participants: input.participants,
+        yourConclusion: input.yourConclusion,
+        twinConclusion: input.twinConclusion,
+        twinName,
+        email: authSessionRef.current?.email,
+        userId: authSessionRef.current?.userId,
+        createdAt,
+      });
 
-  const completeTrainingTask = useCallback((taskId: string) => {
-    const task = TRAINING_CATALOG.find(t => t.id === taskId);
-    if (!task) return;
-    persistMind(prev => {
-      if (prev.completedTasks[taskId]) return prev;
-      const completedTasks = { ...prev.completedTasks, [taskId]: true };
-      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
-      return {
-        ...prev,
-        completedTasks,
-        similarityPct,
-        lastSimilarityGain: `+${task.boost}% from ${task.title} · now ${similarityPct}%`,
-        attention: {
-          ...prev.attention,
-          traces: prev.attention.traces + 2,
-          lastFlash: `Trained: ${task.title} (+${task.boost}% similarity).`,
-        },
-        remembered: [`Completed training: ${task.title} (+${task.boost}%)`, ...prev.remembered].slice(0, 6),
-      };
+      if (remoteRes.synced) {
+        setTwinTraining(prev => {
+          const next = prev.map(item =>
+            item.id === id ? { ...item, id: remoteRes.record.id, syncedToBackend: true } : item,
+          );
+          AsyncStorage.setItem(TWIN_TRAINING_KEY, JSON.stringify(next)).catch(() => {});
+          return next;
+        });
+        return remoteRes.record;
+      }
+
+      return draftRecord;
+    },
+    [persistMind],
+  );
+
+  const syncTwinTraining = useCallback(async () => {
+    const remote = await fetchTwinTrainingRemote({
+      email: authSessionRef.current?.email,
+      userId: authSessionRef.current?.userId,
+      twinName: mindRef.current.twinName,
     });
-  }, [persistMind]);
+    if (!remote.ok || remote.records.length === 0) return;
+    setTwinTraining(prev => {
+      const map = new Map<string, TwinTrainingRecord>();
+      for (const r of [...remote.records, ...prev]) {
+        if (!map.has(r.id)) map.set(r.id, r);
+      }
+      const merged = Array.from(map.values())
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 80);
+      AsyncStorage.setItem(TWIN_TRAINING_KEY, JSON.stringify(merged)).catch(() => {});
+      return merged;
+    });
+  }, []);
+
+  /* ---------- Voice Roundtable + Dual Mode + Auto Email Invites ---------- */
+
+  const dispatchRoomEmailInvites = useCallback(
+    async (roomId: string, topic: string, builders: RoundtableParticipant[]): Promise<EmailInviteReceipt | null> => {
+      if (!builders.length) return null;
+      setActiveCall(prev =>
+        prev && prev.roomId === roomId ? { ...prev, invitingEmail: true } : prev,
+      );
+      const receipt = await sendEmailInvitesRemote({
+        roomId,
+        topic,
+        inviterEmail: authSessionRef.current?.email,
+        inviterName: authSessionRef.current?.email
+          ? authSessionRef.current.email.split('@')[0]
+          : 'Loka Founder',
+        twinName: mindRef.current.twinName || 'Nora',
+        invitees: builders.map(b => ({
+          key: b.id,
+          name: b.name,
+          role: b.role,
+          organization: b.organization,
+          email: b.email,
+        })),
+      });
+      setActiveCall(prev =>
+        prev && prev.roomId === roomId
+          ? { ...prev, invitingEmail: false, emailInviteReceipt: receipt }
+          : prev,
+      );
+      return receipt;
+    },
+    [],
+  );
+
+  const openRoundtableSession = useCallback(
+    async (params: {
+      callId: string;
+      roomId: string;
+      peerName: string;
+      peerRole: string;
+      peerOrg: string;
+      peerInitials?: string;
+      topic: string;
+      ideaSubtitle?: string;
+      query?: string;
+      category?: string;
+      mode?: DiscussionMode;
+      participants?: RoundtableParticipant[];
+      buildersBackup?: RoundtableParticipant[];
+      legendsBackup?: RoundtableParticipant[];
+      source: 'api' | 'local';
+      suggestedQuestions?: string[];
+    }) => {
+      const resolvedMode: DiscussionMode = params.mode || 'unified';
+      const twinName = mindRef.current.twinName || 'Nora';
+
+      const legendsBackup: RoundtableParticipant[] =
+        params.legendsBackup && params.legendsBackup.length > 0
+          ? params.legendsBackup
+          : matchLegendsForIdea(
+              {
+                title: params.topic,
+                category: params.category,
+                query: params.query,
+                broadcastLine: params.ideaSubtitle,
+              },
+              2,
+            ).map(legendToParticipant);
+
+      const buildersBackup: RoundtableParticipant[] =
+        params.buildersBackup && params.buildersBackup.length > 0
+          ? params.buildersBackup
+          : resolvedMode === 'builders' && params.participants && params.participants.length > 0
+            ? params.participants.filter(p => p.kind === 'builder')
+            : resolvedMode === 'builders'
+              ? [
+                  {
+                    id: `peer_${params.peerName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+                    name: params.peerName,
+                    initials: params.peerInitials || initialsFrom(params.peerName),
+                    role: params.peerRole,
+                    organization: params.peerOrg,
+                    kind: 'builder',
+                    voicePitch: 0.99,
+                    voiceRate: 1.0,
+                    voiceLangHint: 'en-US',
+                  },
+                ]
+              : buildFallbackBuildersForTopic(params.topic, params.query);
+
+      const activeParticipants =
+        params.participants && params.participants.length > 0
+          ? params.participants
+          : resolvedMode === 'unified'
+            ? [...legendsBackup.slice(0, 1), ...buildersBackup.slice(0, 2)]
+            : resolvedMode === 'legends'
+              ? legendsBackup
+              : buildersBackup;
+
+      const builderInviteTargets = activeParticipants.filter(p => p.kind === 'builder');
+      const shouldAutoInvite = builderInviteTargets.length > 0;
+
+      const script = buildOpeningScriptForMode({
+        mode: resolvedMode,
+        topic: params.topic,
+        participants: activeParticipants,
+        twinName,
+      });
+
+      const firstLine = script[0];
+      const remainingScript = script.slice(1);
+
+      const sealed = await sealVaultMessage({
+        roomId: params.roomId,
+        roomTitle: params.topic,
+        senderName: firstLine?.senderName || params.peerName,
+        plaintext:
+          firstLine?.text ||
+          `Connected on E2EE audio channel for "${params.topic}". Ready to dissect the concrete first step.`,
+      });
+
+      const openingTurn: RoundtableTurn = {
+        id: `turn_${Date.now()}`,
+        sender: firstLine?.sender || 'peer',
+        senderName: firstLine?.senderName || params.peerName,
+        speakerId: firstLine?.speakerId,
+        text: firstLine?.text || `Connected for "${params.topic}".`,
+        createdAt: Date.now(),
+        nostrEventId: sealed.id,
+        syncedToBackend: sealed.syncedToBackend,
+        cipher: sealed.cipher,
+        voicePitch: firstLine?.voicePitch,
+        voiceRate: firstLine?.voiceRate,
+        voiceLangHint: firstLine?.voiceLangHint,
+      };
+
+      const defaultQuestions = params.suggestedQuestions?.length
+        ? params.suggestedQuestions
+        : [
+            `What is the fastest 14-day proof we can ship for "${params.topic}"?`,
+            `What is the sharpest first-principles constraint we must falsify first?`,
+            'How do we validate this with the first 5 real domain operators?',
+          ];
+
+      const primaryPeerName =
+        activeParticipants.map(p => p.name).join(' & ') || params.peerName;
+      const primaryPeerOrg =
+        activeParticipants.length >= 2
+          ? `${activeParticipants[0].organization} × ${activeParticipants[1].organization}`
+          : activeParticipants[0]?.organization || params.peerOrg;
+      const primaryPeerRole =
+        resolvedMode === 'unified'
+          ? 'Optimal Cast Roundtable'
+          : resolvedMode === 'legends'
+            ? 'Legends Voice Roundtable'
+            : activeParticipants.length >= 2
+              ? 'Real Builders Roundtable'
+              : activeParticipants[0]?.role || params.peerRole;
+
+      setActiveCall({
+        callId: params.callId,
+        roomId: params.roomId,
+        topic: params.topic,
+        ideaSubtitle: params.ideaSubtitle,
+        query: params.query,
+        category: params.category,
+        mode: resolvedMode,
+        peerName: primaryPeerName,
+        peerRole: primaryPeerRole,
+        peerOrg: primaryPeerOrg,
+        peerInitials: activeParticipants[0]?.initials || params.peerInitials || initialsFrom(primaryPeerName),
+        participants: activeParticipants,
+        legendsBackup,
+        buildersBackup,
+        emailInviteReceipt: null,
+        invitingEmail: shouldAutoInvite,
+        capturedTrainingCount: 0,
+        pendingScript: remainingScript,
+        startedAt: Date.now(),
+        source: params.source,
+        suggestedQuestions: defaultQuestions,
+        turns: [openingTurn],
+      });
+
+      // Automatically send email invites to unjoined matched real builders in the cast
+      if (shouldAutoInvite) {
+        dispatchRoomEmailInvites(params.roomId, params.topic, builderInviteTargets).catch(() => {});
+      }
+    },
+    [dispatchRoomEmailInvites, sealVaultMessage],
+  );
+
+  const triggerSimulatedCall = useCallback(
+    async (custom?: {
+      callerName?: string;
+      callerRole?: string;
+      callerOrg?: string;
+      topic?: string;
+      ideaId?: string;
+      ideaSubtitle?: string;
+    }) => {
+      const randomIdea: MoonshotIdea = MOONSHOT_IDEAS[Math.floor(Math.random() * MOONSHOT_IDEAS.length)];
+      const invite = await inviteCallRemote({
+        callerName: custom?.callerName || randomIdea.suggestedCaller.name,
+        callerRole: custom?.callerRole || randomIdea.suggestedCaller.role,
+        callerOrg: custom?.callerOrg || randomIdea.suggestedCaller.org,
+        topic: custom?.topic || randomIdea.title,
+        ideaId: custom?.ideaId || randomIdea.id,
+        ideaSubtitle: custom?.ideaSubtitle || randomIdea.broadcastLine,
+      });
+      seenCallIdsRef.current.add(invite.id);
+      setIncomingCall(invite);
+      return invite;
+    },
+    [],
+  );
+
+  const acceptIncomingCall = useCallback(async () => {
+    const call = incomingCallRef.current;
+    if (!call) return;
+    setIncomingCall(null);
+    await acceptCallRemote(call.id);
+    await openRoundtableSession({
+      callId: call.id,
+      roomId: call.roomId,
+      peerName: call.callerName,
+      peerRole: call.callerRole,
+      peerOrg: call.callerOrg,
+      peerInitials: call.callerInitials,
+      topic: call.topic,
+      ideaSubtitle: call.ideaSubtitle,
+      mode: 'builders',
+      source: call.source,
+    });
+  }, [openRoundtableSession]);
+
+  const declineIncomingCall = useCallback(async () => {
+    const call = incomingCallRef.current;
+    if (!call) return;
+    setIncomingCall(null);
+    await declineCallRemote(call.id);
+  }, []);
+
+  const startDirectCall = useCallback(
+    async (params: {
+      peerName: string;
+      peerRole: string;
+      peerOrg: string;
+      topic: string;
+      ideaSubtitle?: string;
+      query?: string;
+      category?: string;
+      mode?: DiscussionMode;
+      participants?: RoundtableParticipant[];
+      buildersBackup?: RoundtableParticipant[];
+      legendsBackup?: RoundtableParticipant[];
+      suggestedQuestions?: string[];
+    }) => {
+      const callId = `direct_${Date.now().toString(36)}`;
+      const roomId = `room_${Date.now().toString(36)}`;
+      await openRoundtableSession({
+        callId,
+        roomId,
+        peerName: params.peerName,
+        peerRole: params.peerRole,
+        peerOrg: params.peerOrg,
+        topic: params.topic,
+        ideaSubtitle: params.ideaSubtitle,
+        query: params.query,
+        category: params.category,
+        mode: params.mode || 'builders',
+        participants: params.participants,
+        buildersBackup: params.buildersBackup,
+        legendsBackup: params.legendsBackup,
+        source: apiOnline ? 'api' : 'local',
+        suggestedQuestions: params.suggestedQuestions,
+      });
+    },
+    [apiOnline, openRoundtableSession],
+  );
+
+  const advanceRoundtableScript = useCallback(async (): Promise<RoundtableTurn | null> => {
+    const current = activeCallRef.current;
+    if (!current || current.pendingScript.length === 0) return null;
+
+    const nextLine = current.pendingScript[0];
+    const rest = current.pendingScript.slice(1);
+
+    const sealed = await sealVaultMessage({
+      roomId: current.roomId,
+      roomTitle: current.topic,
+      senderName: nextLine.senderName,
+      plaintext: nextLine.text,
+    });
+
+    // Re-check room is still active and matches
+    if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return null;
+
+    const newTurn: RoundtableTurn = {
+      id: `sc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      sender: nextLine.sender,
+      senderName: nextLine.senderName,
+      speakerId: nextLine.speakerId,
+      text: nextLine.text,
+      createdAt: Date.now(),
+      nostrEventId: sealed.id,
+      syncedToBackend: sealed.syncedToBackend,
+      cipher: sealed.cipher,
+      voicePitch: nextLine.voicePitch,
+      voiceRate: nextLine.voiceRate,
+      voiceLangHint: nextLine.voiceLangHint,
+    };
+
+    setActiveCall(prev =>
+      prev && prev.roomId === current.roomId
+        ? {
+            ...prev,
+            pendingScript: rest,
+            turns: [...prev.turns, newTurn],
+          }
+        : prev,
+    );
+    return newTurn;
+  }, [sealVaultMessage]);
+
+  const switchActiveCallMode = useCallback(
+    async (nextMode: DiscussionMode) => {
+      const current = activeCallRef.current;
+      if (!current || current.mode === nextMode) return;
+      setDiscussionMode(nextMode);
+
+      const twinName = mindRef.current.twinName || 'Nora';
+      const nextParticipants =
+        nextMode === 'legends'
+          ? current.legendsBackup.length
+            ? current.legendsBackup
+            : matchLegendsForIdea({ title: current.topic, query: current.query, category: current.category }, 2).map(
+                legendToParticipant,
+              )
+          : current.buildersBackup.length
+            ? current.buildersBackup
+            : buildFallbackBuildersForTopic(current.topic, current.query);
+
+      const script = buildOpeningScriptForMode({
+        mode: nextMode,
+        topic: current.topic,
+        participants: nextParticipants,
+        twinName,
+      });
+
+      const firstLine = script[0];
+      const remaining = script.slice(1);
+
+      const sealed = await sealVaultMessage({
+        roomId: current.roomId,
+        roomTitle: current.topic,
+        senderName: firstLine?.senderName || twinName,
+        plaintext: firstLine?.text || `Switched room to ${nextMode === 'legends' ? 'Legends' : 'Real Builders'} mode.`,
+      });
+
+      const switchTurn: RoundtableTurn = {
+        id: `sw_${Date.now()}`,
+        sender: firstLine?.sender || 'ai',
+        senderName: firstLine?.senderName || twinName,
+        speakerId: firstLine?.speakerId,
+        text: firstLine?.text || `Switched to ${nextMode} mode.`,
+        createdAt: Date.now(),
+        nostrEventId: sealed.id,
+        syncedToBackend: sealed.syncedToBackend,
+        cipher: sealed.cipher,
+        voicePitch: firstLine?.voicePitch,
+        voiceRate: firstLine?.voiceRate,
+        voiceLangHint: firstLine?.voiceLangHint,
+      };
+
+      const nextPeerName = nextParticipants.map(p => p.name).join(' & ') || current.peerName;
+      const nextPeerOrg =
+        nextParticipants.length >= 2
+          ? `${nextParticipants[0].organization} × ${nextParticipants[1].organization}`
+          : nextParticipants[0]?.organization || current.peerOrg;
+
+      setActiveCall(prev =>
+        prev && prev.roomId === current.roomId
+          ? {
+              ...prev,
+              mode: nextMode,
+              participants: nextParticipants,
+              peerName: nextPeerName,
+              peerRole: nextMode === 'legends' ? 'Legends Voice Roundtable' : 'Real Builders Roundtable',
+              peerOrg: nextPeerOrg,
+              peerInitials: nextParticipants[0]?.initials || prev.peerInitials,
+              pendingScript: remaining,
+              turns: [...prev.turns, switchTurn],
+            }
+          : prev,
+      );
+
+      if (nextMode === 'builders' && !current.emailInviteReceipt) {
+        dispatchRoomEmailInvites(current.roomId, current.topic, nextParticipants).catch(() => {});
+      }
+    },
+    [dispatchRoomEmailInvites, sealVaultMessage],
+  );
+
+  const resendRoomEmailInvites = useCallback(async () => {
+    const current = activeCallRef.current;
+    if (!current) return null;
+    const builderTargets = current.participants.filter(p => p.kind === 'builder');
+    const targets = builderTargets.length > 0 ? builderTargets : current.buildersBackup;
+    return dispatchRoomEmailInvites(current.roomId, current.topic, targets);
+  }, [dispatchRoomEmailInvites]);
+
+  const confirmInviteJoinAndRing = useCallback(
+    async (recipient?: EmailInviteRecipient): Promise<CallInvitation | null> => {
+      const current = activeCallRef.current;
+      if (!current) return null;
+      const targetRec =
+        recipient ||
+        current.emailInviteReceipt?.recipients?.[0] ||
+        (() => {
+          const b = current.participants.find(p => p.kind === 'builder') || current.buildersBackup[0];
+          if (!b) return null;
+          return {
+            invite_id: current.emailInviteReceipt?.id,
+            name: b.name,
+            email: b.email || '',
+            role: b.role,
+            organization: b.organization,
+            status: 'sent' as const,
+          };
+        })();
+
+      if (!targetRec) return null;
+
+      const inviteId =
+        targetRec.invite_id ||
+        current.emailInviteReceipt?.id ||
+        `local_inv_${Date.now().toString(36)}`;
+
+      const call = await confirmInviteJoinRemote({
+        inviteId,
+        roomId: current.roomId,
+        topic: current.topic,
+        callerName: targetRec.name,
+        callerRole: targetRec.role || 'Founder',
+        callerOrg: targetRec.organization || 'Loka Network',
+        ideaSubtitle: `Accepted your outreach · Live on "${current.topic}"`,
+        userId: authSessionRef.current?.userId || 'me',
+      });
+
+      seenCallIdsRef.current.add(call.id);
+      // Dismiss current roundtable modal cleanly so the full-screen WeChat-style IncomingCallOverlay pops on top immediately
+      setActiveCall(null);
+      setTimeout(() => {
+        setIncomingCall(call);
+      }, 120);
+      return call;
+    },
+    [],
+  );
+
+  const sendRoundtableUtterance = useCallback(
+    async (rawText: string) => {
+      const clean = rawText.trim();
+      const current = activeCallRef.current;
+      if (!clean || !current) return;
+
+      const twinName = mindRef.current.twinName || 'Nora';
+      const sealedYou = await sealVaultMessage({
+        roomId: current.roomId,
+        roomTitle: current.topic,
+        senderName: `You`,
+        plaintext: clean,
+      });
+
+      const yourTurn: RoundtableTurn = {
+        id: `u_${Date.now()}`,
+        sender: 'you',
+        senderName: 'You',
+        speakerId: 'you',
+        text: clean,
+        createdAt: Date.now(),
+        nostrEventId: sealedYou.id,
+        syncedToBackend: sealedYou.syncedToBackend,
+        cipher: sealedYou.cipher,
+        savedToTraining: true,
+      };
+
+      // Interrupt any pending opening script immediately when the user speaks/interjects
+      setActiveCall(prev =>
+        prev && prev.roomId === current.roomId
+          ? { ...prev, pendingScript: [], turns: [...prev.turns, yourTurn] }
+          : prev,
+      );
+
+      // Pick responding participant (alternating between speakers in the room)
+      const speakerPool = current.participants;
+      const responder =
+        speakerPool[current.turns.length % Math.max(1, speakerPool.length)] || {
+          id: 'peer',
+          name: current.peerName,
+          initials: current.peerInitials,
+          role: current.peerRole,
+          organization: current.peerOrg,
+          kind: current.mode === 'legends' ? ('legend' as const) : ('builder' as const),
+          voicePitch: 0.99,
+          voiceRate: 1.0,
+          voiceLangHint: 'en-US' as const,
+        };
+
+      const legendMatch = responder.kind === 'legend' ? getLegendById(responder.id) : undefined;
+      const replyText = legendMatch
+        ? buildLegendInterjectionReply(legendMatch, current.topic, clean)
+        : buildPeerRoundtableReply(responder.name, responder.organization, current.topic, clean);
+
+      const twinConclusionText = buildTwinConclusionSummary(
+        twinName,
+        current.topic,
+        clean,
+        replyText,
+        current.mode,
+      );
+
+      setTimeout(async () => {
+        if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return;
+        const sealedPeer = await sealVaultMessage({
+          roomId: current.roomId,
+          roomTitle: current.topic,
+          senderName: responder.name,
+          plaintext: replyText,
+        });
+        const peerTurn: RoundtableTurn = {
+          id: `p_${Date.now()}`,
+          sender: 'peer',
+          senderName:
+            responder.kind === 'builder' ? `${responder.name} · Builder Brief` : responder.name,
+          speakerId: responder.id,
+          text: replyText,
+          createdAt: Date.now(),
+          nostrEventId: sealedPeer.id,
+          syncedToBackend: sealedPeer.syncedToBackend,
+          cipher: sealedPeer.cipher,
+          voicePitch: responder.voicePitch ?? 0.99,
+          voiceRate: responder.voiceRate ?? 1.0,
+          voiceLangHint: responder.voiceLangHint ?? 'en-US',
+        };
+
+        // Queue your 1:1 Twin's distilled conclusion right after the responder speaks
+        const twinLine: PendingScriptLine = {
+          speakerId: 'twin',
+          sender: 'ai',
+          senderName: `${twinName} (1:1 Twin)`,
+          text: twinConclusionText,
+          voicePitch: 1.02,
+          voiceRate: 1.0,
+          voiceLangHint: 'en-US',
+        };
+
+        setActiveCall(prev =>
+          prev && prev.roomId === current.roomId
+            ? {
+                ...prev,
+                turns: [...prev.turns, peerTurn],
+                pendingScript: [twinLine],
+                capturedTrainingCount: prev.capturedTrainingCount + 1,
+              }
+            : prev,
+        );
+
+        // Automatically persist Your Conclusion + Twin Conclusion to Twin Training (API + AsyncStorage)
+        recordTwinTrainingConclusion({
+          roomId: current.roomId,
+          topic: current.topic,
+          mode: current.mode,
+          participants: current.participants.map(p => p.name),
+          yourConclusion: clean,
+          twinConclusion: twinConclusionText,
+        }).catch(() => {});
+      }, 420);
+    },
+    [recordTwinTrainingConclusion, sealVaultMessage],
+  );
+
+  const endActiveCall = useCallback(async () => {
+    const current = activeCallRef.current;
+    setActiveCall(null);
+    if (current) {
+      // Auto-capture a session takeaway into Twin Training if none was captured mid-call
+      if (current.capturedTrainingCount === 0 && current.turns.length > 0) {
+        const twinName = mindRef.current.twinName || 'Nora';
+        const peerTurns = current.turns.filter(t => t.sender !== 'you');
+        const lastPeer = peerTurns[peerTurns.length - 1];
+        const yourSummary = `Audited "${current.topic}" in ${current.mode === 'legends' ? 'Legends' : 'Real Builders'} voice roundtable with ${current.participants.map(p => p.name).join(' & ')}.`;
+        const twinSummary = lastPeer
+          ? `${twinName} distilled from ${lastPeer.senderName}: ${lastPeer.text.slice(0, 160)}${lastPeer.text.length > 160 ? '…' : ''}`
+          : `${twinName} logged session baseline for "${current.topic}" and queued next verification step.`;
+        recordTwinTrainingConclusion({
+          roomId: current.roomId,
+          topic: current.topic,
+          mode: current.mode,
+          participants: current.participants.map(p => p.name),
+          yourConclusion: yourSummary,
+          twinConclusion: twinSummary,
+        }).catch(() => {});
+      }
+      await endCallRemote(current.callId);
+    }
+  }, [recordTwinTrainingConclusion]);
+
+  /* ---------- Existing Twin Methods (preserved for backwards compatibility) ---------- */
+
+  const completeOnboarding = useCallback(
+    ({
+      twinName,
+      role,
+      currentGoal,
+      bias,
+      tone,
+      skipped,
+    }: {
+      twinName: string;
+      role: TwinRole;
+      currentGoal: string;
+      bias: TwinBias;
+      tone: TwinTone;
+      skipped?: boolean;
+    }) => {
+      persistMind(prev => {
+        const finalName = skipped ? prev.twinName : twinName.trim().slice(0, 24) || 'Nora';
+        const finalRole = skipped ? prev.role : role;
+        const finalGoal = skipped ? prev.currentGoal : currentGoal.trim() || DEFAULT_GOAL;
+        const finalBias = skipped ? prev.bias : bias;
+        const finalTone = skipped ? prev.tone : tone;
+        const completedTasks = { ...prev.completedTasks, onboarding: true };
+        const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+        return {
+          ...prev,
+          onboarded: true,
+          twinName: finalName,
+          role: finalRole,
+          currentGoal: finalGoal,
+          bias: finalBias,
+          tone: finalTone,
+          focusDimension: '',
+          completedTasks,
+          similarityPct,
+          lastSimilarityGain: `+10% similarity · now ${similarityPct}%`,
+          hypothesis: finalGoal.slice(0, 108),
+          cognitivePair: buildCognitivePair(finalName, finalRole, finalGoal, finalBias, finalTone),
+          remembered: [`${finalName} profile: ${finalRole} · ${biasLabelOf(finalBias)} · ${finalTone}`, ...prev.remembered].slice(0, 6),
+        };
+      });
+    },
+    [persistMind],
+  );
+
+  const updateProfile = useCallback(
+    (patch: Partial<{ twinName: string; role: TwinRole; currentGoal: string; bias: TwinBias; tone: TwinTone }>) => {
+      let snapshotForLlm: TwinMindState | null = null;
+      persistMind(prev => {
+        const twinName = patch.twinName?.trim().slice(0, 24) || prev.twinName;
+        const role = patch.role || prev.role;
+        const currentGoal = patch.currentGoal?.trim() || prev.currentGoal;
+        const bias = patch.bias || prev.bias;
+        const tone = patch.tone || prev.tone;
+        const next: TwinMindState = {
+          ...prev,
+          twinName,
+          role,
+          currentGoal,
+          bias,
+          tone,
+          focusDimension: patch.bias ? '' : prev.focusDimension,
+          hypothesis: currentGoal.slice(0, 108),
+          attention: {
+            ...prev.attention,
+            traces: prev.attention.traces + 1,
+            lastFlash: `Model updated → ${biasLabelOf(bias).toLowerCase()}, ${tone.toLowerCase()} voice.`,
+          },
+          cognitivePair: buildCognitivePair(twinName, role, currentGoal, bias, tone),
+          remembered: [
+            `Tuned ${twinName}: ${role} · ${biasLabelOf(bias)} · ${tone}`,
+            ...prev.remembered.filter(l => !l.startsWith(`Tuned ${twinName}:`)),
+          ].slice(0, 6),
+        };
+        snapshotForLlm = next;
+        return next;
+      });
+
+      if (snapshotForLlm) {
+        const snap = snapshotForLlm as TwinMindState;
+        if (snap.llmConfig.mode === 'custom_llm') {
+          synthesizeTheoryOfMindWithModel(snap.llmConfig, snap.twinName, snap.role, snap.currentGoal, snap.attention.traces)
+            .then(inferred => {
+              if (!inferred) return;
+              persistMind(prev => ({
+                ...prev,
+                cognitivePair: { ...prev.cognitivePair, inferred, feedbackNote: 'Live local LLM inference' },
+              }));
+            })
+            .catch(() => {});
+        }
+      }
+    },
+    [persistMind],
+  );
+
+  const updateLlmConfig = useCallback(
+    (patch: Partial<LlmConfig>) => {
+      persistMind(prev => ({
+        ...prev,
+        llmConfig: { ...prev.llmConfig, ...patch },
+      }));
+    },
+    [persistMind],
+  );
+
+  const setFocusDimension = useCallback(
+    (dim: DimKey | '') => {
+      persistMind(prev => ({ ...prev, focusDimension: dim }));
+    },
+    [persistMind],
+  );
+
+  const connectSource = useCallback(
+    (sourceId: string, rawValue: string) => {
+      const src = SOURCE_CATALOG.find(s => s.id === sourceId);
+      if (!src) return;
+      persistMind(prev => {
+        const val = rawValue.trim() || src.placeholder;
+        const connectedSources: Record<string, ConnectedSourceRecord> = {
+          ...prev.connectedSources,
+          [sourceId]: { connected: true, value: val, connectedAt: Date.now() },
+        };
+        const similarityPct = computeSimilarity(connectedSources, prev.completedTasks);
+        return {
+          ...prev,
+          connectedSources,
+          similarityPct,
+          lastSimilarityGain: `+${src.boost}% from ${src.title} · now ${similarityPct}%`,
+          attention: {
+            ...prev.attention,
+            traces: prev.attention.traces + 3,
+            lastFlash: `Collected ${src.title} · similarity rose to ${similarityPct}%.`,
+          },
+          remembered: [`Authorized ${src.title} (+${src.boost}% similarity)`, ...prev.remembered].slice(0, 6),
+        };
+      });
+    },
+    [persistMind],
+  );
+
+  const disconnectSource = useCallback(
+    (sourceId: string) => {
+      const src = SOURCE_CATALOG.find(s => s.id === sourceId);
+      persistMind(prev => {
+        const connectedSources = { ...prev.connectedSources };
+        delete connectedSources[sourceId];
+        const similarityPct = computeSimilarity(connectedSources, prev.completedTasks);
+        return {
+          ...prev,
+          connectedSources,
+          similarityPct,
+          lastSimilarityGain: src ? `Disconnected ${src.title} · now ${similarityPct}%` : '',
+        };
+      });
+    },
+    [persistMind],
+  );
+
+  const completeTrainingTask = useCallback(
+    (taskId: string) => {
+      const task = TRAINING_CATALOG.find(t => t.id === taskId);
+      if (!task) return;
+      persistMind(prev => {
+        if (prev.completedTasks[taskId]) return prev;
+        const completedTasks = { ...prev.completedTasks, [taskId]: true };
+        const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+        return {
+          ...prev,
+          completedTasks,
+          similarityPct,
+          lastSimilarityGain: `+${task.boost}% from ${task.title} · now ${similarityPct}%`,
+          attention: {
+            ...prev.attention,
+            traces: prev.attention.traces + 2,
+            lastFlash: `Trained: ${task.title} (+${task.boost}% similarity).`,
+          },
+          remembered: [`Completed training: ${task.title} (+${task.boost}%)`, ...prev.remembered].slice(0, 6),
+        };
+      });
+    },
+    [persistMind],
+  );
 
   const confirmPair = useCallback(() => {
     persistMind(prev => {
@@ -422,202 +1840,247 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     });
   }, [persistMind]);
 
-  const refinePair = useCallback(({ bias, customText, note }: { bias?: TwinBias; customText?: string; note?: string }) => {
-    persistMind(prev => {
-      const nextBias = bias || prev.bias;
-      const nextGoal = customText?.trim() || prev.currentGoal;
-      const basePair = buildCognitivePair(prev.twinName, prev.role, nextGoal, nextBias, prev.tone);
-      const completedTasks = { ...prev.completedTasks, tom_calibrate: true };
-      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
-      return {
+  const refinePair = useCallback(
+    ({ bias, customText, note }: { bias?: TwinBias; customText?: string; note?: string }) => {
+      persistMind(prev => {
+        const nextBias = bias || prev.bias;
+        const nextGoal = customText?.trim() || prev.currentGoal;
+        const basePair = buildCognitivePair(prev.twinName, prev.role, nextGoal, nextBias, prev.tone);
+        const completedTasks = { ...prev.completedTasks, tom_calibrate: true };
+        const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+        return {
+          ...prev,
+          bias: nextBias,
+          currentGoal: nextGoal,
+          completedTasks,
+          similarityPct,
+          focusDimension: bias === 'demand' ? 'contactability' : bias === 'owner' ? 'contribution' : prev.focusDimension,
+          attention: {
+            ...prev.attention,
+            traces: prev.attention.traces + 1,
+            lastFlash: note || `Model updated → ${biasLabelOf(nextBias)}.`,
+          },
+          cognitivePair: {
+            ...basePair,
+            inferred: customText?.trim()
+              ? `Adjusted from you — focusing on “${customText.trim()}” and filtering surface-level profiles.`
+              : basePair.inferred,
+            actionQuery: customText?.trim() || basePair.actionQuery,
+            status: 'revised',
+            feedbackNote: note || 'Updated from you',
+          },
+        };
+      });
+    },
+    [persistMind],
+  );
+
+  const recordInspectWithoutMessage = useCallback(
+    (person: PersonRecord) => {
+      persistMind(prev => {
+        const list = prev.hesitationInspections.includes(person.key)
+          ? prev.hesitationInspections
+          : [...prev.hesitationInspections, person.key].slice(-5);
+        const shouldNudge = list.length >= 2 && !prev.liveNudge;
+        return {
+          ...prev,
+          hesitationInspections: list,
+          attention: {
+            ...prev.attention,
+            traces: prev.attention.traces + 1,
+            silences: shouldNudge ? prev.attention.silences + 1 : prev.attention.silences,
+          },
+          liveNudge: shouldNudge
+            ? {
+                id: 'nudge_' + Date.now(),
+                text: `Noticed you checked ${list.length} profiles without writing — prioritize firsthand verified proof?`,
+                actionLabel: 'Yes, tighten',
+                dimKey: 'crossVerify',
+              }
+            : prev.liveNudge,
+        };
+      });
+    },
+    [persistMind],
+  );
+
+  const resolveLiveNudge = useCallback(
+    (accept: boolean) => {
+      persistMind(prev => ({
         ...prev,
-        bias: nextBias,
-        currentGoal: nextGoal,
-        completedTasks,
-        similarityPct,
-        focusDimension: bias === 'demand' ? 'contactability' : bias === 'owner' ? 'contribution' : prev.focusDimension,
+        focusDimension: accept && prev.liveNudge ? prev.liveNudge.dimKey : prev.focusDimension,
+        liveNudge: null,
         attention: {
           ...prev.attention,
-          traces: prev.attention.traces + 1,
-          lastFlash: note || `Model updated → ${biasLabelOf(nextBias)}.`,
+          lastFlash: accept ? 'Model updated → tightened for multi-source verified proof.' : prev.attention.lastFlash,
         },
-        cognitivePair: {
-          ...basePair,
-          inferred: customText?.trim()
-            ? `Adjusted from you — focusing on “${customText.trim()}” and filtering surface-level profiles.`
-            : basePair.inferred,
-          actionQuery: customText?.trim() || basePair.actionQuery,
-          status: 'revised',
-          feedbackNote: note || 'Updated from you',
-        },
-      };
-    });
-  }, [persistMind]);
+        remembered: accept
+          ? ['Inferred hesitation: tightened ranking toward multi-source proof', ...prev.remembered].slice(0, 6)
+          : prev.remembered,
+      }));
+    },
+    [persistMind],
+  );
 
-  const recordInspectWithoutMessage = useCallback((person: PersonRecord) => {
-    persistMind(prev => {
-      const list = prev.hesitationInspections.includes(person.key)
-        ? prev.hesitationInspections
-        : [...prev.hesitationInspections, person.key].slice(-5);
-      const shouldNudge = list.length >= 2 && !prev.liveNudge;
-      return {
+  const recordSearchEvent = useCallback(
+    (query: string) => {
+      const clean = query.trim().replace(/\s+/g, ' ');
+      const clipped = clean.length <= 92 ? clean : clean.slice(0, 92).replace(/\s+\S*$/, '') + '…';
+      persistMind(prev => {
+        const wasDone = Boolean(prev.completedTasks.first_search);
+        const completedTasks = { ...prev.completedTasks, first_search: true };
+        const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+        return {
+          ...prev,
+          hypothesis: `Exploring: ${clipped}`,
+          hesitationInspections: [],
+          liveNudge: null,
+          completedTasks,
+          similarityPct,
+          lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+4% similarity · now ${similarityPct}%`,
+          attention: { ...prev.attention, traces: prev.attention.traces + 1 },
+        };
+      });
+    },
+    [persistMind],
+  );
+
+  const recordBatchIterated = useCallback(
+    (avgMatch: number) => {
+      persistMind(prev => {
+        const wasDone = Boolean(prev.completedTasks.auto_iterate);
+        const completedTasks = { ...prev.completedTasks, auto_iterate: true };
+        const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+        return {
+          ...prev,
+          completedTasks,
+          similarityPct,
+          lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+4% similarity · now ${similarityPct}%`,
+          attention: {
+            ...prev.attention,
+            traces: prev.attention.traces + 1,
+            lastFlash: `Auto-iterated low-match group → ${avgMatch}% avg match.`,
+          },
+          remembered: [`Auto-iterated low-match batch to ${avgMatch}% avg match`, ...prev.remembered].slice(0, 6),
+        };
+      });
+    },
+    [persistMind],
+  );
+
+  const recordCandidateFeedback = useCallback(
+    (person: PersonRecord, verdict: 'yes' | 'no') => {
+      persistMind(prev => {
+        const wasDone = Boolean(prev.completedTasks.rate_candidate);
+        const completedTasks = { ...prev.completedTasks, rate_candidate: true };
+        const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
+        return {
+          ...prev,
+          completedTasks,
+          similarityPct,
+          lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+3% similarity · now ${similarityPct}%`,
+          attention: {
+            ...prev.attention,
+            traces: prev.attention.traces + 1,
+            lastFlash:
+              verdict === 'yes'
+                ? `Model updated → favoring profiles like ${person.name}.`
+                : `Model updated → deprioritized similar to ${person.name}.`,
+          },
+          remembered: [
+            verdict === 'yes' ? `Useful match: ${person.name} (${person.organization})` : `Marked off-target: ${person.name}`,
+            ...prev.remembered,
+          ].slice(0, 6),
+        };
+      });
+    },
+    [persistMind],
+  );
+
+  const sendMessage = useCallback(
+    (person: PersonRecord, text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      sealVaultMessage({
+        roomId: `dm_${person.key}`,
+        roomTitle: `Direct · ${person.name}`,
+        senderName: mind.twinName || 'You',
+        plaintext: clean,
+        kind: 4,
+      }).catch(() => {});
+
+      persistThreads(prev => {
+        const idx = prev.findIndex(t => t.candidateKey === person.key);
+        const msg = {
+          id: 'm_' + Date.now(),
+          sender: 'you' as const,
+          text: clean,
+          provenance: 'user_sent' as const,
+          createdAt: Date.now(),
+        };
+        if (idx >= 0) {
+          const updated: MessageThread = {
+            ...prev[idx],
+            status: prev[idx].status === 'replied' ? 'replied' : 'sent',
+            updatedAt: Date.now(),
+            messages: [...prev[idx].messages, msg],
+          };
+          return [updated, ...prev.filter((_, i) => i !== idx)];
+        }
+        return [{ candidateKey: person.key, person, status: 'sent', updatedAt: Date.now(), messages: [msg] }, ...prev];
+      });
+      persistMind(prev => ({
         ...prev,
-        hesitationInspections: list,
-        attention: {
-          ...prev.attention,
-          traces: prev.attention.traces + 1,
-          silences: shouldNudge ? prev.attention.silences + 1 : prev.attention.silences,
-        },
-        liveNudge: shouldNudge
-          ? {
-              id: 'nudge_' + Date.now(),
-              text: `Noticed you checked ${list.length} profiles without writing — prioritize firsthand verified proof?`,
-              actionLabel: 'Yes, tighten',
-              dimKey: 'crossVerify',
-            }
-          : prev.liveNudge,
-      };
-    });
-  }, [persistMind]);
-
-  const resolveLiveNudge = useCallback((accept: boolean) => {
-    persistMind(prev => ({
-      ...prev,
-      focusDimension: accept && prev.liveNudge ? prev.liveNudge.dimKey : prev.focusDimension,
-      liveNudge: null,
-      attention: {
-        ...prev.attention,
-        lastFlash: accept ? 'Model updated → tightened for multi-source verified proof.' : prev.attention.lastFlash,
-      },
-      remembered: accept
-        ? ['Inferred hesitation: tightened ranking toward multi-source proof', ...prev.remembered].slice(0, 6)
-        : prev.remembered,
-    }));
-  }, [persistMind]);
-
-  const recordSearchEvent = useCallback((query: string) => {
-    const clean = query.trim().replace(/\s+/g, ' ');
-    const clipped = clean.length <= 92 ? clean : clean.slice(0, 92).replace(/\s+\S*$/, '') + '…';
-    persistMind(prev => {
-      const wasDone = Boolean(prev.completedTasks.first_search);
-      const completedTasks = { ...prev.completedTasks, first_search: true };
-      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
-      return {
-        ...prev,
-        hypothesis: `Exploring: ${clipped}`,
         hesitationInspections: [],
         liveNudge: null,
-        completedTasks,
-        similarityPct,
-        lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+4% similarity · now ${similarityPct}%`,
-        attention: { ...prev.attention, traces: prev.attention.traces + 1 },
-      };
-    });
-  }, [persistMind]);
-
-  const recordBatchIterated = useCallback((avgMatch: number) => {
-    persistMind(prev => {
-      const wasDone = Boolean(prev.completedTasks.auto_iterate);
-      const completedTasks = { ...prev.completedTasks, auto_iterate: true };
-      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
-      return {
-        ...prev,
-        completedTasks,
-        similarityPct,
-        lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+4% similarity · now ${similarityPct}%`,
         attention: {
           ...prev.attention,
           traces: prev.attention.traces + 1,
-          lastFlash: `Auto-iterated low-match group → ${avgMatch}% avg match.`,
+          lastFlash: `Sent to ${person.name} · watching for reply.`,
         },
-        remembered: [`Auto-iterated low-match batch to ${avgMatch}% avg match`, ...prev.remembered].slice(0, 6),
-      };
-    });
-  }, [persistMind]);
+      }));
+    },
+    [mind.twinName, persistThreads, persistMind, sealVaultMessage],
+  );
 
-  const recordCandidateFeedback = useCallback((person: PersonRecord, verdict: 'yes' | 'no') => {
-    persistMind(prev => {
-      const wasDone = Boolean(prev.completedTasks.rate_candidate);
-      const completedTasks = { ...prev.completedTasks, rate_candidate: true };
-      const similarityPct = computeSimilarity(prev.connectedSources, completedTasks);
-      return {
+  const simulateReply = useCallback(
+    (person: PersonRecord) => {
+      recordSilentReply();
+      const replyText = generateSimulatedReply(person);
+      persistThreads(prev => {
+        const idx = prev.findIndex(t => t.candidateKey === person.key);
+        const replyMsg = {
+          id: 'r_' + Date.now(),
+          sender: 'them' as const,
+          text: replyText,
+          provenance: 'demo_simulated' as const,
+          createdAt: Date.now(),
+        };
+        if (idx >= 0) {
+          const updated: MessageThread = {
+            ...prev[idx],
+            status: 'replied',
+            updatedAt: Date.now(),
+            messages: [...prev[idx].messages, replyMsg],
+          };
+          return [updated, ...prev.filter((_, i) => i !== idx)];
+        }
+        const autoOut = {
+          id: 'm_' + (Date.now() - 500),
+          sender: 'you' as const,
+          text: `Hi ${person.name.split(' ')[0]}, I’ve been following your work at ${person.organization}. ${person.askFirst}`,
+          provenance: 'user_sent' as const,
+          createdAt: Date.now() - 500,
+        };
+        return [{ candidateKey: person.key, person, status: 'replied', updatedAt: Date.now(), messages: [autoOut, replyMsg] }, ...prev];
+      });
+      persistMind(prev => ({
         ...prev,
-        completedTasks,
-        similarityPct,
-        lastSimilarityGain: wasDone ? prev.lastSimilarityGain : `+3% similarity · now ${similarityPct}%`,
-        attention: {
-          ...prev.attention,
-          traces: prev.attention.traces + 1,
-          lastFlash: verdict === 'yes'
-            ? `Model updated → favoring profiles like ${person.name}.`
-            : `Model updated → deprioritized similar to ${person.name}.`,
-        },
-        remembered: [
-          verdict === 'yes' ? `Useful match: ${person.name} (${person.organization})` : `Marked off-target: ${person.name}`,
-          ...prev.remembered,
-        ].slice(0, 6),
-      };
-    });
-  }, [persistMind]);
-
-  const sendMessage = useCallback((person: PersonRecord, text: string) => {
-    const clean = text.trim();
-    if (!clean) return;
-    persistThreads(prev => {
-      const idx = prev.findIndex(t => t.candidateKey === person.key);
-      const msg = { id: 'm_' + Date.now(), sender: 'you' as const, text: clean, provenance: 'user_sent' as const, createdAt: Date.now() };
-      if (idx >= 0) {
-        const updated: MessageThread = {
-          ...prev[idx],
-          status: prev[idx].status === 'replied' ? 'replied' : 'sent',
-          updatedAt: Date.now(),
-          messages: [...prev[idx].messages, msg],
-        };
-        return [updated, ...prev.filter((_, i) => i !== idx)];
-      }
-      return [{ candidateKey: person.key, person, status: 'sent', updatedAt: Date.now(), messages: [msg] }, ...prev];
-    });
-    persistMind(prev => ({
-      ...prev,
-      hesitationInspections: [],
-      liveNudge: null,
-      attention: {
-        ...prev.attention,
-        traces: prev.attention.traces + 1,
-        lastFlash: `Sent to ${person.name} · watching for reply.`,
-      },
-    }));
-  }, [persistThreads, persistMind]);
-
-  const simulateReply = useCallback((person: PersonRecord) => {
-    recordSilentReply();
-    const replyText = generateSimulatedReply(person);
-    persistThreads(prev => {
-      const idx = prev.findIndex(t => t.candidateKey === person.key);
-      const replyMsg = { id: 'r_' + Date.now(), sender: 'them' as const, text: replyText, provenance: 'demo_simulated' as const, createdAt: Date.now() };
-      if (idx >= 0) {
-        const updated: MessageThread = {
-          ...prev[idx],
-          status: 'replied',
-          updatedAt: Date.now(),
-          messages: [...prev[idx].messages, replyMsg],
-        };
-        return [updated, ...prev.filter((_, i) => i !== idx)];
-      }
-      const autoOut = {
-        id: 'm_' + (Date.now() - 500),
-        sender: 'you' as const,
-        text: `Hi ${person.name.split(' ')[0]}, I’ve been following your work at ${person.organization}. ${person.askFirst}`,
-        provenance: 'user_sent' as const,
-        createdAt: Date.now() - 500,
-      };
-      return [{ candidateKey: person.key, person, status: 'replied', updatedAt: Date.now(), messages: [autoOut, replyMsg] }, ...prev];
-    });
-    persistMind(prev => ({
-      ...prev,
-      remembered: [`${person.name} replied — silently refined future drafts`, ...prev.remembered].slice(0, 6),
-    }));
-  }, [persistThreads, persistMind]);
+        remembered: [`${person.name} replied — silently refined future drafts`, ...prev.remembered].slice(0, 6),
+      }));
+    },
+    [persistThreads, persistMind],
+  );
 
   const resetOnboarding = useCallback(() => {
     persistMind(prev => ({ ...prev, onboarded: false }));
@@ -632,6 +2095,39 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         mind,
         threads,
         unreadCount,
+        authSession,
+        requestEmailCode,
+        verifyEmailSession,
+        saveTwinName,
+        signOutAndResetSetup,
+        discussionMode,
+        setDiscussionMode,
+        twinTraining,
+        recordTwinTrainingConclusion,
+        syncTwinTraining,
+        apiBaseUrl,
+        apiOnline,
+        apiHealth,
+        updateApiBaseUrl,
+        pingPlatformApi,
+        vaultIdentity,
+        vaultEvents,
+        sealVaultMessage,
+        rotateVaultKey,
+        updateRelayUrl,
+        decryptVaultEventLocal,
+        incomingCall,
+        activeCall,
+        triggerSimulatedCall,
+        acceptIncomingCall,
+        declineIncomingCall,
+        startDirectCall,
+        advanceRoundtableScript,
+        switchActiveCallMode,
+        resendRoomEmailInvites,
+        confirmInviteJoinAndRing,
+        sendRoundtableUtterance,
+        endActiveCall,
         completeOnboarding,
         updateProfile,
         updateLlmConfig,
