@@ -72,6 +72,10 @@ import {
   VerifyAuthCodeResult,
 } from '../services/platformApi';
 import {
+  evolveOutreachWithLlm,
+  persistOutreachLogEntry,
+} from '../services/standaloneOutreach';
+import {
   createFreshVaultIdentity,
   decryptVaultEvent,
   loadNostrVaultState,
@@ -458,6 +462,9 @@ interface TwinContextValue {
     suggestedQuestions?: string[];
   }) => Promise<void>;
   resendRoomEmailInvites: () => Promise<EmailInviteReceipt | null>;
+  evolveRoomOutreachRecipient: (
+    recipientIndex: number,
+  ) => Promise<{ ok: boolean; error?: string }>;
   confirmInviteJoinAndRing: (recipient?: EmailInviteRecipient) => Promise<CallInvitation | null>;
   sendRoundtableUtterance: (text: string) => Promise<void>;
   retryLastRoundtableTurn: () => Promise<void>;
@@ -1220,7 +1227,8 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       });
 
       const resolvedRoomId = roomRes.roomId || params.roomId;
-      const shouldAutoInvite = builderInviteTargets.length > 0 && roomRes.ok;
+      // Standalone mobile users ALSO automatically get full Reach Intelligence + ready-to-send Mail/X/LinkedIn drafts
+      const shouldAutoInvite = builderInviteTargets.length > 0;
 
       const defaultQuestions = params.suggestedQuestions?.length
         ? params.suggestedQuestions
@@ -1380,6 +1388,44 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     const targets = builderTargets.length > 0 ? builderTargets : current.buildersBackup;
     return dispatchRoomEmailInvites(current.roomId, current.topic, targets);
   }, [dispatchRoomEmailInvites]);
+
+  const evolveRoomOutreachRecipient = useCallback(
+    async (recipientIndex: number): Promise<{ ok: boolean; error?: string }> => {
+      const current = activeCallRef.current;
+      const receipt = current?.emailInviteReceipt;
+      if (!current || !receipt || !receipt.recipients[recipientIndex]) {
+        return { ok: false, error: 'No outreach draft available to evolve.' };
+      }
+      const target = receipt.recipients[recipientIndex];
+      const inviterName = authSessionRef.current?.email
+        ? authSessionRef.current.email.split('@')[0]
+        : 'Founder';
+      const evolved = await evolveOutreachWithLlm({
+        recipient: target,
+        topic: current.topic,
+        roomId: current.roomId,
+        inviterName,
+        twinName: mindRef.current.twinName || 'Nora',
+        attemptCount: 2,
+        byok: byokConfigRef.current,
+      });
+      if (!evolved.ok || !evolved.recipient) {
+        return { ok: false, error: evolved.error || 'AI Evolve failed.' };
+      }
+      const nextRecipients = receipt.recipients.map((r, idx) =>
+        idx === recipientIndex ? evolved.recipient! : r,
+      );
+      const nextReceipt: EmailInviteReceipt = { ...receipt, recipients: nextRecipients };
+      setActiveCall(prev =>
+        prev && prev.roomId === current.roomId
+          ? { ...prev, emailInviteReceipt: nextReceipt }
+          : prev,
+      );
+      persistOutreachLogEntry(nextReceipt).catch(() => {});
+      return { ok: true };
+    },
+    [],
+  );
 
   const confirmInviteJoinAndRing = useCallback(
     async (recipient?: EmailInviteRecipient): Promise<CallInvitation | null> => {
@@ -2213,6 +2259,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         declineIncomingCall,
         startDirectCall,
         resendRoomEmailInvites,
+        evolveRoomOutreachRecipient,
         confirmInviteJoinAndRing,
         sendRoundtableUtterance,
         retryLastRoundtableTurn,

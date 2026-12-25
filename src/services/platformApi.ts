@@ -22,6 +22,11 @@ import {
   fetchUpstreamAgentSkill,
 } from './agentRuntime';
 import {
+  buildLiveRoomUrl,
+  buildMailtoUrl,
+  buildStandaloneOutreachReceipt,
+} from './standaloneOutreach';
+import {
   AuthSession,
   ByokLlmConfig,
   DimKey,
@@ -48,7 +53,7 @@ import {
 
 export type { EmailInviteRecord, InviteChannelKey, InviteChannelScore };
 
-export const DEFAULT_PLATFORM_API_URL = 'http://127.0.0.1:8000';
+export const DEFAULT_PLATFORM_API_URL = '';
 const API_URL_STORAGE_KEY = '@lokachat/platform-api-url-v1';
 const STANDALONE_PASSPORT_STORAGE_KEY = '@lokachat/standalone-passport-v1';
 const STANDALONE_PERMISSIONS_STORAGE_KEY = '@lokachat/standalone-permissions-v1';
@@ -920,11 +925,22 @@ export async function sendEmailInvitesRemote(input: {
     email?: string;
   }>;
 }): Promise<EmailInviteReceipt> {
-  const inviteUrl = `https://app.loka.chat/rooms/${encodeURIComponent(input.roomId)}`;
+  const inviteUrl = buildLiveRoomUrl(input.roomId);
   const senderName =
     input.inviterName?.trim() ||
     (input.inviterEmail ? input.inviterEmail.split('@')[0] : 'Founder');
   const twinName = input.twinName?.trim() || 'Nora';
+
+  // Standalone mode (no Loka server URL configured): run full on-device Reach Intelligence + mailto/social drafts
+  if (!cachedApiBaseUrl) {
+    return buildStandaloneOutreachReceipt({
+      roomId: input.roomId,
+      topic: input.topic,
+      inviterName: senderName,
+      twinName,
+      invitees: input.invitees,
+    });
+  }
 
   const body = {
     room_id: input.roomId,
@@ -974,11 +990,21 @@ export async function sendEmailInvitesRemote(input: {
       const recDeliveryStatus = String(obj.delivery_status ?? overallStatus);
       const isActuallySent =
         recDeliveryStatus === 'sent_via_resend' || recDeliveryStatus === 'sent_via_smtp';
+      const recipientEmail = String(obj.recipient_email ?? obj.email ?? '');
+      const subject = typeof obj.subject === 'string' ? obj.subject : `Live voice roundtable: ${input.topic}`;
+      const bodyPreview =
+        typeof obj.body_preview === 'string'
+          ? obj.body_preview
+          : `Join our live voice roundtable on "${input.topic}": ${inviteUrl}`;
+      const mailtoUrl =
+        typeof obj.mailto_url === 'string' && obj.mailto_url.trim()
+          ? obj.mailto_url
+          : buildMailtoUrl(recipientEmail, subject, bodyPreview);
 
       return {
         invite_id: typeof obj.invite_id === 'string' ? obj.invite_id : undefined,
         name: String(obj.recipient_name ?? obj.name ?? input.invitees[idx]?.name ?? `Builder ${idx + 1}`),
-        email: String(obj.recipient_email ?? obj.email ?? ''),
+        email: recipientEmail,
         role: String(obj.recipient_role ?? obj.role ?? input.invitees[idx]?.role ?? 'Builder'),
         organization: String(
           obj.recipient_org ?? obj.organization ?? obj.org ?? input.invitees[idx]?.organization ?? '',
@@ -992,13 +1018,13 @@ export async function sendEmailInvitesRemote(input: {
         best_channel: bestChannel,
         dual_send_email_fallback: dualFallback,
         channels,
-        subject: typeof obj.subject === 'string' ? obj.subject : undefined,
-        body_preview: typeof obj.body_preview === 'string' ? obj.body_preview : undefined,
+        subject,
+        body_preview: bodyPreview,
         x_dm: typeof obj.x_dm === 'string' ? obj.x_dm : undefined,
         x_url: typeof obj.x_url === 'string' ? obj.x_url : undefined,
         linkedin_dm: typeof obj.linkedin_dm === 'string' ? obj.linkedin_dm : undefined,
         linkedin_url: typeof obj.linkedin_url === 'string' ? obj.linkedin_url : undefined,
-        mailto_url: typeof obj.mailto_url === 'string' ? obj.mailto_url : undefined,
+        mailto_url: mailtoUrl,
       };
     });
 
@@ -1009,8 +1035,8 @@ export async function sendEmailInvitesRemote(input: {
         : overallStatus === 'sent_via_smtp'
           ? 'Email sent via SMTP · waiting for builders to join.'
           : overallStatus === 'queued_provider_error'
-            ? 'Queued · Email provider returned a delivery error.'
-            : 'Queued · No email key configured on backend (set RESEND_API_KEY or SMTP_HOST).';
+            ? 'Queued · Email provider returned a delivery error (use Send Email below).'
+            : 'Queued · No email key on server — tap Send Email to launch Mail app or open X / LinkedIn.';
 
     return {
       id: String(firstInvite?.invite_id ?? `inv_${Date.now().toString(36)}`),
@@ -1026,26 +1052,14 @@ export async function sendEmailInvitesRemote(input: {
     };
   }
 
-  // Honest failure when backend is offline — never claim email was sent
-  return {
-    id: `err_inv_${Date.now().toString(36)}`,
+  // Backend unreachable -> run full standalone Reach Intelligence + ready-to-send Mail/X/LinkedIn drafts
+  return buildStandaloneOutreachReceipt({
     roomId: input.roomId,
     topic: input.topic,
-    recipients: input.invitees.map(inv => ({
-      name: inv.name,
-      email: inv.email || '',
-      role: inv.role || 'Builder',
-      organization: inv.organization || '',
-      status: 'failed',
-      delivery_status: 'backend_offline',
-    })),
-    sentAt: Date.now(),
-    inviteUrl,
-    deliveryStatus: 'backend_offline',
-    source: 'error',
-    note: `Backend unreachable (${res.error || 'offline'}) · Invite not dispatched.`,
-    error: res.error || 'Backend unreachable',
-  };
+    inviterName: senderName,
+    twinName,
+    invitees: input.invitees,
+  });
 }
 
 /* ==================== Real Integrations, Rooms W(q,t), LLM Gateway, Permissions, Passport & WebRTC ==================== */

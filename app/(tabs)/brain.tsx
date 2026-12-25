@@ -432,11 +432,11 @@ export default function TwinHubScreen() {
         setCounterpartyDraft('');
         setCriterionDraft('');
         setPassportFlash(
-          `Appended SHA-256 commitment #${res.commitment?.commitment_id.slice(0, 10) || ''} to SQLite ledger.`,
+          `Appended SHA-256 commitment #${res.commitment?.commitment_id.slice(0, 10) || ''} to ${apiOnline ? 'SQLite ledger' : 'On-Device Vault (SHA-256)'}.`,
         );
         setTimeout(() => setPassportFlash(''), 3200);
       } else {
-        setPassportError(res.error || 'Failed to create commitment in SQLite.');
+        setPassportError(res.error || 'Failed to create commitment.');
       }
     } finally {
       setCreatingCommitment(false);
@@ -487,7 +487,7 @@ export default function TwinHubScreen() {
         setPermissions(res.data);
       } else {
         setPermissions(prev);
-        setPermsError(res.error || 'Failed to save permission to SQLite.');
+        setPermsError(res.error || 'Failed to save permission.');
       }
     } finally {
       setPermsSaving(false);
@@ -518,7 +518,7 @@ export default function TwinHubScreen() {
         setPermissions(res.data);
       } else {
         setPermissions(prev);
-        setPermsError(res.error || 'Failed to save permission to SQLite.');
+        setPermsError(res.error || 'Failed to save permission.');
       }
     } finally {
       setPermsSaving(false);
@@ -1109,7 +1109,11 @@ export default function TwinHubScreen() {
                   >
                     <RefreshCw color={Colors.inkPrimary} size={11} strokeWidth={2.2} />
                     <Text style={styles.miniRefreshText}>
-                      {passportLoading ? 'Loading…' : 'Sync SQLite'}
+                      {passportLoading
+                        ? 'Loading…'
+                        : apiOnline
+                          ? 'Sync SQLite'
+                          : 'Refresh Vault'}
                     </Text>
                   </Pressable>
                 </View>
@@ -1117,7 +1121,11 @@ export default function TwinHubScreen() {
                 {passportLoading && !passport ? (
                   <View style={styles.loadingRow}>
                     <ActivityIndicator size="small" color={Colors.inkPrimary} />
-                    <Text style={styles.helperNote}>Loading SQLite ledger (/api/v1/passport/me)…</Text>
+                    <Text style={styles.helperNote}>
+                      {apiOnline
+                        ? 'Loading SQLite ledger (/api/v1/passport/me)…'
+                        : 'Loading On-Device Vault (SHA-256)…'}
+                    </Text>
                   </View>
                 ) : passport ? (
                   <>
@@ -1208,7 +1216,9 @@ export default function TwinHubScreen() {
                   <View style={styles.cardHeaderRow}>
                     <Text style={styles.eyebrow}>
                       RECORD PASSPORT ·{' '}
-                      {passportSource === 'api' ? 'SQLITE VERIFIED' : 'ON-DEVICE LEDGER'}
+                      {apiOnline && passportSource === 'api'
+                        ? 'SQLITE VERIFIED'
+                        : 'ON-DEVICE VAULT (SHA-256)'}
                     </Text>
                     <Text style={styles.hintText}>
                       #{passport.chain_head_hash.slice(0, 10)}
@@ -1272,7 +1282,9 @@ export default function TwinHubScreen() {
                 <View style={styles.cardHeaderRow}>
                   <Text style={styles.eyebrow}>NEW VERIFIABLE COMMITMENT</Text>
                   <Text style={styles.hintText}>
-                    {passportSource === 'api' ? 'SQLite WAL' : 'On-Device SHA-256'}
+                    {apiOnline && passportSource === 'api'
+                      ? 'SQLite WAL'
+                      : 'On-Device Vault (SHA-256)'}
                   </Text>
                 </View>
 
@@ -1321,7 +1333,11 @@ export default function TwinHubScreen() {
                     <Plus color={Colors.ctaInk} size={15} strokeWidth={2.4} />
                   )}
                   <Text style={styles.primaryBtnText}>
-                    {creatingCommitment ? 'Writing to SQLite…' : 'Create SHA-256 Commitment'}
+                    {creatingCommitment
+                      ? apiOnline
+                        ? 'Writing to SQLite…'
+                        : 'Sealing to Local Vault…'
+                      : 'Create SHA-256 Commitment'}
                   </Text>
                 </Pressable>
 
@@ -1340,7 +1356,11 @@ export default function TwinHubScreen() {
                     <Text style={styles.eyebrow}>
                       COMMITMENTS LEDGER ({passport.commitments.length})
                     </Text>
-                    <Text style={styles.hintText}>SQLite WAL</Text>
+                    <Text style={styles.hintText}>
+                      {apiOnline && passportSource === 'api'
+                        ? 'SQLite WAL'
+                        : 'Local AsyncStorage'}
+                    </Text>
                   </View>
 
                   {passport.commitments.length === 0 ? (
@@ -1452,13 +1472,13 @@ export default function TwinHubScreen() {
                       ? 'Loading…'
                       : permsSaving
                         ? 'Saving…'
-                        : `${activeScopeCount}/5 · ${permsSource === 'api' ? 'SQLite' : 'On-Device'}`}
+                        : `${activeScopeCount}/5 · ${apiOnline && permsSource === 'api' ? 'SQLite' : 'Local AsyncStorage'}`}
                   </Text>
                 </View>
                 <Text style={styles.helperNote}>
-                  {permsSource === 'api'
+                  {apiOnline && permsSource === 'api'
                     ? 'Persisted directly in SQLite via GET/PUT /api/v1/twin/permissions.'
-                    : 'Persisted locally on-device (Standalone). Auto-syncs when a Loka Server URL is connected.'}
+                    : 'Persisted in Local AsyncStorage (Standalone). Auto-syncs if a Loka Server URL is connected.'}
                   {permissions?.updated_at ? ` Last updated: ${permissions.updated_at.slice(0, 19)}` : ''}
                 </Text>
 
@@ -1526,13 +1546,16 @@ export default function TwinHubScreen() {
                     <Text style={styles.cardTitle}>{mind.twinName} · Twin Training</Text>
                   </View>
                   <View style={styles.epochBadge}>
-                    <Text style={styles.epochText}>SQLITE MEMORY</Text>
+                    <Text style={styles.epochText}>
+                      {apiOnline ? 'SQLITE MEMORY' : 'LOCAL VAULT'}
+                    </Text>
                   </View>
                 </View>
 
                 <Text style={styles.helperNote}>
-                  Real conclusions captured from live /api/v1/chat/turn exchanges—persisted in
-                  SQLite via /api/v1/twin/training and injected into future prompts.
+                  {apiOnline
+                    ? 'Real conclusions captured from live exchanges—persisted in SQLite via /api/v1/twin/training and injected into future prompts.'
+                    : 'Real conclusions captured from live exchanges—persisted in Local AsyncStorage and injected into future prompts.'}
                 </Text>
 
                 <View style={styles.statsRow}>

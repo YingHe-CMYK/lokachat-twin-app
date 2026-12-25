@@ -17,15 +17,34 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
   KeyRound,
   Mail,
   ShieldCheck,
   Sparkles,
+  User,
 } from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../src/theme/tokens';
 import { useTwin } from '../src/store/TwinContext';
+import {
+  DIRECT_LLM_PRESETS,
+  hasDirectLlmConfigured,
+  testDirectLlmConnection,
+} from '../src/services/directLlm';
+import { ByokProvider } from '../src/types/twin';
 
 const TWIN_NAME_PRESETS = ['Nora', 'Atlas', 'Sora'];
+
+const QUICK_MODEL_PROVIDERS: { id: Exclude<ByokProvider, 'auto'>; label: string }[] = [
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'openrouter', label: 'OpenRouter' },
+  { id: 'deepseek', label: 'DeepSeek' },
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'huggingface', label: 'HuggingFace' },
+];
 
 function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -40,6 +59,8 @@ export default function OnboardingScreen() {
     authSession,
     mind,
     apiOnline,
+    byokConfig,
+    updateByokConfig,
     vaultIdentity,
     requestEmailCode,
     verifyEmailSession,
@@ -47,11 +68,13 @@ export default function OnboardingScreen() {
     saveTwinName,
   } = useTwin();
 
-  const [step, setStep] = useState<1 | 2>(() =>
+  const [step, setStep] = useState<1 | 2 | 3>(() =>
     authSession?.verified && !authSession?.twinNamed ? 2 : 1,
   );
 
-  // Step 1 — Email Verification State (100% real backend OTP — zero fake offline sessions)
+  // Step 1 — Standalone-First Local Nostr Identity + Optional Collapsible Server Email OTP
+  const [handleOrEmail, setHandleOrEmail] = useState(authSession?.email || '');
+  const [serverOtpOpen, setServerOtpOpen] = useState(false);
   const [email, setEmail] = useState(authSession?.email || '');
   const [codeSent, setCodeSent] = useState(false);
   const [devCode, setDevCode] = useState('');
@@ -62,31 +85,48 @@ export default function OnboardingScreen() {
   const [statusNote, setStatusNote] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Step 2 — Name Your 1:1 Twin State
+  // Step 2 — Name Your 1:1 Twin
   const [twinName, setTwinName] = useState(authSession?.twinName || mind.twinName || 'Nora');
   const [savingTwin, setSavingTwin] = useState(false);
   const [step2Error, setStep2Error] = useState('');
 
+  // Step 3 — Optional Quick Paste Model API Key
+  const [quickProvider, setQuickProvider] = useState<Exclude<ByokProvider, 'auto'>>(
+    byokConfig.provider === 'auto' ? 'openai' : byokConfig.provider,
+  );
+  const [quickApiKey, setQuickApiKey] = useState(byokConfig.apiKey || '');
+  const [testingKey, setTestingKey] = useState(false);
+  const [keyError, setKeyError] = useState('');
+
   useEffect(() => {
     if (authSession?.verified && !authSession?.twinNamed) {
-      setEmail(authSession.email);
+      setHandleOrEmail(authSession.email || '');
+      setEmail(authSession.email || '');
       setStep(2);
     }
   }, [authSession?.email, authSession?.twinNamed, authSession?.verified]);
 
   const displayName = twinName.trim() || 'Nora';
-  const isStandaloneSession = authSession?.source === 'standalone';
-  const displayEmail = (authSession?.email || email || '').trim().toLowerCase();
+  const isStandaloneSession = !authSession || authSession.source === 'standalone';
+  const displayIdentity = (authSession?.email || handleOrEmail || email || '').trim();
   const nameplateSubtitle = isStandaloneSession
-    ? `Local Nostr Identity · Standalone (${vaultIdentity.npub.slice(0, 14)}…)`
-    : displayEmail
-      ? `Paired with ${displayEmail}`
-      : 'Local Nostr Identity · Standalone';
+    ? displayIdentity
+      ? `${displayIdentity} · Local Nostr Identity`
+      : `Local Nostr Identity · ${vaultIdentity.npub.slice(0, 16)}…`
+    : `Paired with ${displayIdentity}`;
 
   const tapHaptic = () => {
     if (Platform.OS !== 'web') {
       Haptics.selectionAsync().catch(() => {});
     }
+  };
+
+  const handleStartStandalone = async () => {
+    setErrorMsg('');
+    setStep2Error('');
+    tapHaptic();
+    await startStandaloneSession(handleOrEmail.trim());
+    setStep(2);
   };
 
   const handleSendCode = async () => {
@@ -148,14 +188,6 @@ export default function OnboardingScreen() {
     }
   };
 
-  const handleStartStandalone = async () => {
-    setErrorMsg('');
-    setStep2Error('');
-    tapHaptic();
-    await startStandaloneSession(email);
-    setStep(2);
-  };
-
   const handleSaveTwin = async () => {
     if (savingTwin) return;
     setStep2Error('');
@@ -164,13 +196,51 @@ export default function OnboardingScreen() {
     try {
       const res = await saveTwinName(displayName);
       if (!res.ok) {
-        setStep2Error(res.message || 'Could not save Twin name to backend. Please retry.');
+        setStep2Error(res.message || 'Could not save Twin name. Please retry.');
+        return;
+      }
+      if (hasDirectLlmConfigured(byokConfig)) {
+        router.replace('/(tabs)');
+      } else {
+        setStep(3);
+      }
+    } finally {
+      setSavingTwin(false);
+    }
+  };
+
+  const handleTestKeyAndEnter = async () => {
+    setKeyError('');
+    const cleanKey = quickApiKey.trim();
+    if (!cleanKey && quickProvider !== 'ollama') {
+      setKeyError('Paste your API key or tap "Skip for now" to explore first.');
+      return;
+    }
+    tapHaptic();
+    const preset = DIRECT_LLM_PRESETS[quickProvider];
+    const nextCfg = {
+      provider: quickProvider,
+      apiKey: cleanKey,
+      baseUrl: preset.baseUrl,
+      model: preset.defaultModel,
+    };
+    updateByokConfig(nextCfg);
+    setTestingKey(true);
+    try {
+      const probe = await testDirectLlmConnection(nextCfg);
+      if (!probe.ok) {
+        setKeyError(probe.detail);
         return;
       }
       router.replace('/(tabs)');
     } finally {
-      setSavingTwin(false);
+      setTestingKey(false);
     }
+  };
+
+  const handleSkipApiKey = () => {
+    tapHaptic();
+    router.replace('/(tabs)');
   };
 
   return (
@@ -181,13 +251,13 @@ export default function OnboardingScreen() {
           <View style={styles.brandRow}>
             <Text style={styles.brandTitle}>LokaChat</Text>
             <View style={styles.statusChip}>
-              <View style={[styles.liveDot, !apiOnline && styles.liveDotMuted]} />
+              <View style={styles.liveDot} />
               <Text style={styles.statusChipText}>
-                {apiOnline ? 'API Live' : 'Standalone Ready'}
+                {apiOnline ? 'Server Live' : 'Standalone'}
               </Text>
             </View>
           </View>
-          <Text style={styles.stepBadge}>Step {step} of 2</Text>
+          <Text style={styles.stepBadge}>Step {step} of 3</Text>
         </View>
 
         <KeyboardAvoidingView
@@ -199,197 +269,226 @@ export default function OnboardingScreen() {
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            {/* 2-Bar Ceramic Progress Indicator */}
+            {/* 3-Bar Ceramic Progress Indicator */}
             <View style={styles.progressTrackRow}>
               <View style={[styles.progressBar, styles.progressBarActive]} />
-              <View style={[styles.progressBar, step === 2 && styles.progressBarActive]} />
+              <View style={[styles.progressBar, step >= 2 && styles.progressBarActive]} />
+              <View style={[styles.progressBar, step === 3 && styles.progressBarActive]} />
             </View>
 
-            {/* ==================== STEP 1: SIGN IN / REGISTER ==================== */}
+            {/* ==================== STEP 1: STANDALONE-FIRST IDENTITY ==================== */}
             {step === 1 ? (
               <View style={styles.stepWrap}>
                 <View style={styles.headerBlock}>
-                  <Text style={styles.eyebrow}>STEP 1 · SIGN IN / REGISTER</Text>
-                  <Text style={styles.title}>Verify your email</Text>
+                  <Text style={styles.eyebrow}>STEP 1 · SOVEREIGN IDENTITY</Text>
+                  <Text style={styles.title}>Create your 1:1 Twin</Text>
                   <Text style={styles.subtitle}>
-                    Sign in or create your LokaChat identity. Your sovereign Nostr keypair is
-                    generated on-device.
+                    Runs 100% standalone on your phone with a real BIP-340 Nostr secp256k1 keypair
+                    and direct model APIs—no backend server required.
                   </Text>
                 </View>
 
+                {/* Primary Zero-Friction Standalone Card */}
                 <View style={styles.card}>
-                  <Text style={styles.fieldLabel}>EMAIL ADDRESS</Text>
+                  <View style={styles.standaloneBadgeRow}>
+                    <ShieldCheck color={Colors.signalLive} size={14} strokeWidth={2.2} />
+                    <Text style={styles.standaloneBadgeText}>
+                      LOCAL NOSTR IDENTITY · {vaultIdentity.npub.slice(0, 18)}…
+                    </Text>
+                  </View>
+
+                  <Text style={styles.fieldLabel}>DISPLAY NAME OR EMAIL (OPTIONAL)</Text>
                   <View style={styles.inputRow}>
-                    <Mail color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
+                    <User color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
                     <TextInput
-                      value={email}
-                      onChangeText={val => {
-                        setEmail(val);
-                        setErrorMsg('');
-                      }}
-                      placeholder="you@company.com"
+                      value={handleOrEmail}
+                      onChangeText={setHandleOrEmail}
+                      placeholder="e.g. Alex Chen or you@company.com"
                       placeholderTextColor={Colors.inkTertiary}
-                      keyboardType="email-address"
-                      autoCapitalize="none"
+                      autoCapitalize="words"
                       autoCorrect={false}
-                      returnKeyType="done"
-                      onSubmitEditing={handleSendCode}
+                      returnKeyType="go"
+                      onSubmitEditing={handleStartStandalone}
                       style={styles.textInput}
                     />
                   </View>
 
                   <Pressable
-                    onPress={handleSendCode}
-                    disabled={sendingCode}
-                    style={({ pressed }) => [
-                      codeSent ? styles.ceramicBtn : styles.primaryBtn,
-                      pressed && styles.btnPressed,
-                    ]}
+                    onPress={handleStartStandalone}
+                    style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
                   >
-                    {sendingCode ? (
-                      <ActivityIndicator
-                        size="small"
-                        color={codeSent ? Colors.inkPrimary : Colors.ctaInk}
-                      />
+                    <Text style={styles.primaryBtnText}>Continue · Local Nostr Identity</Text>
+                    <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                  </Pressable>
+                </View>
+
+                {/* Collapsible Secondary Option: Self-Hosted Loka Server Email OTP */}
+                <View style={styles.serverToggleCard}>
+                  <Pressable
+                    onPress={() => {
+                      tapHaptic();
+                      setServerOtpOpen(prev => !prev);
+                      setErrorMsg('');
+                    }}
+                    style={styles.serverToggleHeader}
+                  >
+                    <View style={styles.serverToggleLeft}>
+                      <Mail color={Colors.inkSecondary} size={14} strokeWidth={2} />
+                      <Text style={styles.serverToggleTitle}>
+                        Connect to Loka Server (Email OTP)
+                      </Text>
+                    </View>
+                    {serverOtpOpen ? (
+                      <ChevronUp color={Colors.inkTertiary} size={16} strokeWidth={2} />
                     ) : (
-                      <Mail
-                        color={codeSent ? Colors.inkPrimary : Colors.ctaInk}
-                        size={15}
-                        strokeWidth={2}
-                      />
+                      <ChevronDown color={Colors.inkTertiary} size={16} strokeWidth={2} />
                     )}
-                    <Text style={codeSent ? styles.ceramicBtnText : styles.primaryBtnText}>
-                      {sendingCode
-                        ? 'Sending Code…'
-                        : codeSent
-                          ? 'Resend Code'
-                          : 'Send Code'}
-                    </Text>
                   </Pressable>
 
-                  {statusNote ? (
-                    <View style={styles.deliveryStatusRow}>
-                      <View
-                        style={[
-                          styles.deliveryStatusBadge,
-                          deliveryStatus === 'sent_via_resend' || deliveryStatus === 'sent_via_smtp'
-                            ? styles.deliveryBadgeLive
-                            : styles.deliveryBadgeDev,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.deliveryStatusBadgeText,
-                            (deliveryStatus === 'sent_via_resend' ||
-                              deliveryStatus === 'sent_via_smtp') &&
-                              styles.deliveryStatusBadgeTextLive,
-                          ]}
-                        >
-                          {deliveryStatus === 'sent_via_resend'
-                            ? 'SENT VIA RESEND'
-                            : deliveryStatus === 'sent_via_smtp'
-                              ? 'SENT VIA SMTP'
-                              : 'DEV MODE · NO EMAIL PROVIDER'}
-                        </Text>
-                      </View>
-                      <Text style={styles.statusNote}>{statusNote}</Text>
-                    </View>
-                  ) : null}
+                  {serverOtpOpen ? (
+                    <View style={styles.serverOtpBody}>
+                      <Text style={styles.serverOtpHint}>
+                        Only needed if you are syncing with a self-hosted Loka Server URL (set in
+                        Twin Hub).
+                      </Text>
 
-                  {/* One-Tap Dev Code Helper Pill (only when backend honestly returns dev_code) */}
-                  {codeSent && devCode ? (
-                    <Pressable
-                      onPress={handleFillDevCode}
-                      style={({ pressed }) => [styles.devCodeBanner, pressed && styles.btnPressed]}
-                    >
-                      <View style={styles.devCodeLeft}>
-                        <Sparkles color={Colors.inkPrimary} size={14} strokeWidth={2} />
-                        <Text style={styles.devCodeText}>
-                          Dev code: <Text style={styles.devCodeStrong}>{devCode}</Text>
-                        </Text>
-                      </View>
-                      <View style={styles.devFillPill}>
-                        <Text style={styles.devFillPillText}>Tap to fill</Text>
-                      </View>
-                    </Pressable>
-                  ) : null}
-
-                  {codeSent ? (
-                    <View style={styles.verifyBlock}>
-                      <View style={styles.divider} />
-                      <Text style={styles.fieldLabel}>6-DIGIT VERIFICATION CODE</Text>
                       <View style={styles.inputRow}>
-                        <KeyRound color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
+                        <Mail color={Colors.inkTertiary} size={15} strokeWidth={1.9} />
                         <TextInput
-                          value={code}
+                          value={email}
                           onChangeText={val => {
-                            setCode(val.replace(/[^0-9a-zA-Z]/g, '').slice(0, 8));
+                            setEmail(val);
                             setErrorMsg('');
                           }}
-                          placeholder="Enter 6-digit code"
+                          placeholder="you@company.com"
                           placeholderTextColor={Colors.inkTertiary}
-                          keyboardType="number-pad"
+                          keyboardType="email-address"
                           autoCapitalize="none"
                           autoCorrect={false}
-                          returnKeyType="go"
-                          onSubmitEditing={handleVerify}
-                          style={[styles.textInput, styles.codeInput]}
+                          returnKeyType="done"
+                          onSubmitEditing={handleSendCode}
+                          style={styles.textInput}
                         />
                       </View>
 
                       <Pressable
-                        onPress={handleVerify}
-                        disabled={verifying}
-                        style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
+                        onPress={handleSendCode}
+                        disabled={sendingCode}
+                        style={({ pressed }) => [styles.ceramicBtn, pressed && styles.btnPressed]}
                       >
-                        {verifying ? (
-                          <ActivityIndicator size="small" color={Colors.ctaInk} />
+                        {sendingCode ? (
+                          <ActivityIndicator size="small" color={Colors.inkPrimary} />
                         ) : (
-                          <>
-                            <Text style={styles.primaryBtnText}>Verify &amp; Continue</Text>
-                            <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
-                          </>
+                          <Mail color={Colors.inkPrimary} size={14} strokeWidth={2} />
                         )}
+                        <Text style={styles.ceramicBtnText}>
+                          {sendingCode ? 'Sending Code…' : codeSent ? 'Resend Code' : 'Send Code'}
+                        </Text>
                       </Pressable>
+
+                      {statusNote ? (
+                        <View style={styles.deliveryStatusRow}>
+                          <View
+                            style={[
+                              styles.deliveryStatusBadge,
+                              deliveryStatus === 'sent_via_resend' ||
+                              deliveryStatus === 'sent_via_smtp'
+                                ? styles.deliveryBadgeLive
+                                : styles.deliveryBadgeDev,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.deliveryStatusBadgeText,
+                                (deliveryStatus === 'sent_via_resend' ||
+                                  deliveryStatus === 'sent_via_smtp') &&
+                                  styles.deliveryStatusBadgeTextLive,
+                              ]}
+                            >
+                              {deliveryStatus === 'sent_via_resend'
+                                ? 'SENT VIA RESEND'
+                                : deliveryStatus === 'sent_via_smtp'
+                                  ? 'SENT VIA SMTP'
+                                  : 'DEV MODE · NO EMAIL PROVIDER'}
+                            </Text>
+                          </View>
+                          <Text style={styles.statusNote}>{statusNote}</Text>
+                        </View>
+                      ) : null}
+
+                      {codeSent && devCode ? (
+                        <Pressable
+                          onPress={handleFillDevCode}
+                          style={({ pressed }) => [
+                            styles.devCodeBanner,
+                            pressed && styles.btnPressed,
+                          ]}
+                        >
+                          <View style={styles.devCodeLeft}>
+                            <Sparkles color={Colors.inkPrimary} size={14} strokeWidth={2} />
+                            <Text style={styles.devCodeText}>
+                              Dev code: <Text style={styles.devCodeStrong}>{devCode}</Text>
+                            </Text>
+                          </View>
+                          <View style={styles.devFillPill}>
+                            <Text style={styles.devFillPillText}>Tap to fill</Text>
+                          </View>
+                        </Pressable>
+                      ) : null}
+
+                      {codeSent ? (
+                        <View style={styles.verifyBlock}>
+                          <View style={styles.inputRow}>
+                            <KeyRound color={Colors.inkTertiary} size={15} strokeWidth={1.9} />
+                            <TextInput
+                              value={code}
+                              onChangeText={val => {
+                                setCode(val.replace(/[^0-9]/g, '').slice(0, 6));
+                                setErrorMsg('');
+                              }}
+                              placeholder="Enter 6-digit code"
+                              placeholderTextColor={Colors.inkTertiary}
+                              keyboardType="number-pad"
+                              returnKeyType="go"
+                              onSubmitEditing={handleVerify}
+                              style={[styles.textInput, styles.codeInput]}
+                            />
+                          </View>
+
+                          <Pressable
+                            onPress={handleVerify}
+                            disabled={verifying}
+                            style={({ pressed }) => [
+                              styles.primaryBtn,
+                              pressed && styles.btnPressed,
+                            ]}
+                          >
+                            {verifying ? (
+                              <ActivityIndicator size="small" color={Colors.ctaInk} />
+                            ) : (
+                              <>
+                                <Text style={styles.primaryBtnText}>Verify &amp; Continue</Text>
+                                <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                              </>
+                            )}
+                          </Pressable>
+                        </View>
+                      ) : null}
+
+                      {errorMsg ? (
+                        <View style={styles.errorBox}>
+                          <Text style={styles.errorText}>{errorMsg}</Text>
+                        </View>
+                      ) : null}
                     </View>
                   ) : null}
-
-                  {errorMsg ? (
-                    <View style={styles.errorBox}>
-                      <Text style={styles.errorText}>{errorMsg}</Text>
-                    </View>
-                  ) : null}
-
-                  {/* Zero-Block Standalone Entry (Local Nostr Identity — never fabricates OTP) */}
-                  <View style={styles.standaloneBlock}>
-                    <View style={styles.orRow}>
-                      <View style={styles.orLine} />
-                      <Text style={styles.orLabel}>OR RUN WITHOUT SERVER</Text>
-                      <View style={styles.orLine} />
-                    </View>
-
-                    <Pressable
-                      onPress={handleStartStandalone}
-                      style={({ pressed }) => [styles.ceramicBtn, pressed && styles.btnPressed]}
-                    >
-                      <ShieldCheck color={Colors.inkPrimary} size={15} strokeWidth={2.1} />
-                      <Text style={styles.ceramicBtnText}>
-                        Start Standalone (Local Nostr Identity)
-                      </Text>
-                    </Pressable>
-
-                    <Text style={styles.standaloneHint}>
-                      Generates your on-device Nostr keypair immediately. Connect your own LLM API
-                      key (OpenAI, OpenRouter, DeepSeek, Anthropic, Gemini, or Ollama) in Twin Hub.
-                    </Text>
-                  </View>
                 </View>
 
-                {/* Sovereign Key Footnote */}
                 <View style={styles.securityNote}>
                   <ShieldCheck color={Colors.signalLive} size={14} strokeWidth={2} />
                   <Text style={styles.securityNoteText}>
-                    E2EE Identity ready · Epoch #{vaultIdentity.keyEpoch} · {vaultIdentity.cipherName}
+                    BIP-340 Schnorr secp256k1 · Epoch #{vaultIdentity.keyEpoch} ·{' '}
+                    {vaultIdentity.cipherName}
                   </Text>
                 </View>
               </View>
@@ -511,7 +610,7 @@ export default function OnboardingScreen() {
                         <ActivityIndicator size="small" color={Colors.ctaInk} />
                       ) : (
                         <>
-                          <Text style={styles.primaryBtnText}>Enter with {displayName}</Text>
+                          <Text style={styles.primaryBtnText}>Continue with {displayName}</Text>
                           <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
                         </>
                       )}
@@ -522,6 +621,95 @@ export default function OnboardingScreen() {
                       <Text style={styles.errorText}>{step2Error}</Text>
                     </View>
                   ) : null}
+                </View>
+              </View>
+            ) : null}
+
+            {/* ==================== STEP 3: QUICK MODEL API KEY (OPTIONAL) ==================== */}
+            {step === 3 ? (
+              <View style={styles.stepWrap}>
+                <View style={styles.headerBlock}>
+                  <Text style={styles.eyebrow}>STEP 3 · CONNECT LIVE MODEL (OPTIONAL)</Text>
+                  <Text style={styles.title}>Paste a Model API key</Text>
+                  <Text style={styles.subtitle}>
+                    Plug in any LLM API key to activate real live voice roundtables with 46 GitHub
+                    Agents &amp; Legends immediately—or skip and add it later in Twin Hub.
+                  </Text>
+                </View>
+
+                <View style={styles.card}>
+                  <Text style={styles.fieldLabel}>MODEL PROVIDER</Text>
+                  <View style={styles.providerGrid}>
+                    {QUICK_MODEL_PROVIDERS.map(p => {
+                      const active = quickProvider === p.id;
+                      return (
+                        <Pressable
+                          key={p.id}
+                          onPress={() => {
+                            tapHaptic();
+                            setQuickProvider(p.id);
+                            setKeyError('');
+                          }}
+                          style={[styles.providerChip, active && styles.providerChipActive]}
+                        >
+                          <Text
+                            style={[
+                              styles.providerChipText,
+                              active && styles.providerChipTextActive,
+                            ]}
+                          >
+                            {p.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  <Text style={styles.fieldLabel}>API KEY (STORED ON-DEVICE ONLY)</Text>
+                  <View style={styles.inputRow}>
+                    <Cpu color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
+                    <TextInput
+                      value={quickApiKey}
+                      onChangeText={val => {
+                        setQuickApiKey(val);
+                        setKeyError('');
+                      }}
+                      placeholder={DIRECT_LLM_PRESETS[quickProvider].keyPlaceholder}
+                      placeholderTextColor={Colors.inkTertiary}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={styles.textInput}
+                    />
+                  </View>
+
+                  {keyError ? (
+                    <View style={styles.errorBox}>
+                      <Text style={styles.errorText}>{keyError}</Text>
+                    </View>
+                  ) : null}
+
+                  <Pressable
+                    onPress={handleTestKeyAndEnter}
+                    disabled={testingKey}
+                    style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
+                  >
+                    {testingKey ? (
+                      <ActivityIndicator size="small" color={Colors.ctaInk} />
+                    ) : (
+                      <>
+                        <Text style={styles.primaryBtnText}>Test &amp; Enter Studio</Text>
+                        <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                      </>
+                    )}
+                  </Pressable>
+
+                  <Pressable
+                    onPress={handleSkipApiKey}
+                    style={({ pressed }) => [styles.ceramicBtn, pressed && styles.btnPressed]}
+                  >
+                    <Text style={styles.ceramicBtnText}>Skip for now · Enter Broadcast Studio</Text>
+                  </Pressable>
                 </View>
               </View>
             ) : null}
@@ -581,9 +769,6 @@ const styles = StyleSheet.create({
     borderRadius: 99,
     backgroundColor: Colors.signalLive,
   },
-  liveDotMuted: {
-    backgroundColor: Colors.inkTertiary,
-  },
   statusChipText: {
     fontSize: 11,
     fontWeight: '600',
@@ -634,21 +819,37 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: -0.7,
     color: Colors.inkPrimary,
-    lineHeight: 34,
   },
   subtitle: {
     fontSize: 14,
-    lineHeight: 21,
+    lineHeight: 20,
     color: Colors.inkSecondary,
   },
   card: {
+    padding: 18,
+    borderRadius: Radii.lg,
     backgroundColor: Colors.bgChassis,
-    borderRadius: Radii.xl,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
-    padding: 20,
     gap: 12,
-    ...Shadows.composer,
+    ...Shadows.card,
+  },
+  standaloneBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  standaloneBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    color: Colors.signalLive,
   },
   fieldLabel: {
     fontSize: 10,
@@ -660,31 +861,29 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    height: 48,
+    height: 46,
     paddingHorizontal: 14,
     borderRadius: Radii.md,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
-    borderColor: Colors.borderActive,
+    borderColor: Colors.borderSubtle,
   },
   textInput: {
     flex: 1,
-    fontSize: 15,
+    fontSize: 14.5,
     color: Colors.inkPrimary,
   },
   codeInput: {
-    fontSize: 18,
-    fontWeight: '700',
     letterSpacing: 3,
-    fontVariant: ['tabular-nums'],
+    fontWeight: '700',
   },
   twinNameInput: {
-    fontSize: 17,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '600',
   },
   primaryBtn: {
     height: 48,
-    paddingHorizontal: 20,
+    paddingHorizontal: 18,
     borderRadius: Radii.pill,
     backgroundColor: Colors.ctaBg,
     flexDirection: 'row',
@@ -700,7 +899,7 @@ const styles = StyleSheet.create({
   },
   ceramicBtn: {
     height: 44,
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgChassis,
     borderWidth: 1,
@@ -720,8 +919,45 @@ const styles = StyleSheet.create({
     opacity: 0.78,
     transform: [{ scale: 0.985 }],
   },
+  serverToggleCard: {
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    overflow: 'hidden',
+  },
+  serverToggleHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+  },
+  serverToggleLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  serverToggleTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  serverOtpBody: {
+    paddingHorizontal: 16,
+    paddingBottom: 16,
+    gap: 10,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+    paddingTop: 12,
+  },
+  serverOtpHint: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: Colors.inkTertiary,
+  },
   deliveryStatusRow: {
-    gap: 5,
+    gap: 6,
   },
   deliveryStatusBadge: {
     alignSelf: 'flex-start',
@@ -749,59 +985,47 @@ const styles = StyleSheet.create({
   },
   statusNote: {
     fontSize: 12,
-    lineHeight: 18,
+    lineHeight: 17,
     color: Colors.inkSecondary,
   },
   devCodeBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-    paddingHorizontal: 13,
+    paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: Radii.md,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
-    borderColor: Colors.signalLiveBorder,
-    ...Shadows.buttonLight,
+    borderColor: Colors.borderActive,
   },
   devCodeLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
   },
   devCodeText: {
     fontSize: 12.5,
     color: Colors.inkSecondary,
-    fontWeight: '500',
   },
   devCodeStrong: {
-    color: Colors.inkPrimary,
     fontWeight: '700',
-    letterSpacing: 1,
-    fontVariant: ['tabular-nums'],
+    color: Colors.inkPrimary,
+    letterSpacing: 1.5,
   },
   devFillPill: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: Radii.pill,
-    backgroundColor: Colors.bgChassis,
-    borderWidth: 1,
-    borderColor: Colors.borderActive,
+    backgroundColor: Colors.ctaBg,
   },
   devFillPillText: {
     fontSize: 11,
     fontWeight: '700',
-    color: Colors.inkPrimary,
+    color: Colors.ctaInk,
   },
   verifyBlock: {
-    gap: 12,
-    marginTop: 2,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: Colors.borderSubtle,
-    marginVertical: 2,
+    gap: 10,
   },
   errorBox: {
     paddingHorizontal: 12,
@@ -812,7 +1036,8 @@ const styles = StyleSheet.create({
     borderColor: Colors.signalDangerBorder,
   },
   errorText: {
-    fontSize: 12.5,
+    fontSize: 12,
+    lineHeight: 17,
     fontWeight: '600',
     color: Colors.signalDanger,
   },
@@ -820,22 +1045,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 4,
+    gap: 7,
+    paddingHorizontal: 10,
   },
   securityNoteText: {
     fontSize: 11.5,
     color: Colors.inkTertiary,
-    fontWeight: '500',
   },
   nameplateCard: {
+    padding: 18,
+    borderRadius: Radii.lg,
     backgroundColor: Colors.bgChassis,
-    borderRadius: Radii.xl,
     borderWidth: 1,
     borderColor: Colors.borderActive,
-    padding: 18,
     gap: 14,
-    ...Shadows.composer,
+    ...Shadows.card,
   },
   nameplateTop: {
     flexDirection: 'row',
@@ -846,7 +1070,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: Radii.pill,
     backgroundColor: Colors.signalLiveBg,
@@ -854,15 +1078,14 @@ const styles = StyleSheet.create({
     borderColor: Colors.signalLiveBorder,
   },
   nameplateBadgeText: {
-    fontSize: 10,
+    fontSize: 9.5,
     fontWeight: '700',
-    letterSpacing: 0.9,
+    letterSpacing: 0.8,
     color: Colors.signalLive,
   },
   nameplateEpoch: {
     fontSize: 10.5,
     fontWeight: '700',
-    letterSpacing: 0.7,
     color: Colors.inkTertiary,
   },
   nameplateBody: {
@@ -871,28 +1094,26 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   monogramRing: {
-    width: 62,
-    height: 62,
-    borderRadius: 31,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1.5,
-    borderColor: Colors.inkPrimary,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: Colors.ctaBg,
     alignItems: 'center',
     justifyContent: 'center',
-    ...Shadows.buttonLight,
+    ...Shadows.buttonDark,
   },
   monogramText: {
-    fontSize: 21,
+    fontSize: 20,
     fontWeight: '700',
-    letterSpacing: 0.5,
-    color: Colors.inkPrimary,
+    color: Colors.ctaInk,
+    letterSpacing: -0.5,
   },
   nameplateMeta: {
     flex: 1,
     gap: 2,
   },
   nameplateName: {
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '700',
     letterSpacing: -0.4,
     color: Colors.inkPrimary,
@@ -972,31 +1193,30 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.inkPrimary,
   },
-  standaloneBlock: {
-    marginTop: 6,
-    gap: 10,
-  },
-  orRow: {
+  providerGrid: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginVertical: 2,
+    flexWrap: 'wrap',
+    gap: 7,
   },
-  orLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: Colors.borderSubtle,
+  providerChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
   },
-  orLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1,
-    color: Colors.inkTertiary,
+  providerChipActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
   },
-  standaloneHint: {
-    fontSize: 11.5,
-    lineHeight: 16.5,
+  providerChipText: {
+    fontSize: 12,
+    fontWeight: '600',
     color: Colors.inkSecondary,
-    textAlign: 'center',
+  },
+  providerChipTextActive: {
+    color: Colors.ctaInk,
+    fontWeight: '700',
   },
 });

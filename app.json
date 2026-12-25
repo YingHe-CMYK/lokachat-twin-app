@@ -6,6 +6,14 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FAFAFA"
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
     "userInterfaceStyle": "light",
     "backgroundColor": "#F5F6F8",
     "plugins": [
@@ -21,11 +29,15 @@
       "supportsTablet": true,
       "bundleIdentifier": "global.loka.twin",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Allow LokaChat Twin to access your microphone for live voice roundtables and Whisper speech-to-text."
+        "NSMicrophoneUsageDescription": "Allow LokaChat Twin to access your microphone for live voice roundtables and Whisper speech-to-text.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
       }
     },
     "android": {
       "package": "global.loka.twin",
+      "usesCleartextTraffic": true,
       "permissions": [
         "RECORD_AUDIO"
       ],

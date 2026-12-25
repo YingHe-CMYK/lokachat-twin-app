@@ -34,12 +34,14 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../theme/tokens';
 import { getLegendById, LEGEND_PORTRAITS } from '../data/legends';
 import { hasDirectLlmConfigured } from '../services/directLlm';
+import { buildMailtoUrl } from '../services/standaloneOutreach';
 import {
   cancelNativeRecording,
   resolveOpenAiKey,
@@ -252,6 +254,7 @@ export function VoiceRoundtableModal() {
     setAddressedParticipant,
     setRelayAllMode,
     resendRoomEmailInvites,
+    evolveRoomOutreachRecipient,
     confirmInviteJoinAndRing,
     vaultIdentity,
     apiBaseUrl,
@@ -271,6 +274,7 @@ export function VoiceRoundtableModal() {
   const [activeSpeakerLabel, setActiveSpeakerLabel] = useState<string>('');
   const [inviteDetailsOpen, setInviteDetailsOpen] = useState(false);
   const [resendingInvite, setResendingInvite] = useState(false);
+  const [evolvingIdx, setEvolvingIdx] = useState<number | null>(null);
   const [simulatingJoinRing, setSimulatingJoinRing] = useState(false);
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -649,6 +653,19 @@ export function VoiceRoundtableModal() {
     inputRef.current?.focus();
   };
 
+  const handleEvolveOutreach = async (idx: number) => {
+    if (evolvingIdx !== null) return;
+    setEvolvingIdx(idx);
+    try {
+      const res = await evolveRoomOutreachRecipient(idx);
+      if (!res.ok && res.error) {
+        setVoiceNotice(res.error);
+      }
+    } finally {
+      setEvolvingIdx(null);
+    }
+  };
+
   const handleResendInvites = async () => {
     if (resendingInvite) return;
     setResendingInvite(true);
@@ -709,25 +726,30 @@ export function VoiceRoundtableModal() {
   const deliveryStatus = activeCall.emailInviteReceipt?.deliveryStatus || '';
   const isEmailActuallySent =
     deliveryStatus === 'sent_via_resend' || deliveryStatus === 'sent_via_smtp';
+  const isStandaloneOutreach = deliveryStatus === 'standalone_ready';
   const inviteSummaryLine = activeCall.invitingEmail
-    ? `Checking outreach channels for ${formatInviteSummaryNames(inviteNames)}…`
+    ? `Scoring outreach channels for ${formatInviteSummaryNames(inviteNames)}…`
     : isEmailActuallySent
       ? `Email sent to ${formatInviteSummaryNames(inviteNames)} · Waiting to join`
-      : deliveryStatus === 'backend_offline'
-        ? `Backend offline · Invite not dispatched`
-        : deliveryStatus === 'queued_provider_error'
-          ? `Queued · Email provider error`
-          : `Queued (${formatInviteSummaryNames(inviteNames)}) · No email key configured`;
+      : isStandaloneOutreach
+        ? `Outreach ready for ${formatInviteSummaryNames(inviteNames)} · Send Email or DM`
+        : deliveryStatus === 'backend_offline'
+          ? `Outreach ready · Tap to send via Mail or X`
+          : deliveryStatus === 'queued_provider_error'
+            ? `Queued · Tap Send Email or Open X below`
+            : `Outreach ready (${formatInviteSummaryNames(inviteNames)}) · Send Email or DM`;
   const deliveryBadgeLabel =
     deliveryStatus === 'sent_via_resend'
       ? 'SENT · RESEND'
       : deliveryStatus === 'sent_via_smtp'
         ? 'SENT · SMTP'
-        : deliveryStatus === 'backend_offline'
-          ? 'OFFLINE'
-          : deliveryStatus === 'queued_provider_error'
-            ? 'PROVIDER ERROR'
-            : 'QUEUED · NO EMAIL KEY';
+        : isStandaloneOutreach
+          ? 'READY · MAIL + SOCIAL'
+          : deliveryStatus === 'backend_offline'
+            ? 'STANDALONE READY'
+            : deliveryStatus === 'queued_provider_error'
+              ? 'PROVIDER ERROR'
+              : 'READY · MAILTO + SOCIAL';
 
   return (
     <Modal visible animationType="slide" transparent={false} statusBarTranslucent>
@@ -990,74 +1012,81 @@ export function VoiceRoundtableModal() {
                               </View>
                             ) : null}
 
-                            {/* Direct Linking.openURL Buttons for X & LinkedIn */}
-                            {xTarget || linkedinTarget ? (
-                              <View style={styles.channelActionsRow}>
-                                {xTarget ? (
-                                  <Pressable
-                                    onPress={() => {
-                                      Linking.openURL(xTarget).catch(() => {});
-                                    }}
-                                    style={({ pressed }) => [
-                                      styles.channelLinkBtn,
-                                      rec.best_channel === 'x' && styles.channelLinkBtnPrimary,
-                                      pressed && styles.pressed,
-                                    ]}
-                                  >
-                                    <ExternalLink
-                                      color={
-                                        rec.best_channel === 'x'
-                                          ? Colors.ctaInk
-                                          : Colors.inkPrimary
-                                      }
-                                      size={11}
-                                      strokeWidth={2.2}
-                                    />
-                                    <Text
-                                      style={[
-                                        styles.channelLinkText,
-                                        rec.best_channel === 'x' && styles.channelLinkTextPrimary,
-                                      ]}
-                                    >
-                                      Open X DM
-                                    </Text>
-                                  </Pressable>
-                                ) : null}
+                            {/* Direct Outreach Buttons: Send Email (Apple Mail/Gmail) + AI Evolve + Open X + Open LinkedIn */}
+                            <View style={styles.channelActionsRow}>
+                              <Pressable
+                                onPress={() => {
+                                  const mailto =
+                                    rec.mailto_url ||
+                                    buildMailtoUrl(
+                                      rec.email,
+                                      rec.subject || `Live voice roundtable: ${activeCall.topic}`,
+                                      rec.body_preview || `Join our live room: ${activeCall.emailInviteReceipt?.inviteUrl || ''}`,
+                                    );
+                                  Linking.openURL(mailto).catch(() => {});
+                                }}
+                                style={({ pressed }) => [
+                                  styles.channelLinkBtn,
+                                  styles.channelLinkBtnPrimary,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Mail color={Colors.ctaInk} size={11} strokeWidth={2.2} />
+                                <Text style={[styles.channelLinkText, styles.channelLinkTextPrimary]}>
+                                  Send Email
+                                </Text>
+                              </Pressable>
 
-                                {linkedinTarget ? (
-                                  <Pressable
-                                    onPress={() => {
-                                      Linking.openURL(linkedinTarget).catch(() => {});
-                                    }}
-                                    style={({ pressed }) => [
-                                      styles.channelLinkBtn,
-                                      rec.best_channel === 'linkedin' &&
-                                        styles.channelLinkBtnPrimary,
-                                      pressed && styles.pressed,
-                                    ]}
-                                  >
-                                    <ExternalLink
-                                      color={
-                                        rec.best_channel === 'linkedin'
-                                          ? Colors.ctaInk
-                                          : Colors.inkPrimary
-                                      }
-                                      size={11}
-                                      strokeWidth={2.2}
-                                    />
-                                    <Text
-                                      style={[
-                                        styles.channelLinkText,
-                                        rec.best_channel === 'linkedin' &&
-                                          styles.channelLinkTextPrimary,
-                                      ]}
-                                    >
-                                      Open LinkedIn
-                                    </Text>
-                                  </Pressable>
-                                ) : null}
-                              </View>
-                            ) : null}
+                              {hasDirectLlmConfigured(byokConfig) ? (
+                                <Pressable
+                                  onPress={() => handleEvolveOutreach(idx)}
+                                  disabled={evolvingIdx === idx}
+                                  style={({ pressed }) => [
+                                    styles.channelLinkBtn,
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  {evolvingIdx === idx ? (
+                                    <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                                  ) : (
+                                    <Sparkles color={Colors.inkPrimary} size={11} strokeWidth={2.2} />
+                                  )}
+                                  <Text style={styles.channelLinkText}>
+                                    {evolvingIdx === idx ? 'Evolving…' : 'AI Evolve'}
+                                  </Text>
+                                </Pressable>
+                              ) : null}
+
+                              {xTarget ? (
+                                <Pressable
+                                  onPress={() => {
+                                    Linking.openURL(xTarget).catch(() => {});
+                                  }}
+                                  style={({ pressed }) => [
+                                    styles.channelLinkBtn,
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  <ExternalLink color={Colors.inkPrimary} size={11} strokeWidth={2.2} />
+                                  <Text style={styles.channelLinkText}>Open X</Text>
+                                </Pressable>
+                              ) : null}
+
+                              {linkedinTarget ? (
+                                <Pressable
+                                  onPress={() => {
+                                    Linking.openURL(linkedinTarget).catch(() => {});
+                                  }}
+                                  style={({ pressed }) => [
+                                    styles.channelLinkBtn,
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  <ExternalLink color={Colors.inkPrimary} size={11} strokeWidth={2.2} />
+                                  <Text style={styles.channelLinkText}>Open LinkedIn</Text>
+                                </Pressable>
+                              ) : null}
+                            </View>
                           </View>
                         );
                       })}
