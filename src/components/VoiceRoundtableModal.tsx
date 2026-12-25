@@ -40,6 +40,14 @@ import {
 import { Colors, Radii, Shadows } from '../theme/tokens';
 import { getLegendById, LEGEND_PORTRAITS } from '../data/legends';
 import { hasDirectLlmConfigured } from '../services/directLlm';
+import {
+  cancelNativeRecording,
+  speakNativeText,
+  startNativeRecording,
+  stopAndTranscribeRecording,
+  stopNativeVoice,
+} from '../services/nativeVoice';
+import { getSessionBearerToken } from '../services/platformApi';
 import { RoundtableTurn, useTwin } from '../store/TwinContext';
 import { EmailInviteRecipient } from '../types/twin';
 
@@ -238,9 +246,12 @@ export function VoiceRoundtableModal() {
     endActiveCall,
     sendRoundtableUtterance,
     retryLastRoundtableTurn,
+    setAddressedParticipant,
+    setRelayAllMode,
     resendRoomEmailInvites,
     confirmInviteJoinAndRing,
     vaultIdentity,
+    apiBaseUrl,
     byokConfig,
     integrations,
     mind,
@@ -250,6 +261,8 @@ export function VoiceRoundtableModal() {
   const [micMuted, setMicMuted] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [listeningVoice, setListeningVoice] = useState(false);
+  const [transcribingVoice, setTranscribingVoice] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
   const [activeSpeakerLabel, setActiveSpeakerLabel] = useState<string>('');
@@ -271,6 +284,7 @@ export function VoiceRoundtableModal() {
       clearTimeout(nextTimerRef.current);
       nextTimerRef.current = null;
     }
+    stopNativeVoice().catch(() => {});
     const synth = getWebSpeechSynthesis();
     if (synth) {
       try {
@@ -287,15 +301,19 @@ export function VoiceRoundtableModal() {
   useEffect(() => {
     if (!activeCall) {
       stopSpeechAndTimers();
+      cancelNativeRecording().catch(() => {});
       spokenTurnIdsRef.current.clear();
       setElapsed(0);
       setMicMuted(false);
       setListeningVoice(false);
+      setTranscribingVoice(false);
+      setVoiceNotice('');
       setInviteDetailsOpen(false);
       return;
     }
     spokenTurnIdsRef.current.clear();
     setElapsed(0);
+    setVoiceNotice('');
     setInviteDetailsOpen(false);
     const timer = setInterval(() => {
       setElapsed(prev => prev + 1);
@@ -303,6 +321,7 @@ export function VoiceRoundtableModal() {
     return () => {
       clearInterval(timer);
       stopSpeechAndTimers();
+      cancelNativeRecording().catch(() => {});
     };
   }, [activeCall?.callId, stopSpeechAndTimers]);
 
@@ -326,7 +345,7 @@ export function VoiceRoundtableModal() {
     }
   }, [activeCall?.turns.length]);
 
-  // Real Speech Synthesis (Web) & Haptics (Native) ONLY for genuine live assistant turns
+  // Real Voice Output (expo-av OpenAI Neural TTS -> native expo-speech on iOS/Android; Web Speech/Neural on Web)
   useEffect(() => {
     if (!activeCall || activeCall.turns.length === 0) return;
 
@@ -347,17 +366,53 @@ export function VoiceRoundtableModal() {
     setActiveSpeakerId(speakerKey);
     setActiveSpeakerLabel(latestTurn.senderName);
 
+    if (speakerMutedRef.current) {
+      clearSpeaking(1200);
+      return;
+    }
+
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      const nativeDuration = Math.max(2400, Math.min(5400, latestTurn.text.length * 38));
-      clearSpeaking(nativeDuration);
+      speakNativeText(latestTurn.text, {
+        speakerId: latestTurn.speakerId || latestTurn.senderName,
+        voicePitch: clampPitch(latestTurn.voicePitch),
+        voiceRate: clampRate(latestTurn.voiceRate),
+        voiceLangHint: latestTurn.voiceLangHint || 'en-US',
+        backendBaseUrl: apiBaseUrl,
+        llmConfig: byokConfig,
+        muted: speakerMutedRef.current,
+        onDone: () => clearSpeaking(260),
+      }).catch(() => clearSpeaking(1800));
+      return;
+    }
+
+    // Web: try Neural OpenAI MP3 first if OpenAI key or backend TTS exists; otherwise natural Web Speech whitelist
+    const hasOpenAiTts =
+      Boolean(byokConfig.apiKey?.trim()) &&
+      (byokConfig.provider === 'openai' ||
+        (byokConfig.provider === 'auto' &&
+          byokConfig.apiKey.trim().startsWith('sk-') &&
+          !byokConfig.apiKey.trim().startsWith('sk-ant-') &&
+          !byokConfig.apiKey.trim().startsWith('sk-or-')));
+
+    if (hasOpenAiTts) {
+      speakNativeText(latestTurn.text, {
+        speakerId: latestTurn.speakerId || latestTurn.senderName,
+        voicePitch: clampPitch(latestTurn.voicePitch),
+        voiceRate: clampRate(latestTurn.voiceRate),
+        voiceLangHint: latestTurn.voiceLangHint || 'en-US',
+        backendBaseUrl: apiBaseUrl,
+        llmConfig: byokConfig,
+        muted: speakerMutedRef.current,
+        onDone: () => clearSpeaking(260),
+      }).catch(() => clearSpeaking(1800));
       return;
     }
 
     const synth = getWebSpeechSynthesis();
     const UtteranceCtor = getWebSpeechUtteranceCtor();
 
-    if (!synth || !UtteranceCtor || speakerMutedRef.current) {
+    if (!synth || !UtteranceCtor) {
       clearSpeaking(1200);
       return;
     }
@@ -394,7 +449,7 @@ export function VoiceRoundtableModal() {
     } catch {
       clearSpeaking(1800);
     }
-  }, [activeCall]);
+  }, [activeCall, apiBaseUrl, byokConfig]);
 
   // Independent one-tap Sound On/Off toggle
   const handleToggleSpeakerMute = () => {
@@ -404,6 +459,7 @@ export function VoiceRoundtableModal() {
     setSpeakerMuted(prev => {
       const next = !prev;
       if (next) {
+        stopNativeVoice().catch(() => {});
         const synth = getWebSpeechSynthesis();
         if (synth) synth.cancel();
       }
@@ -418,11 +474,15 @@ export function VoiceRoundtableModal() {
     }
     setMicMuted(prev => {
       const next = !prev;
-      if (next && listeningVoice && recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
+      if (next && listeningVoice) {
+        if (Platform.OS !== 'web') {
+          cancelNativeRecording().catch(() => {});
+        } else if (recognitionRef.current) {
+          try {
+            recognitionRef.current.stop();
+          } catch {
+            // ignore
+          }
         }
         setListeningVoice(false);
       }
@@ -444,51 +504,84 @@ export function VoiceRoundtableModal() {
     await sendRoundtableUtterance(payload);
   };
 
-  const handleVoiceInterject = () => {
-    // If mic is currently muted, unmute cleanly first; otherwise start speech interjection
+  const handleVoiceInterject = async () => {
+    setVoiceNotice('');
     if (micMuted) {
       setMicMuted(false);
     }
-    // Immediately interrupt current speaker so user gets the floor
     stopSpeechAndTimers();
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     }
 
-    if (Platform.OS === 'web') {
-      const RecCtor = getWebSpeechRecognitionCtor();
-      if (RecCtor) {
-        if (listeningVoice && recognitionRef.current) {
-          recognitionRef.current.stop();
-          setListeningVoice(false);
-          return;
-        }
+    // Native iOS / Android: Real expo-av Audio Recording -> Whisper STT
+    if (Platform.OS !== 'web') {
+      if (transcribingVoice) return;
+      if (listeningVoice) {
+        setListeningVoice(false);
+        setTranscribingVoice(true);
         try {
-          const rec = new RecCtor();
-          rec.lang = 'en-US';
-          rec.interimResults = false;
-          rec.maxAlternatives = 1;
-          rec.onresult = ev => {
-            const spoken = ev.results?.[0]?.[0]?.transcript?.trim();
-            setListeningVoice(false);
-            if (spoken) {
-              handleSend(spoken).catch(() => {});
-            }
-          };
-          rec.onerror = () => {
-            setListeningVoice(false);
-            inputRef.current?.focus();
-          };
-          rec.onend = () => {
-            setListeningVoice(false);
-          };
-          recognitionRef.current = rec;
-          setListeningVoice(true);
-          rec.start();
-          return;
-        } catch {
-          setListeningVoice(false);
+          const stt = await stopAndTranscribeRecording({
+            backendBaseUrl: apiBaseUrl,
+            llmConfig: byokConfig,
+            bearerToken: getSessionBearerToken(),
+          });
+          if (stt.ok && stt.text) {
+            await handleSend(stt.text);
+          } else {
+            setVoiceNotice(
+              stt.error ||
+                'Add an OpenAI API key in Twin Hub → Models to transcribe voice recordings.',
+            );
+          }
+        } finally {
+          setTranscribingVoice(false);
         }
+        return;
+      }
+
+      const started = await startNativeRecording();
+      if (started.ok) {
+        setListeningVoice(true);
+      } else {
+        setVoiceNotice(started.error || 'Could not start microphone recording.');
+      }
+      return;
+    }
+
+    // Web: Browser SpeechRecognition
+    const RecCtor = getWebSpeechRecognitionCtor();
+    if (RecCtor) {
+      if (listeningVoice && recognitionRef.current) {
+        recognitionRef.current.stop();
+        setListeningVoice(false);
+        return;
+      }
+      try {
+        const rec = new RecCtor();
+        rec.lang = 'en-US';
+        rec.interimResults = false;
+        rec.maxAlternatives = 1;
+        rec.onresult = ev => {
+          const spoken = ev.results?.[0]?.[0]?.transcript?.trim();
+          setListeningVoice(false);
+          if (spoken) {
+            handleSend(spoken).catch(() => {});
+          }
+        };
+        rec.onerror = () => {
+          setListeningVoice(false);
+          inputRef.current?.focus();
+        };
+        rec.onend = () => {
+          setListeningVoice(false);
+        };
+        recognitionRef.current = rec;
+        setListeningVoice(true);
+        rec.start();
+        return;
+      } catch {
+        setListeningVoice(false);
       }
     }
 
@@ -521,6 +614,7 @@ export function VoiceRoundtableModal() {
 
   const handleEndCall = async () => {
     stopSpeechAndTimers();
+    await cancelNativeRecording().catch(() => {});
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -982,15 +1076,17 @@ export function VoiceRoundtableModal() {
                 {activeCall.topic}
               </Text>
 
-              {/* Multi-Speaker Orbital Stage (Unified Legend/Icon/GitHub Agent + Real Builders + Your 1:1 Twin) */}
+              {/* Multi-Speaker Orbital Stage — Tap any avatar to Address directly */}
               <View style={styles.orbitRow}>
                 {activeCall.participants.slice(0, 3).map(p => {
                   const speaking = activeSpeakerId === p.id;
+                  const addressed = activeCall.addressedParticipantId === p.id;
                   const cleanId = p.id.replace(/^legend:/, '');
                   const portrait = LEGEND_PORTRAITS[cleanId];
                   const mindMeta = getLegendById(cleanId);
-                  const idleRoleLabel =
-                    mindMeta?.tier === 'github_agent'
+                  const idleRoleLabel = addressed
+                    ? 'Addressed'
+                    : mindMeta?.tier === 'github_agent'
                       ? 'GitHub AI'
                       : mindMeta?.tier === 'titan'
                         ? 'Top Icon'
@@ -998,7 +1094,15 @@ export function VoiceRoundtableModal() {
                           ? 'Legend AI'
                           : 'Outreach';
                   return (
-                    <View key={p.id} style={styles.nodeCol}>
+                    <Pressable
+                      key={p.id}
+                      onPress={() => {
+                        if (Platform.OS !== 'web') Haptics.selectionAsync().catch(() => {});
+                        setAddressedParticipant(p.id);
+                      }}
+                      style={({ pressed }) => [styles.nodeCol, pressed && styles.pressed]}
+                      accessibilityLabel={`Address ${p.name}`}
+                    >
                       <View style={styles.orbitRingWrap}>
                         {speaking ? (
                           <Animated.View
@@ -1012,7 +1116,7 @@ export function VoiceRoundtableModal() {
                           style={[
                             styles.nodeCircle,
                             p.kind === 'legend' && styles.nodeCircleLegend,
-                            speaking && styles.nodeCircleActive,
+                            (speaking || addressed) && styles.nodeCircleActive,
                             { overflow: 'hidden' },
                           ]}
                         >
@@ -1028,14 +1132,15 @@ export function VoiceRoundtableModal() {
                         </View>
                       </View>
                       <Text style={styles.nodeName} numberOfLines={1}>
-                        {mindMeta?.tier === 'github_agent'
-                          ? p.name.split(' ')[0]
-                          : p.name.split(' ')[0]}
+                        {p.name.split(' ')[0]}
                       </Text>
-                      <Text style={styles.nodeRole} numberOfLines={1}>
+                      <Text
+                        style={[styles.nodeRole, addressed && styles.nodeRoleAddressed]}
+                        numberOfLines={1}
+                      >
                         {speaking ? 'Speaking…' : idleRoleLabel}
                       </Text>
-                    </View>
+                    </Pressable>
                   );
                 })}
 
@@ -1066,34 +1171,98 @@ export function VoiceRoundtableModal() {
                     {mind.twinName || 'Nora'}
                   </Text>
                   <Text style={styles.nodeRole} numberOfLines={1}>
-                    {listeningVoice
-                      ? 'Listening…'
-                      : activeSpeakerId === 'twin'
-                        ? 'Speaking'
-                        : micMuted
-                          ? 'Mic Off'
-                          : 'You · Twin'}
+                    {transcribingVoice
+                      ? 'Whisper…'
+                      : listeningVoice
+                        ? 'Recording…'
+                        : activeSpeakerId === 'twin'
+                          ? 'Speaking'
+                          : micMuted
+                            ? 'Mic Off'
+                            : 'You · Twin'}
                   </Text>
                 </View>
               </View>
 
+              {/* Click-to-Address Indicator + Multi-Agent Debate Relay ("Relay All") Toolbar */}
+              <View style={styles.routingToolbar}>
+                {activeCall.addressedParticipantId ? (
+                  <Pressable
+                    onPress={() => setAddressedParticipant(null)}
+                    style={({ pressed }) => [styles.addressPillActive, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.addressPillActiveText} numberOfLines={1}>
+                      Addressing:{' '}
+                      {activeCall.participants.find(
+                        p => p.id === activeCall.addressedParticipantId,
+                      )?.name || 'Selected'}{' '}
+                      ×
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <View style={styles.addressPillIdle}>
+                    <Text style={styles.addressPillIdleText} numberOfLines={1}>
+                      {activeCall.relayAll
+                        ? 'Debate Relay · All participants reply'
+                        : 'Auto-Rotate · Tap avatar to address'}
+                    </Text>
+                  </View>
+                )}
+
+                {activeCall.participants.length > 1 ? (
+                  <Pressable
+                    onPress={() => {
+                      if (Platform.OS !== 'web') Haptics.selectionAsync().catch(() => {});
+                      setRelayAllMode(!activeCall.relayAll);
+                    }}
+                    style={({ pressed }) => [
+                      styles.relayPill,
+                      activeCall.relayAll && styles.relayPillActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.relayPillText,
+                        activeCall.relayAll && styles.relayPillTextActive,
+                      ]}
+                    >
+                      Relay All
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
               {/* Live Voice Floor Indicator + Acoustic Waveform */}
               <View style={styles.floorBar}>
-                <VoiceWaveformBars active={Boolean(activeSpeakerId) && !speakerMuted} />
+                <VoiceWaveformBars
+                  active={(Boolean(activeSpeakerId) && !speakerMuted) || listeningVoice}
+                />
                 <Text style={styles.floorText} numberOfLines={1}>
-                  {activeCall.awaitingReply
-                    ? 'Querying live LLM…'
+                  {transcribingVoice
+                    ? 'Transcribing recording via Whisper STT…'
                     : listeningVoice
-                      ? 'Listening to your voice… speak now'
-                      : activeSpeakerLabel
-                        ? `${activeSpeakerLabel} is speaking · Interject anytime`
-                        : activeCall.worldManifestHash
-                          ? 'W(q,t) compiled · Ask or speak for a live LLM turn'
-                          : hasLiveLlmReady
-                            ? 'Standalone Direct API ready · Ask or speak anytime'
-                            : 'Connect an LLM API key in Twin Hub to start talking'}
+                      ? 'Recording… Tap mic button to send'
+                      : activeCall.awaitingReply
+                        ? activeCall.relayAll
+                          ? 'Running Multi-Agent Debate Relay…'
+                          : 'Querying live LLM…'
+                        : activeSpeakerLabel
+                          ? `${activeSpeakerLabel} is speaking · Interject anytime`
+                          : activeCall.worldManifestHash
+                            ? 'W(q,t) compiled · Ask or speak for a live LLM turn'
+                            : hasLiveLlmReady
+                              ? 'Standalone Direct API ready · Ask or speak anytime'
+                              : 'Connect an LLM API key in Twin Hub to start talking'}
                 </Text>
               </View>
+
+              {voiceNotice ? (
+                <View style={styles.voiceNoticeBanner}>
+                  <AlertCircle color={Colors.signalDanger} size={13} strokeWidth={2.2} />
+                  <Text style={styles.voiceNoticeText}>{voiceNotice}</Text>
+                </View>
+              ) : null}
             </View>
 
             {/* Live Encrypted Transcript Feed (Zero Fabricated Lines) */}
@@ -1322,7 +1491,9 @@ export function VoiceRoundtableModal() {
                   ]}
                   accessibilityLabel="Interrupt and speak"
                 >
-                  {micMuted && !listeningVoice ? (
+                  {transcribingVoice ? (
+                    <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                  ) : micMuted && !listeningVoice ? (
                     <MicOff color={Colors.signalDanger} size={18} strokeWidth={2} />
                   ) : (
                     <Mic
@@ -2260,5 +2431,82 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: Colors.inkPrimary,
+  },
+  nodeRoleAddressed: {
+    color: Colors.inkPrimary,
+    fontWeight: '700',
+  },
+  routingToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  addressPillIdle: {
+    flex: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  addressPillIdleText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  addressPillActive: {
+    flex: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  addressPillActiveText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  relayPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
+  },
+  relayPillActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  relayPillText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  relayPillTextActive: {
+    color: Colors.ctaInk,
+  },
+  voiceNoticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.signalDangerBg,
+    borderWidth: 1,
+    borderColor: Colors.signalDangerBorder,
+  },
+  voiceNoticeText: {
+    flex: 1,
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '600',
+    color: Colors.signalDanger,
   },
 });

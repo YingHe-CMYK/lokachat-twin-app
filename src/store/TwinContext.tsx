@@ -49,6 +49,7 @@ import {
   DEFAULT_PLATFORM_API_URL,
   endCallRemote,
   endRoomRemote,
+  fetchRoomMessagesRemote,
   fetchSystemIntegrations,
   fetchTwinTrainingRemote,
   getServerBaseUrl,
@@ -57,6 +58,7 @@ import {
   loadApiBaseUrl,
   PlatformHealthResult,
   pollPendingCallsRemote,
+  postRoomMessageRemote,
   saveApiBaseUrl,
   saveTwinNameRemote,
   SaveTwinNameResult,
@@ -234,6 +236,8 @@ export interface ActiveVoiceCall {
   invitingEmail: boolean;
   awaitingReply: boolean;
   llmError: RoundtableLlmError | null;
+  addressedParticipantId: string | null;
+  relayAll: boolean;
   capturedTrainingCount: number;
   startedAt: number;
   source: 'api' | 'local';
@@ -457,6 +461,8 @@ interface TwinContextValue {
   confirmInviteJoinAndRing: (recipient?: EmailInviteRecipient) => Promise<CallInvitation | null>;
   sendRoundtableUtterance: (text: string) => Promise<void>;
   retryLastRoundtableTurn: () => Promise<void>;
+  setAddressedParticipant: (participantId: string | null) => void;
+  setRelayAllMode: (enabled: boolean) => void;
   endActiveCall: () => Promise<void>;
   // Existing Twin actions
   completeOnboarding: (payload: {
@@ -690,6 +696,53 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       clearInterval(timer);
     };
   }, []);
+
+  // Real-time room message sync when backend is reachable (Hermes-safe polling)
+  useEffect(() => {
+    if (!activeCall || activeCall.source !== 'api') return;
+    let alive = true;
+    const roomId = activeCall.roomId;
+    const syncRoom = async () => {
+      if (!alive || !activeCallRef.current || activeCallRef.current.roomId !== roomId) return;
+      if (activeCallRef.current.awaitingReply) return;
+      const res = await fetchRoomMessagesRemote(roomId);
+      if (!alive || !res.ok || !res.messages.length) return;
+      setActiveCall(prev => {
+        if (!prev || prev.roomId !== roomId) return prev;
+        const existingIds = new Set(prev.turns.map(t => t.id));
+        const existingSigs = new Set(
+          prev.turns.map(t => `${t.senderName.toLowerCase()}::${t.text.trim()}`),
+        );
+        const additions: RoundtableTurn[] = [];
+        for (const msg of res.messages) {
+          const cleanText = (msg.content || '').trim();
+          if (!cleanText) continue;
+          const sig = `${(msg.sender_name || '').toLowerCase()}::${cleanText}`;
+          if (existingIds.has(msg.message_id) || existingSigs.has(sig)) continue;
+          const isHuman = msg.sender_role === 'human' || msg.sender_role === 'user';
+          additions.push({
+            id: msg.message_id,
+            sender: isHuman ? 'you' : 'peer',
+            senderName: msg.sender_name || (isHuman ? 'Guest' : 'Agent'),
+            speakerId: msg.sender_name,
+            text: cleanText,
+            createdAt: Date.parse(msg.created_at) || Date.now(),
+            nostrEventId: msg.nostr_event_id || undefined,
+            syncedToBackend: true,
+            provider: msg.provider || undefined,
+            model: msg.model || undefined,
+          });
+        }
+        if (additions.length === 0) return prev;
+        return { ...prev, turns: [...prev.turns, ...additions] };
+      });
+    };
+    const timer = setInterval(syncRoom, 4000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [activeCall?.roomId, activeCall?.source]);
 
   const persistMind = useCallback((updater: (prev: TwinMindState) => TwinMindState) => {
     setMind(prev => {
@@ -1200,6 +1253,8 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         invitingEmail: shouldAutoInvite,
         awaitingReply: false,
         llmError: null,
+        addressedParticipantId: null,
+        relayAll: false,
         capturedTrainingCount: 0,
         startedAt: Date.now(),
         source: roomRes.ok ? 'api' : params.source,
@@ -1360,54 +1415,58 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
+  const setAddressedParticipant = useCallback((participantId: string | null) => {
+    setActiveCall(prev => {
+      if (!prev) return prev;
+      const nextId = prev.addressedParticipantId === participantId ? null : participantId;
+      return {
+        ...prev,
+        addressedParticipantId: nextId,
+        // Selecting a single addressee turns off Relay All for crisp intent
+        relayAll: nextId ? false : prev.relayAll,
+      };
+    });
+  }, []);
+
+  const setRelayAllMode = useCallback((enabled: boolean) => {
+    setActiveCall(prev => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        relayAll: enabled,
+        addressedParticipantId: enabled ? null : prev.addressedParticipantId,
+      };
+    });
+  }, []);
+
   const executeLiveChatTurn = useCallback(
     async (current: ActiveVoiceCall, userText: string, nostrEventId: string) => {
       const speakerPool = current.participants;
-      const responder =
-        speakerPool[current.turns.filter(t => t.sender !== 'you').length % Math.max(1, speakerPool.length)] || {
-          id: 'twin',
-          name: mindRef.current.twinName || 'Nora',
-          initials: (mindRef.current.twinName || 'NO').slice(0, 2).toUpperCase(),
-          role: '1:1 AI Twin',
-          organization: 'LokaChat',
-          kind: 'twin' as const,
-          voicePitch: 1.0,
-          voiceRate: 1.0,
-          voiceLangHint: 'en-US' as const,
-        };
+      const fallbackTwin: RoundtableParticipant = {
+        id: 'twin',
+        name: mindRef.current.twinName || 'Nora',
+        initials: (mindRef.current.twinName || 'NO').slice(0, 2).toUpperCase(),
+        role: '1:1 AI Twin',
+        organization: 'LokaChat',
+        kind: 'twin',
+        voicePitch: 1.0,
+        voiceRate: 1.0,
+        voiceLangHint: 'en-US',
+      };
 
-      const legendMeta = getLegendById(responder.id);
-      const customMeta = customExternalAgentsRef.current.find(a => a.id === responder.id);
-      const speakerBio = legendMeta
-        ? `${legendMeta.domain}. ${legendMeta.tagline}`
-        : customMeta
-          ? customMeta.tagline
-          : `${responder.role} at ${responder.organization}`;
-
-      const resolvedExternalEndpoint =
-        responder.externalEndpointUrl || customMeta?.externalEndpointUrl;
-      const resolvedExternalProtocol =
-        responder.externalProtocol || customMeta?.externalProtocol;
-      const resolvedExternalApiKey =
-        responder.externalApiKey || customMeta?.externalApiKey;
-      const resolvedExternalModel =
-        responder.externalModel || customMeta?.externalModel;
-      const resolvedUpstreamSkillUrl =
-        responder.upstreamSkillUrl || customMeta?.upstreamSkillUrl || legendMeta?.upstreamSkillUrl;
-      const resolvedHfModelId =
-        responder.hfModelId || customMeta?.hfModelId || legendMeta?.hfModelId;
-
-      setActiveCall(prev =>
-        prev && prev.roomId === current.roomId
-          ? { ...prev, awaitingReply: true, llmError: null }
-          : prev,
-      );
-
-      const historyForLlm = current.turns.slice(-12).map(t => ({
-        role: (t.sender === 'you' ? 'user' : 'assistant') as 'user' | 'assistant',
-        speakerName: t.senderName,
-        content: t.text,
-      }));
+      let targetResponders: RoundtableParticipant[] = [];
+      if (current.relayAll && speakerPool.length > 0) {
+        // Multi-Agent Debate Relay: every active participant replies sequentially seeing prior responses
+        targetResponders = speakerPool.slice(0, 3);
+      } else if (current.addressedParticipantId) {
+        const pinned = speakerPool.find(p => p.id === current.addressedParticipantId);
+        targetResponders = [pinned || speakerPool[0] || fallbackTwin];
+      } else {
+        const rotated =
+          speakerPool[current.turns.filter(t => t.sender !== 'you').length % Math.max(1, speakerPool.length)] ||
+          fallbackTwin;
+        targetResponders = [rotated];
+      }
 
       const trainingForLlm = twinTrainingRef.current.slice(0, 6).map(tr => ({
         topic: tr.topic,
@@ -1415,101 +1474,153 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         twinConclusion: tr.twinConclusion,
       }));
 
-      const res = await sendChatTurnRemote({
-        roomId: current.roomId,
-        accountId: authSessionRef.current?.accountId || authSessionRef.current?.userId || 'me',
-        speakerKey: responder.id,
-        speakerName: responder.name,
-        speakerRole: responder.role,
-        speakerBio,
-        twinName: mindRef.current.twinName || 'Nora',
-        topic: current.topic,
-        userMessage: userText,
-        userName: authSessionRef.current?.email
-          ? authSessionRef.current.email.split('@')[0]
-          : 'You',
-        nostrEventId,
-        byok: byokConfigRef.current,
-        history: historyForLlm,
-        trainingMemories: trainingForLlm,
-        externalEndpointUrl: resolvedExternalEndpoint,
-        externalProtocol: resolvedExternalProtocol,
-        externalApiKey: resolvedExternalApiKey,
-        externalModel: resolvedExternalModel,
-        upstreamSkillUrl: resolvedUpstreamSkillUrl,
-        hfModelId: resolvedHfModelId,
-      });
+      // Maintain rolling history across sequential Relay All turns
+      const rollingHistory = current.turns.slice(-12).map(t => ({
+        role: (t.sender === 'you' ? 'user' : 'assistant') as 'user' | 'assistant',
+        speakerName: t.senderName,
+        content: t.text,
+      }));
 
-      if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return;
+      for (let i = 0; i < targetResponders.length; i += 1) {
+        if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return;
 
-      if (!res.ok || !res.replyText) {
-        // Honest error banner — zero fabricated canned replies
+        const responder = targetResponders[i];
+        const legendMeta = getLegendById(responder.id);
+        const customMeta = customExternalAgentsRef.current.find(a => a.id === responder.id);
+        const speakerBio = legendMeta
+          ? `${legendMeta.domain}. ${legendMeta.tagline}`
+          : customMeta
+            ? customMeta.tagline
+            : `${responder.role} at ${responder.organization}`;
+
+        const resolvedExternalEndpoint =
+          responder.externalEndpointUrl || customMeta?.externalEndpointUrl;
+        const resolvedExternalProtocol =
+          responder.externalProtocol || customMeta?.externalProtocol;
+        const resolvedExternalApiKey =
+          responder.externalApiKey || customMeta?.externalApiKey;
+        const resolvedExternalModel =
+          responder.externalModel || customMeta?.externalModel;
+        const resolvedUpstreamSkillUrl =
+          responder.upstreamSkillUrl || customMeta?.upstreamSkillUrl || legendMeta?.upstreamSkillUrl;
+        const resolvedHfModelId =
+          responder.hfModelId || customMeta?.hfModelId || legendMeta?.hfModelId;
+
+        setActiveCall(prev =>
+          prev && prev.roomId === current.roomId
+            ? { ...prev, awaitingReply: true, llmError: null }
+            : prev,
+        );
+
+        const promptForThisResponder =
+          i === 0
+            ? userText
+            : `Responding to the user's point ("${userText}") and building on or challenging the previous speaker's remark above, share your distinct perspective directly.`;
+
+        const res = await sendChatTurnRemote({
+          roomId: current.roomId,
+          accountId: authSessionRef.current?.accountId || authSessionRef.current?.userId || 'me',
+          speakerKey: responder.id,
+          speakerName: responder.name,
+          speakerRole: responder.role,
+          speakerBio,
+          twinName: mindRef.current.twinName || 'Nora',
+          topic: current.topic,
+          userMessage: promptForThisResponder,
+          userName: authSessionRef.current?.email
+            ? authSessionRef.current.email.split('@')[0]
+            : 'You',
+          nostrEventId: i === 0 ? nostrEventId : '',
+          byok: byokConfigRef.current,
+          history: rollingHistory.slice(-12),
+          trainingMemories: trainingForLlm,
+          externalEndpointUrl: resolvedExternalEndpoint,
+          externalProtocol: resolvedExternalProtocol,
+          externalApiKey: resolvedExternalApiKey,
+          externalModel: resolvedExternalModel,
+          upstreamSkillUrl: resolvedUpstreamSkillUrl,
+          hfModelId: resolvedHfModelId,
+        });
+
+        if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return;
+
+        if (!res.ok || !res.replyText) {
+          // Honest error banner — zero fabricated canned replies
+          setActiveCall(prev =>
+            prev && prev.roomId === current.roomId
+              ? {
+                  ...prev,
+                  awaitingReply: false,
+                  llmError: {
+                    code: res.code || 'LLM_NOT_CONFIGURED',
+                    detail:
+                      res.detail ||
+                      'No live LLM connected — configure API key in Twin Hub or start Ollama.',
+                    failedMessage: userText,
+                    speakerName: responder.name,
+                  },
+                }
+              : prev,
+          );
+          return;
+        }
+
+        const sealedReply = await sealVaultMessage({
+          roomId: current.roomId,
+          roomTitle: current.topic,
+          senderName: res.speakerName || responder.name,
+          plaintext: res.replyText,
+        });
+
+        const replyTurn: RoundtableTurn = {
+          id: res.replyMessageId || `ai_${Date.now()}_${i}`,
+          sender: responder.kind === 'twin' ? 'ai' : 'peer',
+          senderName: res.speakerName || responder.name,
+          speakerId: responder.id,
+          text: res.replyText,
+          createdAt: Date.now(),
+          nostrEventId: sealedReply.id,
+          syncedToBackend: sealedReply.syncedToBackend,
+          cipher: sealedReply.cipher,
+          provider: res.provider,
+          model: res.model,
+          agentSourceLabel: res.agentSourceLabel,
+          latencyMs: res.latencyMs,
+          voicePitch: responder.voicePitch ?? 1.0,
+          voiceRate: responder.voiceRate ?? 0.99,
+          voiceLangHint: responder.voiceLangHint ?? 'en-US',
+        };
+
+        // Feed this agent's reply into history so the next Relay All agent sees & responds to it
+        rollingHistory.push({
+          role: 'assistant',
+          speakerName: replyTurn.senderName,
+          content: replyTurn.text,
+        });
+
+        const isLastResponder = i === targetResponders.length - 1;
         setActiveCall(prev =>
           prev && prev.roomId === current.roomId
             ? {
                 ...prev,
-                awaitingReply: false,
-                llmError: {
-                  code: res.code || 'LLM_NOT_CONFIGURED',
-                  detail:
-                    res.detail ||
-                    'No live LLM connected — configure API key in Twin Hub or start Ollama.',
-                  failedMessage: userText,
-                  speakerName: responder.name,
-                },
+                awaitingReply: !isLastResponder,
+                llmError: null,
+                turns: [...prev.turns, replyTurn],
+                capturedTrainingCount: prev.capturedTrainingCount + 1,
               }
             : prev,
         );
-        return;
+
+        // Persist genuine user conclusion + live LLM response into Twin Training
+        recordTwinTrainingConclusion({
+          roomId: current.roomId,
+          topic: current.topic,
+          mode: current.mode,
+          participants: current.participants.map(p => p.name),
+          yourConclusion: userText,
+          twinConclusion: res.replyText,
+        }).catch(() => {});
       }
-
-      const sealedReply = await sealVaultMessage({
-        roomId: current.roomId,
-        roomTitle: current.topic,
-        senderName: res.speakerName || responder.name,
-        plaintext: res.replyText,
-      });
-
-      const replyTurn: RoundtableTurn = {
-        id: res.replyMessageId || `ai_${Date.now()}`,
-        sender: responder.kind === 'twin' ? 'ai' : 'peer',
-        senderName: res.speakerName || responder.name,
-        speakerId: responder.id,
-        text: res.replyText,
-        createdAt: Date.now(),
-        nostrEventId: sealedReply.id,
-        syncedToBackend: sealedReply.syncedToBackend,
-        cipher: sealedReply.cipher,
-        provider: res.provider,
-        model: res.model,
-        agentSourceLabel: res.agentSourceLabel,
-        latencyMs: res.latencyMs,
-        voicePitch: responder.voicePitch ?? 1.0,
-        voiceRate: responder.voiceRate ?? 0.99,
-        voiceLangHint: responder.voiceLangHint ?? 'en-US',
-      };
-
-      setActiveCall(prev =>
-        prev && prev.roomId === current.roomId
-          ? {
-              ...prev,
-              awaitingReply: false,
-              llmError: null,
-              turns: [...prev.turns, replyTurn],
-              capturedTrainingCount: prev.capturedTrainingCount + 1,
-            }
-          : prev,
-      );
-
-      // Persist genuine user conclusion + live LLM response into Twin Training (SQLite + AsyncStorage)
-      recordTwinTrainingConclusion({
-        roomId: current.roomId,
-        topic: current.topic,
-        mode: current.mode,
-        participants: current.participants.map(p => p.name),
-        yourConclusion: userText,
-        twinConclusion: res.replyText,
-      }).catch(() => {});
     },
     [recordTwinTrainingConclusion, sealVaultMessage],
   );
@@ -1540,13 +1651,31 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         savedToTraining: true,
       };
 
+      const nextSnapshot: ActiveVoiceCall = {
+        ...current,
+        turns: [...current.turns, yourTurn],
+        llmError: null,
+      };
+
       setActiveCall(prev =>
         prev && prev.roomId === current.roomId
           ? { ...prev, turns: [...prev.turns, yourTurn], llmError: null }
           : prev,
       );
 
-      await executeLiveChatTurn(current, clean, sealedYou.id);
+      // Post human utterance to backend room log when online so multi-device rooms sync
+      if (current.source === 'api') {
+        postRoomMessageRemote(current.roomId, {
+          senderName: authSessionRef.current?.email
+            ? authSessionRef.current.email.split('@')[0]
+            : 'You',
+          senderRole: 'human',
+          content: clean,
+          nostrEventId: sealedYou.id,
+        }).catch(() => {});
+      }
+
+      await executeLiveChatTurn(nextSnapshot, clean, sealedYou.id);
     },
     [executeLiveChatTurn, sealVaultMessage],
   );
@@ -2072,6 +2201,8 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         confirmInviteJoinAndRing,
         sendRoundtableUtterance,
         retryLastRoundtableTurn,
+        setAddressedParticipant,
+        setRelayAllMode,
         endActiveCall,
         completeOnboarding,
         updateProfile,

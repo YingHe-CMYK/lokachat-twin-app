@@ -1141,8 +1141,16 @@ export default function DirectoryScreen() {
                 {people.map(person => (
                   <View key={person.key} style={styles.personCard}>
                     <View style={styles.cardTop}>
-                      <View style={styles.avatarCircle}>
-                        <Text style={styles.avatarText}>{person.initials}</Text>
+                      <View style={[styles.avatarCircle, { overflow: 'hidden' }]}>
+                        {person.avatarUrl ? (
+                          <Image
+                            source={{ uri: person.avatarUrl }}
+                            style={{ width: '100%', height: '100%' }}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <Text style={styles.avatarText}>{person.initials}</Text>
+                        )}
                       </View>
                       <View style={styles.cardIdentity}>
                         <View style={styles.nameLine}>

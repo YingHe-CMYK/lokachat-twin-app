@@ -3,9 +3,12 @@
    - Gracefully falls back to local `peopleCorpus.ts` + `scoringEngine.ts` when offline */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { PEOPLE_CORPUS } from '../data/peopleCorpus';
-import { scorePeopleSearch } from '../engine/scoringEngine';
 import { sha256Hex } from '../utils/sha256';
+import {
+  resolveStandaloneAvatarUrl,
+  searchStandaloneFounders,
+  TOTAL_STANDALONE_FOUNDERS,
+} from './standalonePeople';
 import {
   callDirectLlm,
   DIRECT_LLM_PRESETS,
@@ -129,6 +132,10 @@ export interface PlatformPersonMatch {
   matchPct: number;
   passedCount: number;
   tags: string[];
+  avatarUrl?: string;
+  linkedinUrl?: string;
+  twitterUrl?: string;
+  domain?: string;
   counterpartyName?: string;
   counterpartyOrg?: string;
   source: 'api' | 'local';
@@ -284,6 +291,15 @@ function mapRawApiPerson(item: Record<string, unknown>, idx: number): PlatformPe
   const tagsRaw = item.tags ?? item.domains ?? item.skills;
   const tags = Array.isArray(tagsRaw) ? tagsRaw.map(t => String(t)).slice(0, 6) : ['verified', 'founder'];
 
+  const rawAvatar = typeof item.avatar_url === 'string' ? item.avatar_url : typeof item.avatarUrl === 'string' ? item.avatarUrl : '';
+  const avatarUrl = rawAvatar
+    ? /^https?:\/\//i.test(rawAvatar)
+      ? rawAvatar
+      : cachedApiBaseUrl
+        ? `${cachedApiBaseUrl.replace(/\/+$/, '')}${rawAvatar.startsWith('/') ? rawAvatar : `/${rawAvatar}`}`
+        : resolveStandaloneAvatarUrl(rawAvatar)
+    : undefined;
+
   return {
     key: String(item.key || item.id || `remote-${idx}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`),
     name,
@@ -305,30 +321,13 @@ function mapRawApiPerson(item: Record<string, unknown>, idx: number): PlatformPe
         Math.min(10, Math.max(6, Math.round(matchPct / 10))),
     ),
     tags,
+    avatarUrl,
+    linkedinUrl: typeof item.linkedin_url === 'string' ? item.linkedin_url : undefined,
+    twitterUrl: typeof item.twitter_url === 'string' ? item.twitter_url : undefined,
+    domain: typeof item.domain === 'string' ? item.domain : undefined,
     counterpartyName: typeof item.counterparty_name === 'string' ? item.counterparty_name : undefined,
     counterpartyOrg: typeof item.counterparty_org === 'string' ? item.counterparty_org : undefined,
     source: 'api',
-  };
-}
-
-function mapScoredLocalCandidate(c: ScoredCandidate): PlatformPersonMatch {
-  return {
-    key: c.key,
-    name: c.person.name,
-    initials: initialsOf(c.person.name),
-    role: c.person.role,
-    organization: c.person.organization,
-    topicLabel: c.person.topicLabel,
-    bio: c.person.bio,
-    askFirst: c.person.askFirst,
-    matchPct: c.matchPct,
-    passedCount: c.passedCount,
-    tags: c.person.tags,
-    counterpartyName: c.person.counterparty?.name,
-    counterpartyOrg: c.person.counterparty?.org,
-    source: 'local',
-    scoredCandidate: c,
-    personRecord: c.person,
   };
 }
 
@@ -339,52 +338,54 @@ export async function searchPeopleRemote(
   const limit = options.limit ?? 8;
   const cleanQuery = query.trim();
 
-  const res = await fetchJsonWithTimeout<unknown>(
-    '/api/v1/people/search',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        query: cleanQuery || 'founder builder systems',
-        limit,
-        bias: options.bias || 'evidence',
-      }),
-    },
-    3500,
-  );
+  if (cachedApiBaseUrl) {
+    const res = await fetchJsonWithTimeout<unknown>(
+      '/api/v1/people/search',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          query: cleanQuery || 'founder builder systems',
+          limit,
+          bias: options.bias || 'evidence',
+        }),
+      },
+      3500,
+    );
 
-  if (res.ok && res.data) {
-    const payload = res.data as Record<string, unknown>;
-    const rawList = Array.isArray(res.data)
-      ? res.data
-      : Array.isArray(payload.candidates)
-        ? payload.candidates
-        : Array.isArray(payload.results)
-          ? payload.results
-          : Array.isArray(payload.people)
-            ? payload.people
-            : Array.isArray(payload.items)
-              ? payload.items
-              : [];
+    if (res.ok && res.data) {
+      const payload = res.data as Record<string, unknown>;
+      const rawList = Array.isArray(res.data)
+        ? res.data
+        : Array.isArray(payload.candidates)
+          ? payload.candidates
+          : Array.isArray(payload.results)
+            ? payload.results
+            : Array.isArray(payload.people)
+              ? payload.people
+              : Array.isArray(payload.items)
+                ? payload.items
+                : [];
 
-    if (rawList.length > 0) {
-      const total = Number(payload.total_corpus ?? payload.total ?? payload.total_indexed ?? 2180);
-      return {
-        source: 'api',
-        results: rawList.slice(0, limit).map((item, idx) => mapRawApiPerson(item as Record<string, unknown>, idx)),
-        totalIndexed: Number.isFinite(total) && total > 0 ? total : 2180,
-      };
+      if (rawList.length > 0) {
+        const total = Number(payload.total_corpus ?? payload.total ?? payload.total_indexed ?? TOTAL_STANDALONE_FOUNDERS);
+        return {
+          source: 'api',
+          results: rawList.slice(0, limit).map((item, idx) => mapRawApiPerson(item as Record<string, unknown>, idx)),
+          totalIndexed: Number.isFinite(total) && total > 0 ? total : TOTAL_STANDALONE_FOUNDERS,
+        };
+      }
     }
   }
 
-  // Graceful offline fallback using preserved local `peopleCorpus.ts` + `scoringEngine.ts`
-  const localScored = scorePeopleSearch(cleanQuery || 'recurring revenue exchange founder', {
+  // Complete 2,174-Founder Standalone Multi-Dimension Evidence Search
+  const standalone = searchStandaloneFounders(cleanQuery, {
+    limit,
     bias: options.bias || 'evidence',
-    focusDimension: options.focusDimension || '',
   });
   return {
     source: 'local',
-    results: localScored.candidates.slice(0, limit).map(mapScoredLocalCandidate),
-    totalIndexed: 2181,
+    results: standalone.results,
+    totalIndexed: standalone.totalIndexed || TOTAL_STANDALONE_FOUNDERS,
   };
 }
 
@@ -392,63 +393,43 @@ export async function listPeopleRemote(
   query = '',
   limit = 20,
 ): Promise<{ source: 'api' | 'local'; results: PlatformPersonMatch[]; totalIndexed: number }> {
-  const qs = new URLSearchParams();
-  if (query.trim()) qs.set('q', query.trim());
-  qs.set('limit', String(limit));
+  if (cachedApiBaseUrl) {
+    const qs = new URLSearchParams();
+    if (query.trim()) qs.set('q', query.trim());
+    qs.set('limit', String(limit));
 
-  const res = await fetchJsonWithTimeout<unknown>(`/api/v1/people?${qs.toString()}`, { method: 'GET' }, 3200);
-  if (res.ok && res.data) {
-    const payload = res.data as Record<string, unknown>;
-    const rawList = Array.isArray(res.data)
-      ? res.data
-      : Array.isArray(payload.people)
-        ? payload.people
-        : Array.isArray(payload.candidates)
-          ? payload.candidates
-          : Array.isArray(payload.results)
-            ? payload.results
-            : Array.isArray(payload.items)
-              ? payload.items
-              : [];
-    if (rawList.length > 0) {
-      const total = Number(payload.total_corpus ?? payload.total ?? payload.total_indexed ?? 2180);
-      return {
-        source: 'api',
-        results: rawList.slice(0, limit).map((item, idx) => mapRawApiPerson(item as Record<string, unknown>, idx)),
-        totalIndexed: Number.isFinite(total) && total > 0 ? total : 2180,
-      };
+    const res = await fetchJsonWithTimeout<unknown>(`/api/v1/people?${qs.toString()}`, { method: 'GET' }, 3200);
+    if (res.ok && res.data) {
+      const payload = res.data as Record<string, unknown>;
+      const rawList = Array.isArray(res.data)
+        ? res.data
+        : Array.isArray(payload.people)
+          ? payload.people
+          : Array.isArray(payload.candidates)
+            ? payload.candidates
+            : Array.isArray(payload.results)
+              ? payload.results
+              : Array.isArray(payload.items)
+                ? payload.items
+                : [];
+      if (rawList.length > 0) {
+        const total = Number(payload.total_corpus ?? payload.total ?? payload.total_indexed ?? TOTAL_STANDALONE_FOUNDERS);
+        return {
+          source: 'api',
+          results: rawList.slice(0, limit).map((item, idx) => mapRawApiPerson(item as Record<string, unknown>, idx)),
+          totalIndexed: Number.isFinite(total) && total > 0 ? total : TOTAL_STANDALONE_FOUNDERS,
+        };
+      }
     }
   }
 
-  // Fallback to local corpus
-  const lower = query.trim().toLowerCase();
-  const filtered = lower
-    ? PEOPLE_CORPUS.filter(p =>
-        `${p.name} ${p.role} ${p.organization} ${p.topicLabel} ${p.bio} ${p.tags.join(' ')}`
-          .toLowerCase()
-          .includes(lower),
-      )
-    : PEOPLE_CORPUS;
-
-  const list = (filtered.length > 0 ? filtered : PEOPLE_CORPUS).slice(0, limit).map((p, idx) => ({
-    key: p.key,
-    name: p.name,
-    initials: initialsOf(p.name),
-    role: p.role,
-    organization: p.organization,
-    topicLabel: p.topicLabel,
-    bio: p.bio,
-    askFirst: p.askFirst,
-    matchPct: Math.max(78, 97 - idx * 2),
-    passedCount: p.counterparty ? 10 : 8,
-    tags: p.tags,
-    counterpartyName: p.counterparty?.name,
-    counterpartyOrg: p.counterparty?.org,
-    source: 'local' as const,
-    personRecord: p,
-  }));
-
-  return { source: 'local', results: list, totalIndexed: 2181 };
+  // Complete 2,174-Founder Standalone Directory Browse
+  const standalone = searchStandaloneFounders(query, { limit });
+  return {
+    source: 'local',
+    results: standalone.results,
+    totalIndexed: standalone.totalIndexed || TOTAL_STANDALONE_FOUNDERS,
+  };
 }
 
 export async function publishNostrEventRemote(event: RemoteNostrEventPayload): Promise<boolean> {
@@ -1164,6 +1145,65 @@ export async function endRoomRemote(roomId: string): Promise<boolean> {
     3500,
   );
   return res.ok;
+}
+
+export interface RemoteRoomMessage {
+  message_id: string;
+  room_id: string;
+  sender_name: string;
+  sender_role: string;
+  content: string;
+  provider?: string;
+  model?: string;
+  nostr_event_id?: string;
+  created_at: string;
+}
+
+export async function postRoomMessageRemote(
+  roomId: string,
+  payload: {
+    senderName: string;
+    senderRole?: string;
+    content: string;
+    nostrEventId?: string;
+  },
+): Promise<{ ok: boolean; message?: RemoteRoomMessage }> {
+  if (!cachedApiBaseUrl) return { ok: false };
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    `/api/v1/rooms/${encodeURIComponent(roomId)}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        sender_name: payload.senderName,
+        sender_role: payload.senderRole || 'human',
+        content: payload.content,
+        nostr_event_id: payload.nostrEventId || '',
+      }),
+    },
+    3500,
+  );
+  if (res.ok && res.data) {
+    return {
+      ok: true,
+      message: (res.data.message as RemoteRoomMessage) || undefined,
+    };
+  }
+  return { ok: false };
+}
+
+export async function fetchRoomMessagesRemote(
+  roomId: string,
+): Promise<{ ok: boolean; messages: RemoteRoomMessage[] }> {
+  if (!cachedApiBaseUrl) return { ok: false, messages: [] };
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    `/api/v1/rooms/${encodeURIComponent(roomId)}`,
+    { method: 'GET' },
+    3500,
+  );
+  if (res.ok && res.data && Array.isArray(res.data.messages)) {
+    return { ok: true, messages: res.data.messages as RemoteRoomMessage[] };
+  }
+  return { ok: false, messages: [] };
 }
 
 export interface SendChatTurnResult {
