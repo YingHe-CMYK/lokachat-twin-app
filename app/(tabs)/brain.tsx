@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,30 +10,171 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Haptics from 'expo-haptics';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
+  Award,
   Brain,
   CheckCircle2,
-  Code2,
-  Cpu,
   KeyRound,
   Lock,
   LogOut,
+  Plus,
   RefreshCw,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
-  Unlock,
+  User,
 } from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../../src/theme/tokens';
-import { SOURCE_CATALOG, useTwin } from '../../src/store/TwinContext';
-import { testModelConnection } from '../../src/services/llmProvider';
-import { NostrVaultEvent } from '../../src/services/nostrVault';
+import { useTwin } from '../../src/store/TwinContext';
 import { TwinRole, TwinTone } from '../../src/types/twin';
 
-type VaultSection = 'training' | 'nostr' | 'models' | 'platform';
-type ManagedPlan = 'managed_pro' | 'local_demo' | 'custom_llm';
+type HubSection = 'profile' | 'passport' | 'authorizations' | 'training';
+
+const TRUST_PASSPORT_STORAGE_KEY = '@lokachat/trust-passport-v1';
+const AUTHORIZATIONS_STORAGE_KEY = '@lokachat/twin-authorizations-v1';
+
+interface TrustLadderTier {
+  tier: number;
+  label: string;
+  limitUsd: number;
+  note: string;
+}
+
+const TRUST_LADDER_TIERS: TrustLadderTier[] = [
+  { tier: 0, label: 'Tier 0 · Seed', limitUsd: 100, note: 'Initial baseline entrusted limit' },
+  { tier: 1, label: 'Tier 1 · Verified', limitUsd: 300, note: '3x boost after 1st verified fulfillment' },
+  { tier: 2, label: 'Tier 2 · Trusted', limitUsd: 600, note: '2x after 5 consecutive on-time orders' },
+  { tier: 3, label: 'Tier 3 · High Trust', limitUsd: 1200, note: '2x after 10 consecutive on-time orders' },
+  { tier: 4, label: 'Tier 4 · Institutional', limitUsd: 2400, note: '2x after 15 consecutive on-time orders' },
+  { tier: 5, label: 'Tier 5 · Sovereign', limitUsd: 5000, note: 'Top autonomous delegation tier' },
+];
+
+interface TrustPassportState {
+  tierIndex: number;
+  fulfilledCount: number;
+  consecutiveOnTime: number;
+  fulfilledVolumeUsd: number;
+  onTimeCount: number;
+  disputeCount: number;
+  calibrationErrorPct: number;
+  defaultCount: number;
+  counterpartyCount: number;
+  dualSignedCount: number;
+  lastFulfillmentAt: number;
+}
+
+const DEFAULT_TRUST_PASSPORT: TrustPassportState = {
+  tierIndex: 1,
+  fulfilledCount: 3,
+  consecutiveOnTime: 3,
+  fulfilledVolumeUsd: 1450,
+  onTimeCount: 3,
+  disputeCount: 0,
+  calibrationErrorPct: 1.8,
+  defaultCount: 0,
+  counterpartyCount: 4,
+  dualSignedCount: 3,
+  lastFulfillmentAt: Date.now() - 86_400_000,
+};
+
+interface TwinAuthorizationsState {
+  // 5 Read-only behavioral trace switches
+  traceDocs: boolean;
+  traceCalendar: boolean;
+  traceChats: boolean;
+  traceEmail: boolean;
+  traceContacts: boolean;
+  // 4 Twin autonomous action permissions
+  actionAutoEmailOutreach: boolean;
+  actionAutoTrainTwin: boolean;
+  actionNostrAutoSeal: boolean;
+  actionIncomingCallRinging: boolean;
+}
+
+const DEFAULT_AUTHORIZATIONS: TwinAuthorizationsState = {
+  traceDocs: true,
+  traceCalendar: true,
+  traceChats: true,
+  traceEmail: false,
+  traceContacts: false,
+  actionAutoEmailOutreach: true,
+  actionAutoTrainTwin: true,
+  actionNostrAutoSeal: true,
+  actionIncomingCallRinging: true,
+};
+
+const READ_ONLY_TRACE_ITEMS: {
+  key: keyof Pick<
+    TwinAuthorizationsState,
+    'traceDocs' | 'traceCalendar' | 'traceChats' | 'traceEmail' | 'traceContacts'
+  >;
+  title: string;
+  desc: string;
+}[] = [
+  {
+    key: 'traceDocs',
+    title: 'Docs',
+    desc: 'Read-only specs, working theses, and architectural memos.',
+  },
+  {
+    key: 'traceCalendar',
+    title: 'Calendar',
+    desc: 'Read-only focus windows and recurring collaboration cadence.',
+  },
+  {
+    key: 'traceChats',
+    title: 'Chats',
+    desc: 'Read-only conversation threads to sharpen Theory of Mind.',
+  },
+  {
+    key: 'traceEmail',
+    title: 'Email',
+    desc: 'Read-only response timing and counterpart verification threads.',
+  },
+  {
+    key: 'traceContacts',
+    title: 'Contacts',
+    desc: 'Read-only direct network graph for warm-intro verification.',
+  },
+];
+
+const TWIN_ACTION_ITEMS: {
+  key: keyof Pick<
+    TwinAuthorizationsState,
+    | 'actionAutoEmailOutreach'
+    | 'actionAutoTrainTwin'
+    | 'actionNostrAutoSeal'
+    | 'actionIncomingCallRinging'
+  >;
+  title: string;
+  desc: string;
+}[] = [
+  {
+    key: 'actionAutoEmailOutreach',
+    title: 'Auto-Email Outreach',
+    desc: 'Dispatch 3-channel invitations to matched real builders when opening a room.',
+  },
+  {
+    key: 'actionAutoTrainTwin',
+    title: 'Auto-Train Twin',
+    desc: 'Automatically distill Your Conclusion & Twin Conclusion from every voice room.',
+  },
+  {
+    key: 'actionNostrAutoSeal',
+    title: 'Nostr E2EE Auto-Seal',
+    desc: 'Client-side NIP-01 seal every transcript turn before relay sync.',
+  },
+  {
+    key: 'actionIncomingCallRinging',
+    title: 'Incoming Call Ringing',
+    desc: 'Ring full-screen the moment an invited real builder accepts and joins.',
+  },
+];
 
 function formatShortTime(ts: number): string {
   try {
@@ -42,7 +184,7 @@ function formatShortTime(ts: number): string {
   }
 }
 
-export default function VaultScreen() {
+export default function TwinHubScreen() {
   const router = useRouter();
   const {
     mind,
@@ -59,110 +201,78 @@ export default function VaultScreen() {
     vaultEvents,
     sealVaultMessage,
     rotateVaultKey,
-    updateRelayUrl,
-    decryptVaultEventLocal,
-    updateLlmConfig,
     updateProfile,
-    connectSource,
-    disconnectSource,
   } = useTwin();
 
-  const [section, setSection] = useState<VaultSection>('training');
+  const [section, setSection] = useState<HubSection>('profile');
   const [syncingTraining, setSyncingTraining] = useState(false);
 
-  // Nostr Vault local state
-  const [decryptedMap, setDecryptedMap] = useState<Record<string, { ok: boolean; text: string }>>({});
-  const [relayDraft, setRelayDraft] = useState(vaultIdentity.relayUrl);
-  const [relaySavedNote, setRelaySavedNote] = useState('');
-  const [rotating, setRotating] = useState(false);
-  const [sealingTest, setSealingTest] = useState(false);
-
-  // Models & BYOK local state
-  const [selectedPlan, setSelectedPlan] = useState<ManagedPlan>(
-    mind.llmConfig.mode === 'custom_llm' ? 'custom_llm' : 'managed_pro',
-  );
-  const [baseUrlDraft, setBaseUrlDraft] = useState(mind.llmConfig.baseUrl);
-  const [modelDraft, setModelDraft] = useState(mind.llmConfig.model);
-  const [apiKeyDraft, setApiKeyDraft] = useState(mind.llmConfig.apiKey);
-  const [testingModel, setTestingModel] = useState(false);
-  const [modelTestMsg, setModelTestMsg] = useState('');
-
-  // Platform & Sources local state
-  const [platformUrlDraft, setPlatformUrlDraft] = useState(apiBaseUrl);
-  const [testingApi, setTestingApi] = useState(false);
+  // Profile local state
   const [twinNameDraft, setTwinNameDraft] = useState(mind.twinName);
   const [nameSavedNote, setNameSavedNote] = useState('');
+  const [platformUrlDraft, setPlatformUrlDraft] = useState(apiBaseUrl);
+  const [testingApi, setTestingApi] = useState(false);
+  const [rotatingKey, setRotatingKey] = useState(false);
+  const [sealingNote, setSealingNote] = useState(false);
+
+  // Trust Passport & Entrusted Limit Ladder state (AsyncStorage persisted)
+  const [passport, setPassport] = useState<TrustPassportState>(DEFAULT_TRUST_PASSPORT);
+  const [passportFlash, setPassportFlash] = useState('');
+
+  // Authorizations state (AsyncStorage persisted)
+  const [authz, setAuthz] = useState<TwinAuthorizationsState>(DEFAULT_AUTHORIZATIONS);
 
   useEffect(() => {
     setTwinNameDraft(mind.twinName);
   }, [mind.twinName]);
 
-  const handleDecryptToggle = async (ev: NostrVaultEvent) => {
-    if (decryptedMap[ev.id]) {
-      setDecryptedMap(prev => {
-        const next = { ...prev };
-        delete next[ev.id];
-        return next;
-      });
-      return;
-    }
-    const res = await decryptVaultEventLocal(ev);
-    setDecryptedMap(prev => ({
-      ...prev,
-      [ev.id]: {
-        ok: res.ok,
-        text: res.ok ? res.plaintext || '' : res.error || 'Decryption rejected.',
-      },
-    }));
-  };
+  useEffect(() => {
+    setPlatformUrlDraft(apiBaseUrl);
+  }, [apiBaseUrl]);
 
-  const handleRotateKey = async () => {
-    setRotating(true);
-    try {
-      await rotateVaultKey();
-      setDecryptedMap({});
-    } finally {
-      setRotating(false);
-    }
-  };
-
-  const handleSealTestNote = async () => {
-    setSealingTest(true);
-    try {
-      await sealVaultMessage({
-        roomId: 'vault_verify',
-        roomTitle: 'Vault Verification Note',
-        senderName: mind.twinName || 'You',
-        plaintext: `Verified client-side E2EE seal under Key Epoch #${vaultIdentity.keyEpoch} at ${new Date().toLocaleTimeString()}.`,
-        kind: 4,
-      });
-    } finally {
-      setSealingTest(false);
-    }
-  };
-
-  const handleSaveRelay = async () => {
-    await updateRelayUrl(relayDraft);
-    setRelaySavedNote('Relay updated');
-    setTimeout(() => setRelaySavedNote(''), 2000);
-  };
-
-  const handleTestModel = async () => {
-    setTestingModel(true);
-    setModelTestMsg('');
-    const nextCfg = {
-      mode: 'custom_llm' as const,
-      baseUrl: baseUrlDraft.trim() || 'https://api.openai.com/v1',
-      model: modelDraft.trim() || 'gpt-4o-mini',
-      apiKey: apiKeyDraft.trim(),
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const [rawPassport, rawAuthz] = await Promise.all([
+          AsyncStorage.getItem(TRUST_PASSPORT_STORAGE_KEY),
+          AsyncStorage.getItem(AUTHORIZATIONS_STORAGE_KEY),
+        ]);
+        if (!alive) return;
+        if (rawPassport) {
+          const parsed = JSON.parse(rawPassport) as Partial<TrustPassportState>;
+          if (parsed && typeof parsed.tierIndex === 'number') {
+            setPassport({ ...DEFAULT_TRUST_PASSPORT, ...parsed });
+          }
+        }
+        if (rawAuthz) {
+          const parsedA = JSON.parse(rawAuthz) as Partial<TwinAuthorizationsState>;
+          if (parsedA && typeof parsedA === 'object') {
+            setAuthz({ ...DEFAULT_AUTHORIZATIONS, ...parsedA });
+          }
+        }
+      } catch {
+        // fallback cleanly to defaults
+      }
+    })();
+    return () => {
+      alive = false;
     };
-    updateLlmConfig(nextCfg);
-    try {
-      const res = await testModelConnection(nextCfg);
-      setModelTestMsg(res.message);
-    } finally {
-      setTestingModel(false);
+  }, []);
+
+  const tapHaptic = () => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
     }
+  };
+
+  const handleSaveTwinName = async () => {
+    const clean = twinNameDraft.trim();
+    if (!clean) return;
+    tapHaptic();
+    await saveTwinName(clean);
+    setNameSavedNote('Saved');
+    setTimeout(() => setNameSavedNote(''), 1800);
   };
 
   const handleSaveAndTestApi = async () => {
@@ -174,12 +284,80 @@ export default function VaultScreen() {
     }
   };
 
-  const handleSaveTwinName = async () => {
-    const clean = twinNameDraft.trim();
-    if (!clean) return;
-    await saveTwinName(clean);
-    setNameSavedNote('Saved');
-    setTimeout(() => setNameSavedNote(''), 1800);
+  const handleRotateKey = async () => {
+    setRotatingKey(true);
+    try {
+      await rotateVaultKey();
+    } finally {
+      setRotatingKey(false);
+    }
+  };
+
+  const handleSealTestNote = async () => {
+    setSealingNote(true);
+    try {
+      await sealVaultMessage({
+        roomId: 'twin_passport_verify',
+        roomTitle: 'Trust Passport Dual-Signature Proof',
+        senderName: mind.twinName || 'You',
+        plaintext: `Dual-signed fulfillment checkpoint under Key Epoch #${vaultIdentity.keyEpoch} at ${new Date().toLocaleTimeString()}.`,
+        kind: 4,
+      });
+    } finally {
+      setSealingNote(false);
+    }
+  };
+
+  const handleLogVerifiedFulfillment = () => {
+    tapHaptic();
+    setPassport(prev => {
+      const nextFulfilled = prev.fulfilledCount + 1;
+      const nextConsecutive = prev.consecutiveOnTime + 1;
+      const nextOnTime = prev.onTimeCount + 1;
+      const dealAmount = Math.min(
+        TRUST_LADDER_TIERS[prev.tierIndex].limitUsd,
+        Math.max(150, Math.round(prev.fulfilledVolumeUsd * 0.25)),
+      );
+      const nextVolume = prev.fulfilledVolumeUsd + dealAmount;
+
+      // Exact ladder rules: 3x boost on 1st fulfillment; 2x (next tier) every 5 consecutive on-time
+      let nextTierIndex = prev.tierIndex;
+      let flashNote = `Logged +$${dealAmount.toLocaleString()} verified fulfillment · Dual-signed`;
+      if (nextFulfilled === 1 && nextTierIndex < 1) {
+        nextTierIndex = 1;
+        flashNote = 'First fulfillment verified · 3x Entrusted Limit unlocked ($300)!';
+      } else if (nextConsecutive % 5 === 0 && nextTierIndex < TRUST_LADDER_TIERS.length - 1) {
+        nextTierIndex += 1;
+        flashNote = `5 consecutive on-time streak · Limit doubled to $${TRUST_LADDER_TIERS[nextTierIndex].limitUsd.toLocaleString()}!`;
+      }
+
+      const next: TrustPassportState = {
+        ...prev,
+        tierIndex: nextTierIndex,
+        fulfilledCount: nextFulfilled,
+        consecutiveOnTime: nextConsecutive,
+        fulfilledVolumeUsd: nextVolume,
+        onTimeCount: nextOnTime,
+        calibrationErrorPct: Math.max(0.6, Number((prev.calibrationErrorPct - 0.1).toFixed(1))),
+        counterpartyCount: prev.counterpartyCount + (nextFulfilled % 2 === 0 ? 1 : 0),
+        dualSignedCount: prev.dualSignedCount + 1,
+        lastFulfillmentAt: Date.now(),
+      };
+
+      AsyncStorage.setItem(TRUST_PASSPORT_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      setPassportFlash(flashNote);
+      setTimeout(() => setPassportFlash(''), 3200);
+      return next;
+    });
+  };
+
+  const toggleAuthorization = (key: keyof TwinAuthorizationsState, value: boolean) => {
+    tapHaptic();
+    setAuthz(prev => {
+      const next = { ...prev, [key]: value };
+      AsyncStorage.setItem(AUTHORIZATIONS_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
   };
 
   const handleSyncTraining = async () => {
@@ -196,7 +374,24 @@ export default function VaultScreen() {
     router.replace('/onboarding');
   };
 
-  const syncedCount = vaultEvents.filter(e => e.syncedToBackend).length;
+  const currentTier = TRUST_LADDER_TIERS[passport.tierIndex] || TRUST_LADDER_TIERS[1];
+  const singleDealCapUsd = Math.min(
+    currentTier.limitUsd,
+    Math.max(100, Math.round(passport.fulfilledVolumeUsd * 0.3)),
+  );
+  const streakIntoFive = passport.consecutiveOnTime % 5;
+  const onTimeRatePct =
+    passport.fulfilledCount > 0
+      ? ((passport.onTimeCount / passport.fulfilledCount) * 100).toFixed(1)
+      : '100.0';
+  const disputeRatePct =
+    passport.fulfilledCount > 0
+      ? ((passport.disputeCount / passport.fulfilledCount) * 100).toFixed(1)
+      : '0.0';
+
+  const activeTraceCount = READ_ONLY_TRACE_ITEMS.filter(i => authz[i.key]).length;
+  const activeActionCount = TWIN_ACTION_ITEMS.filter(i => authz[i.key]).length;
+  const totalAuthzActive = activeTraceCount + activeActionCount;
   const trainingSyncedCount = twinTraining.filter(t => t.syncedToBackend).length;
 
   return (
@@ -205,10 +400,9 @@ export default function VaultScreen() {
         {/* Header */}
         <View style={styles.header}>
           <View>
-            <Text style={styles.title}>Vault</Text>
+            <Text style={styles.title}>{mind.twinName || 'Nora'} · Twin Hub</Text>
             <Text style={styles.subtitle}>
-              Epoch #{vaultIdentity.keyEpoch} · {vaultIdentity.cipherName} ·{' '}
-              {apiOnline ? 'API Live' : 'Local'}
+              1:1 AI Twin · Epoch #{vaultIdentity.keyEpoch} · {apiOnline ? 'API Live' : 'Local'}
             </Text>
           </View>
           <View style={styles.simPill}>
@@ -216,20 +410,23 @@ export default function VaultScreen() {
           </View>
         </View>
 
-        {/* Recessed 4-Section Segmented Switcher */}
+        {/* Recessed 4-Tab Switcher: Profile | Trust Passport | Authorizations | Training */}
         <View style={styles.segmentOuter}>
           <View style={styles.segmentTrack}>
             {[
-              { id: 'training' as const, label: 'Twin Training' },
-              { id: 'nostr' as const, label: 'Nostr E2EE' },
-              { id: 'models' as const, label: 'Models' },
-              { id: 'platform' as const, label: 'Platform' },
+              { id: 'profile' as const, label: 'Profile' },
+              { id: 'passport' as const, label: 'Trust Passport' },
+              { id: 'authorizations' as const, label: 'Authorizations' },
+              { id: 'training' as const, label: 'Training' },
             ].map(tab => {
               const active = section === tab.id;
               return (
                 <Pressable
                   key={tab.id}
-                  onPress={() => setSection(tab.id)}
+                  onPress={() => {
+                    tapHaptic();
+                    setSection(tab.id);
+                  }}
                   style={({ pressed }) => [
                     styles.segmentBtn,
                     active && styles.segmentBtnActive,
@@ -254,7 +451,464 @@ export default function VaultScreen() {
           showsVerticalScrollIndicator={false}
           indicatorStyle="black"
         >
-          {/* ==================== SECTION 0: TWIN TRAINING ==================== */}
+          {/* ==================== TAB 1: PROFILE ==================== */}
+          {section === 'profile' ? (
+            <View style={styles.stack}>
+              {/* Quick Status Overview Strip (Clickable Jump Cards) */}
+              <View style={styles.overviewRow}>
+                <Pressable
+                  onPress={() => setSection('passport')}
+                  style={({ pressed }) => [styles.overviewCard, pressed && styles.pressed]}
+                >
+                  <Text style={styles.overviewValue}>${currentTier.limitUsd.toLocaleString()}</Text>
+                  <Text style={styles.overviewLabel}>Entrusted Limit</Text>
+                  <Text style={styles.overviewMeta}>Tier {currentTier.tier}</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setSection('authorizations')}
+                  style={({ pressed }) => [styles.overviewCard, pressed && styles.pressed]}
+                >
+                  <Text style={styles.overviewValue}>{totalAuthzActive}/9</Text>
+                  <Text style={styles.overviewLabel}>Authorizations</Text>
+                  <Text style={styles.overviewMeta}>{activeTraceCount} trace · {activeActionCount} act</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setSection('training')}
+                  style={({ pressed }) => [styles.overviewCard, pressed && styles.pressed]}
+                >
+                  <Text style={styles.overviewValue}>{twinTraining.length}</Text>
+                  <Text style={styles.overviewLabel}>Training</Text>
+                  <Text style={styles.overviewMeta}>{trainingSyncedCount} synced</Text>
+                </Pressable>
+              </View>
+
+              {/* Editable 1:1 Twin Identity */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <User color={Colors.inkPrimary} size={16} strokeWidth={2} />
+                    <Text style={styles.cardTitle}>1:1 AI Twin Identity</Text>
+                  </View>
+                  <View style={styles.epochBadge}>
+                    <Text style={styles.epochText}>1:1 TWIN</Text>
+                  </View>
+                </View>
+
+                <Text style={styles.fieldLabel}>TWIN NAME</Text>
+                <View style={styles.inlineInputRow}>
+                  <TextInput
+                    value={twinNameDraft}
+                    onChangeText={setTwinNameDraft}
+                    placeholder="Nora"
+                    placeholderTextColor={Colors.inkTertiary}
+                    maxLength={24}
+                    style={styles.textInput}
+                  />
+                  <Pressable
+                    onPress={handleSaveTwinName}
+                    style={({ pressed }) => [styles.smallPrimaryBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallPrimaryText}>{nameSavedNote || 'Save'}</Text>
+                  </Pressable>
+                </View>
+
+                <Text style={styles.fieldLabel}>ROLE</Text>
+                <View style={styles.chipWrap}>
+                  {(['Founder', 'Investor', 'Operator', 'Researcher'] as TwinRole[]).map(r => {
+                    const active = mind.role === r;
+                    return (
+                      <Pressable
+                        key={r}
+                        onPress={() => updateProfile({ role: r })}
+                        style={[styles.choiceChip, active && styles.choiceChipActive]}
+                      >
+                        <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
+                          {r}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.fieldLabel}>VOICE TONE</Text>
+                <View style={styles.chipWrap}>
+                  {(['Brief', 'Warm', 'Direct'] as TwinTone[]).map(t => {
+                    const active = mind.tone === t;
+                    return (
+                      <Pressable
+                        key={t}
+                        onPress={() => updateProfile({ tone: t })}
+                        style={[styles.choiceChip, active && styles.choiceChipActive]}
+                      >
+                        <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
+                          {t}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Account Email, User ID & Sovereign Nostr Public Key */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <ShieldCheck color={Colors.signalLive} size={16} strokeWidth={2} />
+                    <Text style={styles.cardTitle}>Account &amp; Nostr Keypair</Text>
+                  </View>
+                  <View style={styles.epochBadge}>
+                    <Text style={styles.epochText}>EPOCH #{vaultIdentity.keyEpoch}</Text>
+                  </View>
+                </View>
+
+                <View style={styles.kvRow}>
+                  <View style={styles.monoBoxFlex}>
+                    <Text style={styles.monoLabel}>EMAIL</Text>
+                    <Text style={styles.monoValue} numberOfLines={1}>
+                      {authSession?.email || 'Not signed in'}
+                    </Text>
+                  </View>
+                  <View style={styles.monoBoxFlex}>
+                    <Text style={styles.monoLabel}>ACCOUNT ID</Text>
+                    <Text style={styles.monoValue} numberOfLines={1}>
+                      {authSession?.userId || 'local_usr'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.monoBox}>
+                  <Text style={styles.monoLabel}>NOSTR PUBLIC KEY (NPUB) · {vaultIdentity.cipherName}</Text>
+                  <Text style={styles.monoValue} numberOfLines={2}>
+                    {vaultIdentity.npub}
+                  </Text>
+                </View>
+
+                <View style={styles.btnRow}>
+                  <Pressable
+                    onPress={handleRotateKey}
+                    style={({ pressed }) => [styles.outlineBtn, pressed && styles.pressed]}
+                  >
+                    <KeyRound color={Colors.inkPrimary} size={14} strokeWidth={2} />
+                    <Text style={styles.outlineBtnText}>
+                      {rotatingKey ? 'Rotating…' : 'Rotate Key'}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={handleSealTestNote}
+                    style={({ pressed }) => [styles.outlineBtn, pressed && styles.pressed]}
+                  >
+                    <Lock color={Colors.inkPrimary} size={14} strokeWidth={2} />
+                    <Text style={styles.outlineBtnText}>
+                      {sealingNote ? 'Sealing…' : `Sealed (${vaultEvents.length})`}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              {/* Platform Backend Connection & Sign Out */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <Server
+                      color={apiOnline ? Colors.signalLive : Colors.inkSecondary}
+                      size={15}
+                      strokeWidth={2}
+                    />
+                    <Text style={styles.cardTitle}>Platform API &amp; Session</Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.healthBadge,
+                      apiOnline ? styles.healthBadgeOn : styles.healthBadgeOff,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.healthBadgeText,
+                        apiOnline && styles.healthBadgeTextOn,
+                      ]}
+                    >
+                      {apiOnline ? 'ONLINE' : 'LOCAL'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.inlineInputRow}>
+                  <TextInput
+                    value={platformUrlDraft}
+                    onChangeText={setPlatformUrlDraft}
+                    placeholder="http://127.0.0.1:8000"
+                    placeholderTextColor={Colors.inkTertiary}
+                    style={styles.textInput}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  <Pressable
+                    onPress={handleSaveAndTestApi}
+                    style={({ pressed }) => [styles.smallPrimaryBtn, pressed && styles.pressed]}
+                  >
+                    {testingApi ? (
+                      <ActivityIndicator size="small" color={Colors.ctaInk} />
+                    ) : (
+                      <Text style={styles.smallPrimaryText}>Ping</Text>
+                    )}
+                  </Pressable>
+                </View>
+
+                {apiHealth ? (
+                  <Text style={styles.helperNote}>
+                    {apiHealth.baseUrl} · {apiHealth.statusText}
+                  </Text>
+                ) : null}
+
+                <Pressable
+                  onPress={handleSignOutAndRerun}
+                  style={({ pressed }) => [styles.signOutBtn, pressed && styles.pressed]}
+                >
+                  <LogOut color={Colors.signalDanger} size={15} strokeWidth={2.1} />
+                  <Text style={styles.signOutBtnText}>Sign Out &amp; Re-run Setup</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+
+          {/* ==================== TAB 2: TRUST PASSPORT ==================== */}
+          {section === 'passport' ? (
+            <View style={styles.stack}>
+              {/* Entrusted Limit Ladder Card */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <Award color={Colors.inkPrimary} size={16} strokeWidth={2} />
+                    <Text style={styles.cardTitle}>Entrusted Limit Ladder</Text>
+                  </View>
+                  <View style={styles.tierBadge}>
+                    <Text style={styles.tierBadgeText}>{currentTier.label}</Text>
+                  </View>
+                </View>
+
+                <View style={styles.limitHeroBox}>
+                  <View>
+                    <Text style={styles.monoLabel}>CURRENT ENTRUSTED LIMIT</Text>
+                    <Text style={styles.limitHeroAmount}>
+                      ${currentTier.limitUsd.toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={styles.capBadgeCol}>
+                    <Text style={styles.monoLabel}>SINGLE-DEAL CAP (≤30%)</Text>
+                    <Text style={styles.capAmount}>${singleDealCapUsd.toLocaleString()}</Text>
+                  </View>
+                </View>
+
+                {/* Ladder Progress Steps */}
+                <View style={styles.ladderStepsRow}>
+                  {TRUST_LADDER_TIERS.map(t => {
+                    const reached = passport.tierIndex >= t.tier;
+                    const active = passport.tierIndex === t.tier;
+                    return (
+                      <View
+                        key={t.tier}
+                        style={[
+                          styles.ladderCell,
+                          reached && styles.ladderCellReached,
+                          active && styles.ladderCellActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.ladderCellTier,
+                            reached && styles.ladderCellTextReached,
+                            active && styles.ladderCellTextActive,
+                          ]}
+                        >
+                          T{t.tier}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.ladderCellVal,
+                            reached && styles.ladderCellTextReached,
+                            active && styles.ladderCellTextActive,
+                          ]}
+                        >
+                          ${t.limitUsd >= 1000 ? `${(t.limitUsd / 1000).toFixed(1)}k` : t.limitUsd}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+
+                {/* Explicit Escalation & Guardrail Rules */}
+                <View style={styles.rulesList}>
+                  <View style={styles.ruleRow}>
+                    <Text style={styles.ruleKey}>First Verified Order</Text>
+                    <Text style={styles.ruleVal}>3x boost ($100 → $300)</Text>
+                  </View>
+                  <View style={styles.ruleRow}>
+                    <Text style={styles.ruleKey}>5 Consecutive On-Time</Text>
+                    <Text style={styles.ruleVal}>
+                      2x limit ({streakIntoFive}/5 streak)
+                    </Text>
+                  </View>
+                  <View style={styles.ruleRow}>
+                    <Text style={styles.ruleKey}>1 Default Event</Text>
+                    <Text style={styles.ruleVal}>Drop 2 tiers · Immutable</Text>
+                  </View>
+                  <View style={styles.ruleRow}>
+                    <Text style={styles.ruleKey}>Single Transaction Cap</Text>
+                    <Text style={styles.ruleVal}>≤ 30% historical volume</Text>
+                  </View>
+                </View>
+
+                <Pressable
+                  onPress={handleLogVerifiedFulfillment}
+                  style={({ pressed }) => [styles.primaryBtnFull, pressed && styles.pressed]}
+                >
+                  <Plus color={Colors.ctaInk} size={15} strokeWidth={2.4} />
+                  <Text style={styles.primaryBtnText}>+ Log Verified Fulfillment</Text>
+                </Pressable>
+
+                {passportFlash ? (
+                  <View style={styles.flashBox}>
+                    <CheckCircle2 color={Colors.signalLive} size={14} strokeWidth={2.2} />
+                    <Text style={styles.flashText}>{passportFlash}</Text>
+                  </View>
+                ) : null}
+              </View>
+
+              {/* 7-Field Cryptographic Record Passport */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <Text style={styles.eyebrow}>RECORD PASSPORT · 7 VERIFIED FIELDS</Text>
+                  <Text style={styles.hintText}>Nostr Dual-Signed</Text>
+                </View>
+
+                <View style={styles.passportGrid}>
+                  <View style={styles.passportField}>
+                    <Text style={styles.passportFieldLabel}>FULFILLED VOLUME</Text>
+                    <Text style={styles.passportFieldValue}>
+                      ${passport.fulfilledVolumeUsd.toLocaleString()}
+                    </Text>
+                  </View>
+
+                  <View style={styles.passportField}>
+                    <Text style={styles.passportFieldLabel}>ON-TIME RATE</Text>
+                    <Text style={styles.passportFieldValue}>{onTimeRatePct}%</Text>
+                  </View>
+
+                  <View style={styles.passportField}>
+                    <Text style={styles.passportFieldLabel}>DISPUTE RATE</Text>
+                    <Text style={styles.passportFieldValue}>{disputeRatePct}%</Text>
+                  </View>
+
+                  <View style={styles.passportField}>
+                    <Text style={styles.passportFieldLabel}>CALIBRATION ERROR</Text>
+                    <Text style={styles.passportFieldValue}>
+                      ±{passport.calibrationErrorPct.toFixed(1)}%
+                    </Text>
+                  </View>
+
+                  <View style={[styles.passportField, styles.passportFieldImmutable]}>
+                    <Text style={styles.passportFieldLabel}>DEFAULT RECORD</Text>
+                    <Text style={styles.passportFieldValueLive}>
+                      {passport.defaultCount} · Immutable
+                    </Text>
+                  </View>
+
+                  <View style={styles.passportField}>
+                    <Text style={styles.passportFieldLabel}>COUNTERPARTY DIVERSITY</Text>
+                    <Text style={styles.passportFieldValue}>
+                      {passport.counterpartyCount} verified peers
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.dualSigBanner}>
+                  <ShieldCheck color={Colors.signalLive} size={15} strokeWidth={2.1} />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={styles.passportFieldLabel}>DUAL SIGNATURE ATTESTATION</Text>
+                    <Text style={styles.dualSigText}>
+                      {passport.dualSignedCount}/{passport.fulfilledCount} fulfillments co-signed
+                      with counterparty Nostr keys (Epoch #{vaultIdentity.keyEpoch})
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            </View>
+          ) : null}
+
+          {/* ==================== TAB 3: AUTHORIZATIONS ==================== */}
+          {section === 'authorizations' ? (
+            <View style={styles.stack}>
+              {/* 5 Read-Only Behavioral Trace Switches */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <SlidersHorizontal color={Colors.inkPrimary} size={15} strokeWidth={2} />
+                    <Text style={styles.cardTitle}>Read-Only Trace Sources</Text>
+                  </View>
+                  <Text style={styles.hintText}>{activeTraceCount}/5 active</Text>
+                </View>
+                <Text style={styles.helperNote}>
+                  Strictly read-only behavioral signals that help {mind.twinName} learn your taste
+                  and long-horizon focus without modifying your source apps.
+                </Text>
+
+                {READ_ONLY_TRACE_ITEMS.map(item => (
+                  <View key={item.key} style={styles.sourceRow}>
+                    <View style={styles.sourceInfo}>
+                      <View style={styles.sourceTitleLine}>
+                        <Text style={styles.sourceTitle}>{item.title}</Text>
+                        <View style={styles.readOnlyPill}>
+                          <Text style={styles.readOnlyPillText}>READ-ONLY</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.sourceDesc}>{item.desc}</Text>
+                    </View>
+                    <Switch
+                      value={authz[item.key]}
+                      onValueChange={val => toggleAuthorization(item.key, val)}
+                      trackColor={{ false: Colors.inkMuted, true: Colors.signalLive }}
+                      thumbColor="#FFFFFF"
+                    />
+                  </View>
+                ))}
+              </View>
+
+              {/* 4 Twin Action Authorizations */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <ShieldCheck color={Colors.inkPrimary} size={16} strokeWidth={2} />
+                    <Text style={styles.cardTitle}>Twin Action Permissions</Text>
+                  </View>
+                  <Text style={styles.hintText}>{activeActionCount}/4 enabled</Text>
+                </View>
+                <Text style={styles.helperNote}>
+                  Explicitly control what {mind.twinName} may execute autonomously on your behalf.
+                </Text>
+
+                {TWIN_ACTION_ITEMS.map(item => (
+                  <View key={item.key} style={styles.sourceRow}>
+                    <View style={styles.sourceInfo}>
+                      <Text style={styles.sourceTitle}>{item.title}</Text>
+                      <Text style={styles.sourceDesc}>{item.desc}</Text>
+                    </View>
+                    <Switch
+                      value={authz[item.key]}
+                      onValueChange={val => toggleAuthorization(item.key, val)}
+                      trackColor={{ false: Colors.inkMuted, true: Colors.signalLive }}
+                      thumbColor="#FFFFFF"
+                    />
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          {/* ==================== TAB 4: TRAINING ==================== */}
           {section === 'training' ? (
             <View style={styles.stack}>
               <View style={styles.card}>
@@ -299,14 +953,6 @@ export default function VaultScreen() {
                       {syncingTraining ? 'Syncing…' : 'Sync Training'}
                     </Text>
                   </Pressable>
-
-                  <Pressable
-                    onPress={handleSignOutAndRerun}
-                    style={({ pressed }) => [styles.outlineBtn, pressed && styles.pressed]}
-                  >
-                    <LogOut color={Colors.inkPrimary} size={14} strokeWidth={2} />
-                    <Text style={styles.outlineBtnText}>Sign Out &amp; Setup</Text>
-                  </Pressable>
                 </View>
               </View>
 
@@ -316,8 +962,8 @@ export default function VaultScreen() {
                     <Sparkles color={Colors.inkTertiary} size={22} strokeWidth={1.8} />
                     <Text style={styles.emptyTrainingTitle}>No conclusions captured yet</Text>
                     <Text style={styles.emptyTrainingDesc}>
-                      Open any Legends or Real Builders voice roundtable from Broadcast and speak
-                      your take—both Your Conclusion and Twin Conclusion appear here automatically.
+                      Open any live voice roundtable from Broadcast or Directory and share your
+                      conviction—both Your Conclusion and Twin Conclusion appear here automatically.
                     </Text>
                   </View>
                 </View>
@@ -377,490 +1023,6 @@ export default function VaultScreen() {
               )}
             </View>
           ) : null}
-          {/* ==================== SECTION 1: NOSTR E2EE VAULT ==================== */}
-          {section === 'nostr' ? (
-            <View style={styles.stack}>
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <View style={styles.cardIconTitle}>
-                    <ShieldCheck color={Colors.signalLive} size={16} strokeWidth={2} />
-                    <Text style={styles.cardTitle}>Nostr E2EE Identity</Text>
-                  </View>
-                  <View style={styles.epochBadge}>
-                    <Text style={styles.epochText}>EPOCH #{vaultIdentity.keyEpoch}</Text>
-                  </View>
-                </View>
-
-                <View style={styles.monoBox}>
-                  <Text style={styles.monoLabel}>PUBLIC KEY (NPUB)</Text>
-                  <Text style={styles.monoValue} numberOfLines={2}>
-                    {vaultIdentity.npub}
-                  </Text>
-                </View>
-
-                <View style={styles.statsRow}>
-                  <View style={styles.statCell}>
-                    <Text style={styles.statValue}>{vaultEvents.length}</Text>
-                    <Text style={styles.statLabel}>Sealed Events</Text>
-                  </View>
-                  <View style={styles.statCell}>
-                    <Text style={styles.statValue}>{syncedCount}</Text>
-                    <Text style={styles.statLabel}>API Synced</Text>
-                  </View>
-                  <View style={styles.statCell}>
-                    <Text style={styles.statValue}>{vaultIdentity.cipherName}</Text>
-                    <Text style={styles.statLabel}>Active Cipher</Text>
-                  </View>
-                </View>
-
-                <View style={styles.btnRow}>
-                  <Pressable
-                    onPress={handleRotateKey}
-                    style={({ pressed }) => [styles.outlineBtn, pressed && styles.pressed]}
-                  >
-                    <RefreshCw color={Colors.inkPrimary} size={14} strokeWidth={2} />
-                    <Text style={styles.outlineBtnText}>
-                      {rotating ? 'Rotating…' : 'Rotate Key'}
-                    </Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={handleSealTestNote}
-                    style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
-                  >
-                    <Lock color={Colors.ctaInk} size={14} strokeWidth={2.2} />
-                    <Text style={styles.primaryBtnText}>
-                      {sealingTest ? 'Sealing…' : 'Seal Test Note'}
-                    </Text>
-                  </Pressable>
-                </View>
-
-                <Text style={styles.helperNote}>
-                  Rotate Key generates a new Epoch keypair. Tapping Decrypt on older events proves
-                  cryptographic forward secrecy.
-                </Text>
-              </View>
-
-              {/* Encrypted Ciphertext Stream */}
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <Text style={styles.eyebrow}>ENCRYPTED CIPHERTEXT STREAM</Text>
-                  <Text style={styles.hintText}>NIP-01 · Client-Sealed</Text>
-                </View>
-
-                {vaultEvents.slice(0, 12).map(ev => {
-                  const dec = decryptedMap[ev.id];
-                  return (
-                    <View key={ev.id} style={styles.eventItem}>
-                      <View style={styles.eventTop}>
-                        <Text style={styles.eventId}>
-                          #{ev.id.slice(0, 10)} · kind:{ev.kind} · Ep.{ev.keyEpoch}
-                        </Text>
-                        <View
-                          style={[
-                            styles.syncTag,
-                            ev.syncedToBackend ? styles.syncTagOn : styles.syncTagLocal,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.syncTagText,
-                              ev.syncedToBackend && styles.syncTagTextOn,
-                            ]}
-                          >
-                            {ev.syncedToBackend ? 'SYNCED' : 'LOCAL'}
-                          </Text>
-                        </View>
-                      </View>
-
-                      <Text style={styles.eventRoom}>
-                        {ev.roomTitle} · {ev.senderName}
-                      </Text>
-
-                      <Text style={styles.cipherPreview} numberOfLines={2}>
-                        {ev.content}
-                      </Text>
-
-                      {dec ? (
-                        <View
-                          style={[
-                            styles.decryptBox,
-                            dec.ok ? styles.decryptBoxOk : styles.decryptBoxErr,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.decryptLabel,
-                              dec.ok ? styles.decryptLabelOk : styles.decryptLabelErr,
-                            ]}
-                          >
-                            {dec.ok ? 'DECRYPTED LOCALLY' : 'KEY ROTATION VERIFIED (REJECTED)'}
-                          </Text>
-                          <Text style={styles.decryptText}>{dec.text}</Text>
-                        </View>
-                      ) : null}
-
-                      <Pressable
-                        onPress={() => handleDecryptToggle(ev)}
-                        style={({ pressed }) => [styles.decryptBtn, pressed && styles.pressed]}
-                      >
-                        {dec ? (
-                          <Lock color={Colors.inkSecondary} size={12} strokeWidth={2} />
-                        ) : (
-                          <Unlock color={Colors.inkPrimary} size={12} strokeWidth={2} />
-                        )}
-                        <Text style={styles.decryptBtnText}>
-                          {dec ? 'Hide Plaintext' : 'Decrypt Locally'}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  );
-                })}
-              </View>
-
-              {/* Developer SDK: Custom Cipher & Relay */}
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <View style={styles.cardIconTitle}>
-                    <Code2 color={Colors.inkPrimary} size={16} strokeWidth={2} />
-                    <Text style={styles.cardTitle}>Developer SDK · Cipher & Relay</Text>
-                  </View>
-                </View>
-
-                <Text style={styles.fieldLabel}>CUSTOM NOSTR RELAY URL</Text>
-                <View style={styles.inlineInputRow}>
-                  <TextInput
-                    value={relayDraft}
-                    onChangeText={setRelayDraft}
-                    placeholder="wss://relay.loka.chat"
-                    placeholderTextColor={Colors.inkTertiary}
-                    style={styles.textInput}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                  <Pressable
-                    onPress={handleSaveRelay}
-                    style={({ pressed }) => [styles.smallPrimaryBtn, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.smallPrimaryText}>
-                      {relaySavedNote || 'Save'}
-                    </Text>
-                  </Pressable>
-                </View>
-
-                <View style={styles.codeBlock}>
-                  <Text style={styles.codeText}>
-                    {`import { registerCustomCipherAdapter } from './src/services/nostrVault';\n\nregisterCustomCipherAdapter({\n  name: 'NIP-44-XChaCha20',\n  encrypt: async (plain, keyHex) => seal(plain, keyHex),\n  decrypt: async (cipher, keyHex) => open(cipher, keyHex),\n});`}
-                  </Text>
-                </View>
-              </View>
-            </View>
-          ) : null}
-
-          {/* ==================== SECTION 2: MODELS & BYOK ==================== */}
-          {section === 'models' ? (
-            <View style={styles.stack}>
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <View style={styles.cardIconTitle}>
-                    <Cpu color={Colors.inkPrimary} size={16} strokeWidth={2} />
-                    <Text style={styles.cardTitle}>Managed Intelligence Plans</Text>
-                  </View>
-                </View>
-
-                {[
-                  {
-                    id: 'managed_pro' as const,
-                    title: 'Loka Managed Pro',
-                    badge: 'DEFAULT',
-                    desc: 'Zero-config frontier routing for Theory of Mind, empirical matching, and E2EE roundtable synthesis.',
-                  },
-                  {
-                    id: 'local_demo' as const,
-                    title: 'On-Device Sovereign Engine',
-                    badge: 'OFFLINE',
-                    desc: '100% local deterministic scoring & reply synthesis with zero external inference calls.',
-                  },
-                  {
-                    id: 'custom_llm' as const,
-                    title: 'Custom BYOK / Local Gateway',
-                    badge: 'OPENAI API',
-                    desc: 'Connect your own OpenAI, Anthropic-compatible proxy, Ollama, vLLM, or LM Studio endpoint.',
-                  },
-                ].map(plan => {
-                  const active = selectedPlan === plan.id;
-                  return (
-                    <Pressable
-                      key={plan.id}
-                      onPress={() => {
-                        setSelectedPlan(plan.id);
-                        updateLlmConfig({
-                          mode: plan.id === 'custom_llm' ? 'custom_llm' : 'local_demo',
-                        });
-                      }}
-                      style={[styles.planRow, active && styles.planRowActive]}
-                    >
-                      <View style={styles.planTop}>
-                        <Text style={styles.planTitle}>{plan.title}</Text>
-                        <View style={[styles.planBadge, active && styles.planBadgeActive]}>
-                          <Text
-                            style={[styles.planBadgeText, active && styles.planBadgeTextActive]}
-                          >
-                            {active ? 'ACTIVE' : plan.badge}
-                          </Text>
-                        </View>
-                      </View>
-                      <Text style={styles.planDesc}>{plan.desc}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              {/* Custom BYOK Configuration */}
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <View style={styles.cardIconTitle}>
-                    <KeyRound color={Colors.inkPrimary} size={16} strokeWidth={2} />
-                    <Text style={styles.cardTitle}>Custom API Key (BYOK)</Text>
-                  </View>
-                </View>
-
-                <Text style={styles.fieldLabel}>BASE URL (OPENAI-COMPATIBLE)</Text>
-                <TextInput
-                  value={baseUrlDraft}
-                  onChangeText={setBaseUrlDraft}
-                  placeholder="http://127.0.0.1:11434/v1"
-                  placeholderTextColor={Colors.inkTertiary}
-                  style={styles.textInputFull}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-
-                <Text style={styles.fieldLabel}>MODEL IDENTIFIER</Text>
-                <TextInput
-                  value={modelDraft}
-                  onChangeText={setModelDraft}
-                  placeholder="qwen2.5:14b or gpt-4o"
-                  placeholderTextColor={Colors.inkTertiary}
-                  style={styles.textInputFull}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-
-                <Text style={styles.fieldLabel}>API KEY (STORED ON-DEVICE)</Text>
-                <TextInput
-                  value={apiKeyDraft}
-                  onChangeText={setApiKeyDraft}
-                  placeholder="sk-… (leave empty for local Ollama)"
-                  placeholderTextColor={Colors.inkTertiary}
-                  style={styles.textInputFull}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-
-                <Pressable
-                  onPress={handleTestModel}
-                  style={({ pressed }) => [styles.primaryBtnFull, pressed && styles.pressed]}
-                >
-                  {testingModel ? (
-                    <ActivityIndicator size="small" color={Colors.ctaInk} />
-                  ) : (
-                    <CheckCircle2 color={Colors.ctaInk} size={15} strokeWidth={2.2} />
-                  )}
-                  <Text style={styles.primaryBtnText}>
-                    {testingModel ? 'Testing Endpoint…' : 'Save & Test Model Connection'}
-                  </Text>
-                </Pressable>
-
-                {modelTestMsg ? <Text style={styles.statusFeedback}>{modelTestMsg}</Text> : null}
-              </View>
-            </View>
-          ) : null}
-
-          {/* ==================== SECTION 3: PLATFORM & SOURCES ==================== */}
-          {section === 'platform' ? (
-            <View style={styles.stack}>
-              {/* Real Backend API URL + /health Tester */}
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <View style={styles.cardIconTitle}>
-                    <Server color={apiOnline ? Colors.signalLive : Colors.inkSecondary} size={16} strokeWidth={2} />
-                    <Text style={styles.cardTitle}>loka-platform Backend API</Text>
-                  </View>
-                  <View
-                    style={[
-                      styles.healthBadge,
-                      apiOnline ? styles.healthBadgeOn : styles.healthBadgeOff,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.healthBadgeText,
-                        apiOnline && styles.healthBadgeTextOn,
-                      ]}
-                    >
-                      {apiOnline ? 'ONLINE' : 'LOCAL FALLBACK'}
-                    </Text>
-                  </View>
-                </View>
-
-                <Text style={styles.helperNote}>
-                  Defaults to http://127.0.0.1:8000. On physical iOS/Android Expo Go devices, enter
-                  your Mac LAN IP (e.g. http://192.168.1.42:8000) to sync people search, Nostr
-                  events, and incoming calls live.
-                </Text>
-
-                <Text style={styles.fieldLabel}>PLATFORM API BASE URL</Text>
-                <TextInput
-                  value={platformUrlDraft}
-                  onChangeText={setPlatformUrlDraft}
-                  placeholder="http://127.0.0.1:8000"
-                  placeholderTextColor={Colors.inkTertiary}
-                  style={styles.textInputFull}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-
-                <Pressable
-                  onPress={handleSaveAndTestApi}
-                  style={({ pressed }) => [styles.primaryBtnFull, pressed && styles.pressed]}
-                >
-                  {testingApi ? (
-                    <ActivityIndicator size="small" color={Colors.ctaInk} />
-                  ) : (
-                    <RefreshCw color={Colors.ctaInk} size={14} strokeWidth={2.2} />
-                  )}
-                  <Text style={styles.primaryBtnText}>
-                    {testingApi ? 'Pinging /health…' : 'Save & Test /health'}
-                  </Text>
-                </Pressable>
-
-                {apiHealth ? (
-                  <Text style={styles.statusFeedback}>
-                    {apiHealth.baseUrl} → {apiHealth.statusText}
-                  </Text>
-                ) : null}
-              </View>
-
-              {/* 5 Data Sources Toggles */}
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <Text style={styles.eyebrow}>SUPER INPUT SOURCES (5)</Text>
-                  <Text style={styles.hintText}>{mind.similarityPct}% Similarity</Text>
-                </View>
-
-                {SOURCE_CATALOG.map(src => {
-                  const connected = Boolean(mind.connectedSources[src.id]?.connected);
-                  return (
-                    <View key={src.id} style={styles.sourceRow}>
-                      <View style={styles.sourceInfo}>
-                        <View style={styles.sourceTitleLine}>
-                          <Text style={styles.sourceTitle}>{src.title}</Text>
-                          <Text style={styles.sourceBoost}>+{src.boost}%</Text>
-                        </View>
-                        <Text style={styles.sourceDesc}>{src.desc}</Text>
-                      </View>
-                      <Switch
-                        value={connected}
-                        onValueChange={val => {
-                          if (val) connectSource(src.id, src.placeholder);
-                          else disconnectSource(src.id);
-                        }}
-                        trackColor={{ false: Colors.inkMuted, true: Colors.signalLive }}
-                        thumbColor="#FFFFFF"
-                      />
-                    </View>
-                  );
-                })}
-              </View>
-
-              {/* Twin Identity Rename & Calibration */}
-              <View style={styles.card}>
-                <Text style={styles.eyebrow}>TWIN IDENTITY</Text>
-
-                <Text style={styles.fieldLabel}>TWIN NAME</Text>
-                <View style={styles.inlineInputRow}>
-                  <TextInput
-                    value={twinNameDraft}
-                    onChangeText={setTwinNameDraft}
-                    placeholder="Nora"
-                    placeholderTextColor={Colors.inkTertiary}
-                    style={styles.textInput}
-                  />
-                  <Pressable
-                    onPress={handleSaveTwinName}
-                    style={({ pressed }) => [styles.smallPrimaryBtn, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.smallPrimaryText}>
-                      {nameSavedNote || 'Rename'}
-                    </Text>
-                  </Pressable>
-                </View>
-
-                <Text style={styles.fieldLabel}>ROLE</Text>
-                <View style={styles.chipWrap}>
-                  {(['Founder', 'Investor', 'Operator', 'Researcher'] as TwinRole[]).map(r => {
-                    const active = mind.role === r;
-                    return (
-                      <Pressable
-                        key={r}
-                        onPress={() => updateProfile({ role: r })}
-                        style={[styles.choiceChip, active && styles.choiceChipActive]}
-                      >
-                        <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
-                          {r}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-
-                <Text style={styles.fieldLabel}>VOICE TONE</Text>
-                <View style={styles.chipWrap}>
-                  {(['Brief', 'Warm', 'Direct'] as TwinTone[]).map(t => {
-                    const active = mind.tone === t;
-                    return (
-                      <Pressable
-                        key={t}
-                        onPress={() => updateProfile({ tone: t })}
-                        style={[styles.choiceChip, active && styles.choiceChipActive]}
-                      >
-                        <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
-                          {t}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-
-              {/* Account Session & Re-run 2-Step Setup */}
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <Text style={styles.eyebrow}>ACCOUNT &amp; SETUP</Text>
-                  <Text style={styles.hintText}>
-                    {authSession?.source === 'api' ? 'Verified API' : 'Local Session'}
-                  </Text>
-                </View>
-
-                <View style={styles.monoBox}>
-                  <Text style={styles.monoLabel}>SIGNED IN EMAIL</Text>
-                  <Text style={styles.monoValue}>
-                    {authSession?.email || 'Not signed in'}
-                  </Text>
-                </View>
-
-                <Pressable
-                  onPress={handleSignOutAndRerun}
-                  style={({ pressed }) => [styles.signOutBtn, pressed && styles.pressed]}
-                >
-                  <LogOut color={Colors.signalDanger} size={15} strokeWidth={2.1} />
-                  <Text style={styles.signOutBtnText}>Sign Out &amp; Re-run Setup</Text>
-                </Pressable>
-              </View>
-            </View>
-          ) : null}
         </ScrollView>
       </SafeAreaView>
     </View>
@@ -886,7 +1048,7 @@ const styles = StyleSheet.create({
     borderBottomColor: Colors.borderSubtle,
   },
   title: {
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: '700',
     letterSpacing: -0.4,
     color: Colors.inkPrimary,
@@ -927,7 +1089,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 8,
-    paddingHorizontal: 4,
+    paddingHorizontal: 3,
     borderRadius: Radii.pill,
   },
   segmentBtnActive: {
@@ -937,7 +1099,7 @@ const styles = StyleSheet.create({
     ...Shadows.segmentThumb,
   },
   segmentText: {
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: '600',
     color: Colors.inkSecondary,
   },
@@ -954,6 +1116,35 @@ const styles = StyleSheet.create({
   },
   stack: {
     gap: 14,
+  },
+  overviewRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  overviewCard: {
+    flex: 1,
+    padding: 12,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 2,
+    ...Shadows.card,
+  },
+  overviewValue: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  overviewLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  overviewMeta: {
+    fontSize: 10,
+    color: Colors.inkTertiary,
   },
   card: {
     padding: 16,
@@ -994,6 +1185,30 @@ const styles = StyleSheet.create({
     letterSpacing: 0.7,
     color: Colors.inkPrimary,
   },
+  tierBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+  },
+  tierBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  kvRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  monoBoxFlex: {
+    flex: 1,
+    padding: 10,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 3,
+  },
   monoBox: {
     padding: 12,
     borderRadius: Radii.sm,
@@ -1005,12 +1220,170 @@ const styles = StyleSheet.create({
   monoLabel: {
     fontSize: 9.5,
     fontWeight: '700',
-    letterSpacing: 1,
+    letterSpacing: 0.9,
     color: Colors.inkTertiary,
   },
   monoValue: {
     fontSize: 11.5,
     lineHeight: 17,
+    color: Colors.inkPrimary,
+    fontWeight: '600',
+  },
+  limitHeroBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    padding: 14,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  limitHeroAmount: {
+    fontSize: 30,
+    fontWeight: '700',
+    letterSpacing: -0.8,
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+    marginTop: 2,
+  },
+  capBadgeCol: {
+    alignItems: 'flex-end',
+  },
+  capAmount: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+    marginTop: 2,
+  },
+  ladderStepsRow: {
+    flexDirection: 'row',
+    gap: 5,
+  },
+  ladderCell: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 7,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 2,
+  },
+  ladderCellReached: {
+    backgroundColor: Colors.surfaceActive,
+    borderColor: Colors.borderActive,
+  },
+  ladderCellActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+  },
+  ladderCellTier: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: Colors.inkTertiary,
+  },
+  ladderCellVal: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: Colors.inkSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  ladderCellTextReached: {
+    color: Colors.inkPrimary,
+  },
+  ladderCellTextActive: {
+    color: Colors.ctaInk,
+  },
+  rulesList: {
+    gap: 7,
+    paddingTop: 4,
+  },
+  ruleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingVertical: 6,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+  },
+  ruleKey: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  ruleVal: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  flashBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    padding: 10,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  flashText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  passportGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  passportField: {
+    width: '48.5%',
+    padding: 11,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 4,
+  },
+  passportFieldImmutable: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  passportFieldLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.85,
+    color: Colors.inkTertiary,
+  },
+  passportFieldValue: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  passportFieldValueLive: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  dualSigBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  dualSigText: {
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '600',
     color: Colors.inkPrimary,
   },
   statsRow: {
@@ -1058,17 +1431,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.inkPrimary,
   },
-  primaryBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    height: 42,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.ctaBg,
-    ...Shadows.buttonDark,
-  },
   primaryBtnFull: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1081,113 +1443,13 @@ const styles = StyleSheet.create({
     ...Shadows.buttonDark,
   },
   primaryBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: Colors.ctaInk,
   },
   pressed: {
     opacity: 0.76,
     transform: [{ scale: 0.985 }],
-  },
-  emptyTrainingWrap: {
-    alignItems: 'center',
-    paddingVertical: 14,
-    gap: 8,
-  },
-  emptyTrainingTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: Colors.inkPrimary,
-  },
-  emptyTrainingDesc: {
-    fontSize: 12.5,
-    lineHeight: 19,
-    color: Colors.inkSecondary,
-    textAlign: 'center',
-  },
-  trainingTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  trainingBadges: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  modeMiniPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1,
-    borderColor: Colors.borderActive,
-  },
-  modeMiniText: {
-    fontSize: 9.5,
-    fontWeight: '700',
-    letterSpacing: 0.7,
-    color: Colors.inkPrimary,
-  },
-  trainingTopic: {
-    fontSize: 15.5,
-    fontWeight: '700',
-    letterSpacing: -0.2,
-    color: Colors.inkPrimary,
-  },
-  trainingParticipants: {
-    fontSize: 11.5,
-    color: Colors.inkTertiary,
-    marginTop: -6,
-  },
-  conclusionBox: {
-    padding: 12,
-    borderRadius: Radii.sm,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-    gap: 4,
-  },
-  twinConclusionBox: {
-    backgroundColor: Colors.bgChassis,
-    borderColor: Colors.borderActive,
-    borderLeftWidth: 3,
-    borderLeftColor: Colors.inkPrimary,
-  },
-  conclusionLabel: {
-    fontSize: 9.5,
-    fontWeight: '700',
-    letterSpacing: 1,
-    color: Colors.inkTertiary,
-  },
-  twinConclusionLabel: {
-    fontSize: 9.5,
-    fontWeight: '700',
-    letterSpacing: 1,
-    color: Colors.inkPrimary,
-  },
-  conclusionBody: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: Colors.inkPrimary,
-  },
-  signOutBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    height: 44,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.bgChassis,
-    borderWidth: 1,
-    borderColor: Colors.signalDangerBorder,
-    ...Shadows.buttonLight,
-  },
-  signOutBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: Colors.signalDanger,
   },
   helperNote: {
     fontSize: 12,
@@ -1203,105 +1465,6 @@ const styles = StyleSheet.create({
   hintText: {
     fontSize: 11,
     color: Colors.inkTertiary,
-  },
-  eventItem: {
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: Colors.borderSubtle,
-    gap: 6,
-  },
-  eventTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  eventId: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: Colors.inkSecondary,
-  },
-  syncTag: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: Radii.pill,
-    borderWidth: 1,
-  },
-  syncTagOn: {
-    backgroundColor: Colors.signalLiveBg,
-    borderColor: Colors.signalLiveBorder,
-  },
-  syncTagLocal: {
-    backgroundColor: Colors.bgScreen,
-    borderColor: Colors.borderSubtle,
-  },
-  syncTagText: {
-    fontSize: 9.5,
-    fontWeight: '700',
-    color: Colors.inkTertiary,
-  },
-  syncTagTextOn: {
-    color: Colors.signalLive,
-  },
-  eventRoom: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: Colors.inkPrimary,
-  },
-  cipherPreview: {
-    fontSize: 11,
-    lineHeight: 16,
-    color: Colors.inkTertiary,
-    backgroundColor: Colors.bgScreen,
-    padding: 8,
-    borderRadius: Radii.xs,
-  },
-  decryptBox: {
-    padding: 10,
-    borderRadius: Radii.sm,
-    borderWidth: 1,
-    gap: 4,
-  },
-  decryptBoxOk: {
-    backgroundColor: Colors.signalLiveBg,
-    borderColor: Colors.signalLiveBorder,
-  },
-  decryptBoxErr: {
-    backgroundColor: Colors.signalDangerBg,
-    borderColor: Colors.signalDangerBorder,
-  },
-  decryptLabel: {
-    fontSize: 9.5,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-  },
-  decryptLabelOk: {
-    color: Colors.signalLive,
-  },
-  decryptLabelErr: {
-    color: Colors.signalDanger,
-  },
-  decryptText: {
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: Colors.inkPrimary,
-  },
-  decryptBtn: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1,
-    borderColor: Colors.borderActive,
-  },
-  decryptBtnText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: Colors.inkPrimary,
   },
   fieldLabel: {
     fontSize: 10,
@@ -1326,16 +1489,6 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
     fontSize: 13,
   },
-  textInputFull: {
-    height: 42,
-    paddingHorizontal: 12,
-    borderRadius: Radii.sm,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-    color: Colors.inkPrimary,
-    fontSize: 13,
-  },
   smallPrimaryBtn: {
     height: 42,
     paddingHorizontal: 16,
@@ -1350,74 +1503,31 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.ctaInk,
   },
-  codeBlock: {
-    padding: 12,
-    borderRadius: Radii.sm,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-  },
-  codeText: {
-    fontSize: 11,
-    lineHeight: 16,
-    color: Colors.inkSecondary,
-  },
-  planRow: {
-    padding: 13,
-    borderRadius: Radii.md,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-    gap: 5,
-  },
-  planRowActive: {
-    backgroundColor: Colors.surfaceActive,
-    borderColor: Colors.borderOnAir,
-  },
-  planTop: {
+  chipWrap: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
   },
-  planTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: Colors.inkPrimary,
-  },
-  planBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+  choiceChip: {
+    paddingHorizontal: 13,
+    paddingVertical: 7,
     borderRadius: Radii.pill,
-    backgroundColor: Colors.bgChassis,
+    backgroundColor: Colors.bgScreen,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
   },
-  planBadgeActive: {
+  choiceChipActive: {
     backgroundColor: Colors.ctaBg,
     borderColor: Colors.ctaBg,
   },
-  planBadgeText: {
-    fontSize: 9.5,
-    fontWeight: '700',
+  choiceText: {
+    fontSize: 12,
+    fontWeight: '600',
     color: Colors.inkSecondary,
   },
-  planBadgeTextActive: {
+  choiceTextActive: {
     color: Colors.ctaInk,
-  },
-  planDesc: {
-    fontSize: 12,
-    lineHeight: 18,
-    color: Colors.inkSecondary,
-  },
-  statusFeedback: {
-    fontSize: 12,
-    lineHeight: 18,
-    color: Colors.inkSecondary,
-    backgroundColor: Colors.bgScreen,
-    padding: 10,
-    borderRadius: Radii.sm,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
+    fontWeight: '700',
   },
   healthBadge: {
     paddingHorizontal: 8,
@@ -1464,40 +1574,145 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Colors.inkPrimary,
   },
-  sourceBoost: {
-    fontSize: 11,
+  readOnlyPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  readOnlyPillText: {
+    fontSize: 8.5,
     fontWeight: '700',
-    color: Colors.signalLive,
+    letterSpacing: 0.6,
+    color: Colors.inkTertiary,
   },
   sourceDesc: {
     fontSize: 12,
     lineHeight: 17,
     color: Colors.inkTertiary,
   },
-  chipWrap: {
+  signOutBtn: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 44,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.signalDangerBorder,
+    ...Shadows.buttonLight,
+  },
+  signOutBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.signalDanger,
+  },
+  emptyTrainingWrap: {
+    alignItems: 'center',
+    paddingVertical: 14,
     gap: 8,
   },
-  choiceChip: {
-    paddingHorizontal: 13,
-    paddingVertical: 7,
+  emptyTrainingTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  emptyTrainingDesc: {
+    fontSize: 12.5,
+    lineHeight: 19,
+    color: Colors.inkSecondary,
+    textAlign: 'center',
+  },
+  trainingTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  trainingBadges: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  modeMiniPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  modeMiniText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    color: Colors.inkPrimary,
+  },
+  syncTag: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: Radii.pill,
+    borderWidth: 1,
+  },
+  syncTagOn: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  syncTagLocal: {
+    backgroundColor: Colors.bgScreen,
     borderColor: Colors.borderSubtle,
   },
-  choiceChipActive: {
-    backgroundColor: Colors.ctaBg,
-    borderColor: Colors.ctaBg,
-  },
-  choiceText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: Colors.inkSecondary,
-  },
-  choiceTextActive: {
-    color: Colors.ctaInk,
+  syncTagText: {
+    fontSize: 9.5,
     fontWeight: '700',
+    color: Colors.inkTertiary,
+  },
+  syncTagTextOn: {
+    color: Colors.signalLive,
+  },
+  trainingTopic: {
+    fontSize: 15.5,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    color: Colors.inkPrimary,
+  },
+  trainingParticipants: {
+    fontSize: 11.5,
+    color: Colors.inkTertiary,
+    marginTop: -6,
+  },
+  conclusionBox: {
+    padding: 12,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 4,
+  },
+  twinConclusionBox: {
+    backgroundColor: Colors.bgChassis,
+    borderColor: Colors.borderActive,
+    borderLeftWidth: 3,
+    borderLeftColor: Colors.inkPrimary,
+  },
+  conclusionLabel: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: Colors.inkTertiary,
+  },
+  twinConclusionLabel: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: Colors.inkPrimary,
+  },
+  conclusionBody: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: Colors.inkPrimary,
   },
 });

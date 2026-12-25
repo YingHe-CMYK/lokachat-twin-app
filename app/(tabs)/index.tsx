@@ -134,21 +134,24 @@ export default function BroadcastScreen() {
 
   const filteredIdeas = MOONSHOT_IDEAS;
 
-  // Split ideas into 3 danmaku tracks
+  // Split all 15 moonshots across 4 dense staggered danmaku tracks
   const tracks = useMemo(() => {
-    const source = filteredIdeas.length >= 3 ? filteredIdeas : MOONSHOT_IDEAS;
+    const source = filteredIdeas.length >= 4 ? filteredIdeas : MOONSHOT_IDEAS;
     const t0: MoonshotIdea[] = [];
     const t1: MoonshotIdea[] = [];
     const t2: MoonshotIdea[] = [];
+    const t3: MoonshotIdea[] = [];
     source.forEach((item, idx) => {
-      if (idx % 3 === 0) t0.push(item);
-      else if (idx % 3 === 1) t1.push(item);
-      else t2.push(item);
+      if (idx % 4 === 0) t0.push(item);
+      else if (idx % 4 === 1) t1.push(item);
+      else if (idx % 4 === 2) t2.push(item);
+      else t3.push(item);
     });
     return [
-      t0.length ? t0 : source.slice(0, 2),
-      t1.length ? t1 : source.slice(0, 2),
-      t2.length ? t2 : source.slice(0, 2),
+      t0.length ? t0 : source.slice(0, 3),
+      t1.length ? t1 : source.slice(0, 3),
+      t2.length ? t2 : source.slice(0, 3),
+      t3.length ? t3 : source.slice(0, 3),
     ];
   }, [filteredIdeas]);
 
@@ -406,17 +409,26 @@ export default function BroadcastScreen() {
   return (
     <View style={styles.root}>
       <SafeAreaView style={styles.safe} edges={['top']}>
-        {/* Top Bar — Clean Sans-Serif Brand + Minimal 34×34 Circular Icon Actions */}
+        {/* Top Bar — Clean Sans-Serif Brand + Clickable Twin Badge + Minimal Circular Actions */}
         <View style={styles.header}>
           <View style={styles.brandRow}>
             <Text style={styles.brandTitle}>LokaChat</Text>
+            <Pressable
+              onPress={() => router.push('/(tabs)/brain')}
+              style={({ pressed }) => [styles.twinBadgeBtn, pressed && styles.pressed]}
+              accessibilityLabel={`Open ${mind.twinName || 'Nora'} Twin Hub`}
+            >
+              <View style={[styles.liveDot, !apiOnline && styles.liveDotMuted]} />
+              <Text style={styles.twinBadgeText} numberOfLines={1}>
+                {mind.twinName || 'Nora'}
+              </Text>
+            </Pressable>
             <Pressable
               onPress={() => pingPlatformApi()}
               style={({ pressed }) => [styles.liveInline, pressed && styles.pressed]}
               accessibilityLabel={apiOnline ? 'Live platform API connected' : 'Tap to reconnect platform API'}
             >
-              <View style={[styles.liveDot, !apiOnline && styles.liveDotMuted]} />
-              <Text style={styles.liveInlineText}>Live</Text>
+              <Text style={styles.liveInlineText}>{apiOnline ? 'Live' : 'Local'}</Text>
             </Pressable>
           </View>
 
@@ -440,7 +452,7 @@ export default function BroadcastScreen() {
             <Pressable
               onPress={() => router.push('/(tabs)/brain')}
               style={({ pressed }) => [styles.iconCircleBtn, pressed && styles.pressed]}
-              accessibilityLabel="Open Nostr E2EE Vault"
+              accessibilityLabel="Open Twin Hub & Nostr E2EE Vault"
             >
               <Lock color={Colors.inkPrimary} size={15} strokeWidth={1.9} />
             </Pressable>
@@ -453,25 +465,6 @@ export default function BroadcastScreen() {
           showsVerticalScrollIndicator={false}
           indicatorStyle="black"
         >
-          {/* Compact Tune Bar (All breakthroughs flow continuously without bottom channel clutter) */}
-          <View style={[styles.channelRow, { justifyContent: 'flex-end' }]}>
-            <Pressable
-              onPress={() => setTuneOpen(prev => !prev)}
-              style={({ pressed }) => [
-                styles.tuneBtn,
-                tuneOpen && styles.tuneBtnActive,
-                pressed && styles.pressed,
-              ]}
-            >
-              <SlidersHorizontal
-                color={tuneOpen ? Colors.ctaInk : Colors.inkSecondary}
-                size={13}
-                strokeWidth={2}
-              />
-              <Text style={[styles.tuneText, tuneOpen && styles.tuneTextActive]}>Tune</Text>
-            </Pressable>
-          </View>
-
           {/* Optional Twin Lens Tune Drawer */}
           {tuneOpen ? (
             <View style={styles.tunePanel}>
@@ -516,30 +509,51 @@ export default function BroadcastScreen() {
             </View>
           ) : null}
 
-          {/* Multi-Track Horizontal Danmaku Signal Stream */}
+          {/* Dense 4-Track Horizontal Danmaku Signal Stream Tight Against Broadcast Stage */}
           <View style={styles.danmakuSection}>
             <View style={styles.sectionHeaderRow}>
               <Text style={styles.sectionEyebrow}>LIVE SIGNAL STREAM · 15 MOONSHOTS</Text>
-              <Text style={styles.sectionHint}>Tap any signal to inspect blueprint</Text>
+              <Pressable
+                onPress={() => setTuneOpen(prev => !prev)}
+                style={({ pressed }) => [
+                  styles.tuneMiniBtn,
+                  tuneOpen && styles.tuneBtnActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <SlidersHorizontal
+                  color={tuneOpen ? Colors.ctaInk : Colors.inkSecondary}
+                  size={11.5}
+                  strokeWidth={2}
+                />
+                <Text style={[styles.tuneMiniText, tuneOpen && styles.tuneTextActive]}>Tune</Text>
+              </Pressable>
             </View>
             <View style={styles.marqueeStack}>
               <DanmakuTrack
                 items={tracks[0]}
                 selectedId={selectedIdea.id}
-                durationMs={34000}
+                durationMs={32000}
                 onSelect={handleSelectIdea}
               />
               <DanmakuTrack
                 items={tracks[1]}
                 selectedId={selectedIdea.id}
-                durationMs={42000}
+                durationMs={39000}
                 reverse
                 onSelect={handleSelectIdea}
               />
               <DanmakuTrack
                 items={tracks[2]}
                 selectedId={selectedIdea.id}
-                durationMs={38000}
+                durationMs={35000}
+                onSelect={handleSelectIdea}
+              />
+              <DanmakuTrack
+                items={tracks[3]}
+                selectedId={selectedIdea.id}
+                durationMs={43000}
+                reverse
                 onSelect={handleSelectIdea}
               />
             </View>
@@ -790,7 +804,7 @@ const styles = StyleSheet.create({
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
   },
   brandTitle: {
     fontSize: 19,
@@ -798,11 +812,29 @@ const styles = StyleSheet.create({
     letterSpacing: -0.5,
     color: Colors.inkPrimary,
   },
-  liveInline: {
+  twinBadgeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    maxWidth: 112,
+    ...Shadows.buttonLight,
+  },
+  twinBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  liveInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgScreen,
@@ -960,16 +992,33 @@ const styles = StyleSheet.create({
   tuneChipTextActive: {
     color: Colors.inkPrimary,
   },
+  tuneMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  tuneMiniText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
   danmakuSection: {
-    paddingTop: 2,
-    paddingBottom: 10,
-    gap: 5,
+    paddingTop: 0,
+    paddingBottom: 6,
+    gap: 4,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
+    paddingTop: 4,
   },
   sectionEyebrow: {
     fontSize: 10.5,
@@ -982,7 +1031,7 @@ const styles = StyleSheet.create({
     color: Colors.inkTertiary,
   },
   marqueeStack: {
-    gap: 5,
+    gap: 4,
   },
   marqueeRowClip: {
     overflow: 'hidden',
@@ -991,21 +1040,21 @@ const styles = StyleSheet.create({
   marqueeTrack: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingLeft: 12,
+    gap: 5,
+    paddingLeft: 10,
   },
   danmakuPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    paddingVertical: 5.5,
-    marginRight: 2,
+    paddingVertical: 5,
+    marginRight: 1,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgChassis,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
-    maxWidth: 295,
+    maxWidth: 285,
   },
   danmakuPillActive: {
     backgroundColor: Colors.surfaceActive,
