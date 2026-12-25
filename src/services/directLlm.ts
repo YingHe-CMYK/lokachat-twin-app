@@ -7,6 +7,12 @@
    - Strictly honest: never fabricates replies when unconfigured or when an upstream call fails. */
 
 import { ByokLlmConfig, ByokProvider } from '../types/twin';
+import {
+  callExternalAgentEndpoint,
+  ExternalEndpointProtocol,
+  fetchUpstreamAgentSkill,
+  UpstreamSkillDoc,
+} from './agentRuntime';
 
 export interface DirectLlmPreset {
   id: Exclude<ByokProvider, 'auto'>;
@@ -40,6 +46,14 @@ export const DIRECT_LLM_PRESETS: Record<Exclude<ByokProvider, 'auto'>, DirectLlm
     baseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
     keyPlaceholder: 'sk-…',
+    requiresKey: true,
+  },
+  huggingface: {
+    id: 'huggingface',
+    label: 'HuggingFace',
+    baseUrl: 'https://router.huggingface.co/v1',
+    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct',
+    keyPlaceholder: 'hf_…',
     requiresKey: true,
   },
   anthropic: {
@@ -90,6 +104,7 @@ export interface DirectTrainingMemory {
 
 export interface CallDirectLlmInput {
   byok?: Partial<ByokLlmConfig>;
+  roomId?: string;
   speakerName: string;
   speakerRole?: string;
   speakerBio?: string;
@@ -101,6 +116,12 @@ export interface CallDirectLlmInput {
   history?: DirectHistoryMessage[];
   trainingMemories?: DirectTrainingMemory[];
   maxTokens?: number;
+  externalEndpointUrl?: string;
+  externalProtocol?: ExternalEndpointProtocol;
+  externalApiKey?: string;
+  externalModel?: string;
+  upstreamSkillUrl?: string;
+  hfModelId?: string;
 }
 
 export interface CallDirectLlmResult {
@@ -110,6 +131,7 @@ export interface CallDirectLlmResult {
   replyText?: string;
   provider?: string;
   model?: string;
+  agentSourceLabel?: string;
   latencyMs: number;
 }
 
@@ -138,6 +160,8 @@ export function resolveDirectProvider(
     if (apiKey.startsWith('sk-ant-')) return 'anthropic';
     if (apiKey.startsWith('AIza')) return 'gemini';
     if (apiKey.startsWith('sk-or-')) return 'openrouter';
+    if (apiKey.startsWith('hf_')) return 'huggingface';
+    if (baseUrl.includes('huggingface.co')) return 'huggingface';
     if (baseUrl.includes('deepseek')) return 'deepseek';
     if (baseUrl.includes('openrouter')) return 'openrouter';
     if (baseUrl.includes('anthropic')) return 'anthropic';
@@ -197,8 +221,10 @@ function buildPersonaGuidance(speakerName: string, speakerRole?: string, speaker
   return `Speak directly in character as ${cleanName}${roleDesc}.${bioDesc} Give concrete, firsthand, evidence-oriented perspective rather than generic platitudes.`;
 }
 
-export function buildGroundedSystemPrompt(input: CallDirectLlmInput): string {
-  const persona = buildPersonaGuidance(input.speakerName, input.speakerRole, input.speakerBio);
+export function buildGroundedSystemPrompt(
+  input: CallDirectLlmInput,
+  upstreamDoc?: UpstreamSkillDoc | null,
+): string {
   const recentTraining = (input.trainingMemories || [])
     .filter(m => m.yourConclusion?.trim() || m.twinConclusion?.trim())
     .slice(0, 6);
@@ -214,6 +240,25 @@ export function buildGroundedSystemPrompt(input: CallDirectLlmInput): string {
         ].join('\n')
       : 'No prior Twin Training entries recorded yet.';
 
+  if (upstreamDoc && upstreamDoc.content.trim()) {
+    const cappedSpec =
+      upstreamDoc.content.length > 14000
+        ? `${upstreamDoc.content.slice(0, 14000)}\n\n[Truncated at 14,000 chars of ${upstreamDoc.charCount} total chars from ${upstreamDoc.sourceRepo}]`
+        : upstreamDoc.content;
+
+    return [
+      `You are executing the real upstream community agent specification loaded live from ${upstreamDoc.url} (${upstreamDoc.label}).`,
+      `=== UPSTREAM AGENT SPECIFICATION (${upstreamDoc.sourceRepo}) ===\n${cappedSpec}\n=== END SPECIFICATION ===`,
+      `Live LokaChat voice roundtable topic: "${input.topic}".`,
+      memoryBlock,
+      'Voice roundtable output constraints:',
+      '- Stay strictly faithful to the upstream specification above.',
+      '- Reply in natural spoken English suitable for voice playback (2 to 4 crisp, high-signal sentences, under 105 words).',
+      '- Avoid markdown tables or meta-commentary about prompts.',
+    ].join('\n\n');
+  }
+
+  const persona = buildPersonaGuidance(input.speakerName, input.speakerRole, input.speakerBio);
   return [
     `You are participating in a live LokaChat voice roundtable on the topic: "${input.topic}".`,
     persona,
@@ -273,12 +318,38 @@ function extractErrorDetail(rawText: string, fallback: string): string {
 }
 
 export async function callDirectLlm(input: CallDirectLlmInput): Promise<CallDirectLlmResult> {
+  // 0. Priority 1: Live External Running Agent HTTP Endpoint (OpenClaw / ElizaOS / OpenAI-Compatible)
+  if (input.externalEndpointUrl && input.externalEndpointUrl.trim()) {
+    const extRes = await callExternalAgentEndpoint({
+      endpointUrl: input.externalEndpointUrl,
+      protocol: input.externalProtocol,
+      apiKey: input.externalApiKey,
+      model: input.externalModel,
+      agentName: input.speakerName,
+      topic: input.topic,
+      roomId: input.roomId || 'room_direct',
+      userName: input.userName,
+      userMessage: input.userMessage,
+      history: input.history,
+    });
+    return {
+      ok: extRes.ok,
+      code: extRes.code,
+      detail: extRes.detail,
+      replyText: extRes.replyText,
+      provider: extRes.provider,
+      model: extRes.model,
+      agentSourceLabel: extRes.agentSourceLabel,
+      latencyMs: extRes.latencyMs,
+    };
+  }
+
   const provider = resolveDirectProvider(input.byok);
   if (!provider) {
     return {
       ok: false,
       code: 'LLM_NOT_CONFIGURED',
-      detail: 'No live LLM API key configured. Add an API key in Twin Hub (OpenAI, OpenRouter, DeepSeek, Anthropic, Gemini, or Ollama).',
+      detail: 'No live LLM API key configured. Add an API key in Twin Hub (OpenAI, OpenRouter, DeepSeek, HuggingFace, Anthropic, Gemini, or Ollama).',
       latencyMs: 0,
     };
   }
@@ -286,21 +357,48 @@ export async function callDirectLlm(input: CallDirectLlmInput): Promise<CallDire
   const preset = DIRECT_LLM_PRESETS[provider];
   const apiKey = (input.byok?.apiKey || '').trim();
   const baseUrl = ((input.byok?.baseUrl || '').trim() || preset.baseUrl).replace(/\/+$/, '');
-  const model = (input.byok?.model || '').trim() || preset.defaultModel;
+  const userModel = (input.byok?.model || '').trim();
+  // When running on HuggingFace Router and the persona has trained HF weights (non-GGUF hosted model), target it if user kept default
+  const useHfTrainedWeights =
+    provider === 'huggingface' &&
+    Boolean(input.hfModelId?.trim()) &&
+    (!userModel || userModel === preset.defaultModel);
+  const model = useHfTrainedWeights
+    ? input.hfModelId!.trim()
+    : userModel || preset.defaultModel;
   const maxTokens = input.maxTokens ?? 260;
 
   if (preset.requiresKey && !apiKey) {
     return {
       ok: false,
       code: 'LLM_NOT_CONFIGURED',
-      detail: `${preset.label} requires an API key. Enter it in Twin Hub -> BYOK Live LLM Config.`,
+      detail: `${preset.label} requires an API key. Enter it in Twin Hub -> BYOK Live LLM API.`,
       provider,
       model,
       latencyMs: 0,
     };
   }
 
-  const systemPrompt = buildGroundedSystemPrompt(input);
+  // Priority 2: Fetch live upstream GitHub SKILL.md / AGENT.md / ElizaOS character.json
+  let upstreamDoc: UpstreamSkillDoc | null = null;
+  if (input.upstreamSkillUrl && input.upstreamSkillUrl.trim()) {
+    const fetched = await fetchUpstreamAgentSkill(input.upstreamSkillUrl);
+    if (fetched.ok && fetched.doc) {
+      upstreamDoc = fetched.doc;
+    }
+  }
+
+  const agentSourceLabel = upstreamDoc
+    ? useHfTrainedWeights
+      ? `${upstreamDoc.label} + HF Weights`
+      : upstreamDoc.label
+    : useHfTrainedWeights
+      ? `HF Weights · ${input.hfModelId!.split('/').pop()}`
+      : input.hfModelId
+        ? 'Profile Prompt (HF GGUF Ref)'
+        : 'Profile Prompt';
+
+  const systemPrompt = buildGroundedSystemPrompt(input, upstreamDoc);
   const recentHistory = (input.history || []).slice(-12);
 
   // 1. Anthropic Claude Messages API
@@ -373,7 +471,7 @@ export async function callDirectLlm(input: CallDirectLlmInput): Promise<CallDire
           latencyMs: res.latencyMs,
         };
       }
-      return { ok: true, replyText, provider, model, latencyMs: res.latencyMs };
+      return { ok: true, replyText, provider, model, agentSourceLabel, latencyMs: res.latencyMs };
     } catch {
       return {
         ok: false,
@@ -442,7 +540,7 @@ export async function callDirectLlm(input: CallDirectLlmInput): Promise<CallDire
           latencyMs: res.latencyMs,
         };
       }
-      return { ok: true, replyText, provider, model, latencyMs: res.latencyMs };
+      return { ok: true, replyText, provider, model, agentSourceLabel, latencyMs: res.latencyMs };
     } catch {
       return {
         ok: false,
@@ -501,7 +599,7 @@ export async function callDirectLlm(input: CallDirectLlmInput): Promise<CallDire
           latencyMs: res.latencyMs,
         };
       }
-      return { ok: true, replyText, provider, model, latencyMs: res.latencyMs };
+      return { ok: true, replyText, provider, model, agentSourceLabel, latencyMs: res.latencyMs };
     } catch {
       return {
         ok: false,
@@ -514,7 +612,7 @@ export async function callDirectLlm(input: CallDirectLlmInput): Promise<CallDire
     }
   }
 
-  // 4. OpenAI / OpenRouter / DeepSeek / Custom OpenAI-Compatible
+  // 4. OpenAI / OpenRouter / DeepSeek / HuggingFace / Custom OpenAI-Compatible
   const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -577,7 +675,7 @@ export async function callDirectLlm(input: CallDirectLlmInput): Promise<CallDire
         latencyMs: res.latencyMs,
       };
     }
-    return { ok: true, replyText, provider, model, latencyMs: res.latencyMs };
+    return { ok: true, replyText, provider, model, agentSourceLabel, latencyMs: res.latencyMs };
   } catch {
     return {
       ok: false,

@@ -78,6 +78,7 @@ export type ByokProvider =
   | 'openai'
   | 'openrouter'
   | 'deepseek'
+  | 'huggingface'
   | 'anthropic'
   | 'gemini'
   | 'ollama'

@@ -14,6 +14,11 @@ import {
   hasDirectLlmConfigured,
 } from './directLlm';
 import {
+  callExternalAgentEndpoint,
+  ExternalEndpointProtocol,
+  fetchUpstreamAgentSkill,
+} from './agentRuntime';
+import {
   AuthSession,
   ByokLlmConfig,
   DimKey,
@@ -1170,8 +1175,9 @@ export interface SendChatTurnResult {
   speakerName?: string;
   provider?: string;
   model?: string;
+  agentSourceLabel?: string;
   latencyMs?: number;
-  route?: 'backend' | 'direct';
+  route?: 'backend' | 'direct' | 'external';
 }
 
 export async function sendChatTurnRemote(input: {
@@ -1189,20 +1195,79 @@ export async function sendChatTurnRemote(input: {
   byok?: Partial<ByokLlmConfig>;
   history?: DirectHistoryMessage[];
   trainingMemories?: DirectTrainingMemory[];
+  externalEndpointUrl?: string;
+  externalProtocol?: ExternalEndpointProtocol;
+  externalApiKey?: string;
+  externalModel?: string;
+  upstreamSkillUrl?: string;
+  hfModelId?: string;
 }): Promise<SendChatTurnResult> {
+  // 0. Priority 1: Live External Running Agent Endpoint (OpenClaw / ElizaOS / OpenAI-Compatible)
+  if (input.externalEndpointUrl && input.externalEndpointUrl.trim()) {
+    const extRes = await callExternalAgentEndpoint({
+      endpointUrl: input.externalEndpointUrl,
+      protocol: input.externalProtocol,
+      apiKey: input.externalApiKey,
+      model: input.externalModel,
+      agentName: input.speakerName,
+      topic: input.topic,
+      roomId: input.roomId,
+      userName: input.userName,
+      userMessage: input.userMessage,
+      history: input.history,
+    });
+    if (extRes.ok && extRes.replyText) {
+      return {
+        ok: true,
+        replyText: extRes.replyText,
+        replyMessageId: `ext_${Date.now().toString(36)}`,
+        speakerName: input.speakerName,
+        provider: extRes.provider,
+        model: extRes.model,
+        agentSourceLabel: extRes.agentSourceLabel,
+        latencyMs: extRes.latencyMs,
+        route: 'external',
+      };
+    }
+    return {
+      ok: false,
+      code: extRes.code || 'LLM_UPSTREAM_ERROR',
+      detail: extRes.detail || 'External agent endpoint failed.',
+      provider: extRes.provider,
+      model: extRes.model,
+      agentSourceLabel: extRes.agentSourceLabel,
+      latencyMs: extRes.latencyMs,
+    };
+  }
+
   const byok = input.byok;
   const directReady = hasDirectLlmConfigured(byok);
 
-  // Map mobile-only presets (openrouter / deepseek) to openai_compatible when forwarding to Loka backend
+  // Map mobile presets (openrouter / deepseek / huggingface) to openai_compatible when forwarding to Loka backend
   let backendProvider: string | undefined =
     byok?.provider && byok.provider !== 'auto' ? byok.provider : undefined;
   let backendBaseUrl = byok?.baseUrl?.trim() || undefined;
   let backendModel = byok?.model?.trim() || undefined;
-  if (backendProvider === 'openrouter' || backendProvider === 'deepseek') {
+  if (
+    backendProvider === 'openrouter' ||
+    backendProvider === 'deepseek' ||
+    backendProvider === 'huggingface'
+  ) {
     const preset = DIRECT_LLM_PRESETS[backendProvider];
     backendProvider = 'openai_compatible';
     if (!backendBaseUrl) backendBaseUrl = preset.baseUrl;
     if (!backendModel) backendModel = preset.defaultModel;
+  }
+
+  // If persona has a real upstream GitHub SKILL.md / AGENT.md, fetch it upfront so both backend and direct routes execute real upstream specs!
+  let prefetchedUpstreamLabel: string | undefined;
+  let enrichedBio = input.speakerBio || '';
+  if (input.upstreamSkillUrl && input.upstreamSkillUrl.trim() && cachedApiBaseUrl) {
+    const fetched = await fetchUpstreamAgentSkill(input.upstreamSkillUrl);
+    if (fetched.ok && fetched.doc) {
+      prefetchedUpstreamLabel = fetched.doc.label;
+      enrichedBio = `[UPSTREAM ${fetched.doc.label} from ${fetched.doc.sourceRepo}]\n${fetched.doc.content.slice(0, 8000)}`;
+    }
   }
 
   // 1. If a Loka Server URL is configured, try POST /api/v1/chat/turn first
@@ -1217,7 +1282,9 @@ export async function sendChatTurnRemote(input: {
           speaker_key: input.speakerKey || '',
           speaker_name: input.speakerName,
           speaker_role: input.speakerRole || '',
-          speaker_bio: input.speakerBio || '',
+          speaker_bio: enrichedBio,
+          upstream_skill_url: input.upstreamSkillUrl || undefined,
+          hf_model_id: input.hfModelId || undefined,
           topic: input.topic,
           user_message: input.userMessage,
           user_name: input.userName || 'You',
@@ -1234,6 +1301,11 @@ export async function sendChatTurnRemote(input: {
     if (res.ok && res.data) {
       const replyMsg = (res.data.reply_message as Record<string, unknown> | undefined) || {};
       const replyText = String(replyMsg.content ?? '').trim();
+      const backendSourceLabel =
+        typeof res.data.agent_source_label === 'string'
+          ? res.data.agent_source_label
+          : prefetchedUpstreamLabel ||
+            (input.hfModelId ? 'Profile + HF Ref' : 'Profile Prompt');
       return {
         ok: true,
         replyText,
@@ -1241,13 +1313,12 @@ export async function sendChatTurnRemote(input: {
         speakerName: String(replyMsg.sender_name ?? input.speakerName),
         provider: typeof res.data.provider === 'string' ? res.data.provider : undefined,
         model: typeof res.data.model === 'string' ? res.data.model : undefined,
+        agentSourceLabel: backendSourceLabel,
         latencyMs: typeof res.data.latency_ms === 'number' ? res.data.latency_ms : res.latencyMs,
         route: 'backend',
       };
     }
 
-    // If backend failed with upstream error (502) and user didn't want direct fallback, surface it
-    // If backend is unreachable (status 0) or returned 503 LLM_NOT_CONFIGURED and direct BYOK is configured -> fall through to real direct LLM!
     const shouldTryDirect =
       directReady && (res.status === 0 || res.status === 503 || res.status === 400 || res.status === 422);
 
@@ -1265,7 +1336,7 @@ export async function sendChatTurnRemote(input: {
         res.data && typeof res.data.detail === 'string'
           ? res.data.detail
           : errCode === 'LLM_NOT_CONFIGURED'
-            ? 'No live LLM connected — configure your API key in Twin Hub (OpenAI, OpenRouter, DeepSeek, Anthropic, Gemini, or Ollama) to run standalone.'
+            ? 'No live LLM connected — configure your API key in Twin Hub (OpenAI, OpenRouter, DeepSeek, HuggingFace, Anthropic, Gemini, or Ollama) to run standalone.'
             : res.error || `Backend unreachable at ${cachedApiBaseUrl}.`;
 
       return {
@@ -1278,10 +1349,11 @@ export async function sendChatTurnRemote(input: {
     }
   }
 
-  // 2. Standalone Direct LLM Call (real native fetch to OpenAI / OpenRouter / DeepSeek / Anthropic / Gemini / Ollama)
+  // 2. Standalone Direct LLM Call (loads real upstream GitHub SKILL.md / AGENT.md or HF Router live!)
   if (directReady) {
     const directRes = await callDirectLlm({
       byok,
+      roomId: input.roomId,
       speakerKey: input.speakerKey,
       speakerName: input.speakerName,
       speakerRole: input.speakerRole,
@@ -1292,6 +1364,8 @@ export async function sendChatTurnRemote(input: {
       userMessage: input.userMessage,
       history: input.history,
       trainingMemories: input.trainingMemories,
+      upstreamSkillUrl: input.upstreamSkillUrl,
+      hfModelId: input.hfModelId,
     });
 
     if (directRes.ok && directRes.replyText) {
@@ -1302,6 +1376,7 @@ export async function sendChatTurnRemote(input: {
         speakerName: input.speakerName,
         provider: directRes.provider,
         model: directRes.model,
+        agentSourceLabel: directRes.agentSourceLabel,
         latencyMs: directRes.latencyMs,
         route: 'direct',
       };
@@ -1313,6 +1388,7 @@ export async function sendChatTurnRemote(input: {
       detail: directRes.detail || 'Direct LLM call failed.',
       provider: directRes.provider,
       model: directRes.model,
+      agentSourceLabel: directRes.agentSourceLabel,
       latencyMs: directRes.latencyMs,
     };
   }
@@ -1322,7 +1398,7 @@ export async function sendChatTurnRemote(input: {
     ok: false,
     code: 'LLM_NOT_CONFIGURED',
     detail:
-      'No live LLM connected — add your API key in Twin Hub (OpenAI, OpenRouter, DeepSeek, Anthropic, Gemini, or Ollama) to run standalone.',
+      'No live LLM connected — add your API key in Twin Hub (OpenAI, OpenRouter, DeepSeek, HuggingFace, Anthropic, Gemini, or Ollama) to run standalone.',
   };
 }
 

@@ -61,6 +61,7 @@ const BYOK_PROVIDERS: { id: Exclude<ByokProvider, 'auto'>; label: string }[] = [
   { id: 'openai', label: 'OpenAI' },
   { id: 'openrouter', label: 'OpenRouter' },
   { id: 'deepseek', label: 'DeepSeek' },
+  { id: 'huggingface', label: 'HuggingFace' },
   { id: 'anthropic', label: 'Anthropic' },
   { id: 'gemini', label: 'Gemini' },
   { id: 'ollama', label: 'Ollama' },

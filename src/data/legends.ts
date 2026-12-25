@@ -1,5 +1,6 @@
 /* Legends Mode — High-IQ Historical First-Principles Agents & Contemporary Titans for LokaChat */
 import type { ImageSourcePropType } from 'react-native';
+import type { AgentSourceKind } from '../services/agentRuntime';
 
 export const LEGEND_PORTRAITS: Record<string, ImageSourcePropType> = {
   // Historical Legends
@@ -59,6 +60,11 @@ export interface LegendProfile {
   githubRepo?: string;
   githubUrl?: string;
   starsLabel?: string;
+  agentSourceKind?: AgentSourceKind;
+  upstreamSkillUrl?: string;
+  upstreamSkillRepo?: string;
+  hfModelId?: string;
+  hfModelUrl?: string;
 }
 
 export const LEGENDS_ROSTER: LegendProfile[] = [
@@ -98,6 +104,9 @@ export const LEGENDS_ROSTER: LegendProfile[] = [
     voiceLangHint: 'en-GB',
     openingLens: 'invariant structure before brute-force computation',
     challengeStyle: 'asks what physical invariant must remain true when the model is wrong',
+    agentSourceKind: 'hf_weights',
+    hfModelId: 'Weyaxi/Einstein-v6.1-Llama3-8B',
+    hfModelUrl: 'https://huggingface.co/Weyaxi/Einstein-v6.1-Llama3-8B',
   },
   {
     id: 'turing',
@@ -140,6 +149,7 @@ export const LEGENDS_ROSTER: LegendProfile[] = [
     voiceLangHint: 'en-GB',
     openingLens: 'formal verifiability and cryptographic soundness',
     challengeStyle: 'presses for a crisp decision procedure and machine-checkable boundary',
+    agentSourceKind: 'profile_only',
   },
   {
     id: 'curie',
@@ -179,6 +189,7 @@ export const LEGENDS_ROSTER: LegendProfile[] = [
     voiceLangHint: 'en-GB',
     openingLens: 'pure empirical isolation and repeatable measurement',
     challengeStyle: 'demands controlled bench validation before trusting any synthetic prediction',
+    agentSourceKind: 'profile_only',
   },
   {
     id: 'feynman',
@@ -218,6 +229,11 @@ export const LEGENDS_ROSTER: LegendProfile[] = [
     voiceLangHint: 'en-US',
     openingLens: 'firsthand hardware intuition and anti-self-deception',
     challengeStyle: 'cuts straight to the physical failure mode that nobody put in the slide deck',
+    agentSourceKind: 'github_skill_and_hf',
+    upstreamSkillUrl: 'https://raw.githubusercontent.com/AskRoundtable/expert-skills/main/skills/expert-feynman/SKILL.md',
+    upstreamSkillRepo: 'AskRoundtable/expert-skills',
+    hfModelId: 'prithivMLmods/Feynman-Grpo-Exp-GGUF',
+    hfModelUrl: 'https://huggingface.co/prithivMLmods/Feynman-Grpo-Exp-GGUF',
   },
   {
     id: 'lovelace',
@@ -258,6 +274,7 @@ export const LEGENDS_ROSTER: LegendProfile[] = [
     voiceLangHint: 'en-GB',
     openingLens: 'symbolic structure uniting formal logic with creative expression',
     challengeStyle: 'focuses on the expressive representation layer where human intent lives',
+    agentSourceKind: 'profile_only',
   },
   {
     id: 'davinci',
@@ -298,6 +315,7 @@ export const LEGENDS_ROSTER: LegendProfile[] = [
     voiceLangHint: 'en-GB',
     openingLens: 'cross-disciplinary synthesis of mechanics, perception, and craft',
     challengeStyle: 'connects anatomy, spatial geometry, and tactile prototypes into one cohesive system',
+    agentSourceKind: 'profile_only',
   },
 ];
 
@@ -321,6 +339,11 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     voiceLangHint: 'en-US',
     openingLens: 'first-principles physics and deletion of unnecessary constraints',
     challengeStyle: 'presses for a working hardware or software stress test within 48 hours',
+    agentSourceKind: 'github_skill_and_hf',
+    upstreamSkillUrl: 'https://raw.githubusercontent.com/alchaincyf/elon-musk-skill/main/SKILL.md',
+    upstreamSkillRepo: 'alchaincyf/elon-musk-skill',
+    hfModelId: 'mradermacher/Llama3-ElonMusk-v1-GGUF',
+    hfModelUrl: 'https://huggingface.co/mradermacher/Llama3-ElonMusk-v1-GGUF',
   },
   {
     id: 'trump',
@@ -341,6 +364,9 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     voiceLangHint: 'en-US',
     openingLens: 'negotiation leverage and unmistakable positioning',
     challengeStyle: 'cuts straight to who holds real power and how to win the terms',
+    agentSourceKind: 'hf_weights',
+    hfModelId: 'BumBelDumBel/TRUMP',
+    hfModelUrl: 'https://huggingface.co/BumBelDumBel/TRUMP',
   },
   {
     id: 'huang',
@@ -361,6 +387,7 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     voiceLangHint: 'en-US',
     openingLens: 'full-stack accelerated simulation and zero-billion-dollar markets',
     challengeStyle: 'connects algorithms, compilers, and compute into one compounding loop',
+    agentSourceKind: 'profile_only',
   },
   {
     id: 'altman',
@@ -381,6 +408,7 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     voiceLangHint: 'en-US',
     openingLens: 'compounding intelligence scaling and high-agency execution',
     challengeStyle: 'focuses on shipping to obsessive early users and riding the scaling curve',
+    agentSourceKind: 'profile_only',
   },
   {
     id: 'jobs',
@@ -401,6 +429,9 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     voiceLangHint: 'en-US',
     openingLens: 'end-to-end taste and ruthless subtraction of friction',
     challengeStyle: 'cuts straight through bloated features to the core human experience',
+    agentSourceKind: 'github_skill',
+    upstreamSkillUrl: 'https://raw.githubusercontent.com/alchaincyf/steve-jobs-skill/main/SKILL.md',
+    upstreamSkillRepo: 'alchaincyf/steve-jobs-skill',
   },
   {
     id: 'buffett',
@@ -424,6 +455,11 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     githubRepo: 'virattt/ai-hedge-fund',
     githubUrl: 'https://github.com/virattt/ai-hedge-fund',
     starsLabel: '★ 65.3k',
+    agentSourceKind: 'github_skill_and_hf',
+    upstreamSkillUrl: 'https://raw.githubusercontent.com/MrMaii/Warren-Buffett-Agent/main/agent/AGENT.md',
+    upstreamSkillRepo: 'MrMaii/Warren-Buffett-Agent',
+    hfModelId: 'shivaprasadks/Llama-3.2-3B-Buffett-Reasoning-v1-GGUF',
+    hfModelUrl: 'https://huggingface.co/shivaprasadks/Llama-3.2-3B-Buffett-Reasoning-v1-GGUF',
   },
   {
     id: 'munger',
@@ -444,6 +480,9 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     voiceLangHint: 'en-US',
     openingLens: 'inversion and incentive-aligned multidisciplinary judgment',
     challengeStyle: 'exposes hidden incentive conflicts and wishful assumptions instantly',
+    agentSourceKind: 'github_skill',
+    upstreamSkillUrl: 'https://raw.githubusercontent.com/alchaincyf/munger-skill/main/SKILL.md',
+    upstreamSkillRepo: 'alchaincyf/munger-skill',
   },
   {
     id: 'karpathy',
@@ -467,6 +506,7 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     githubRepo: 'karpathy/autoresearch',
     githubUrl: 'https://github.com/karpathy/autoresearch',
     starsLabel: '★ 102.9k',
+    agentSourceKind: 'profile_only',
   },
   {
     id: 'graham',
@@ -487,6 +527,11 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     voiceLangHint: 'en-US',
     openingLens: 'intense early user pull and doing things that do not scale',
     challengeStyle: 'tests whether you have real user hair-on-fire demand or a tarpit idea',
+    agentSourceKind: 'github_skill_and_hf',
+    upstreamSkillUrl: 'https://raw.githubusercontent.com/AskRoundtable/expert-skills/main/skills/expert-graham/SKILL.md',
+    upstreamSkillRepo: 'AskRoundtable/expert-skills',
+    hfModelId: 'dhruvsangani/Meta-Llma-3.2-3B-Instruct-Paul-Graham-GGUF',
+    hfModelUrl: 'https://huggingface.co/dhruvsangani/Meta-Llma-3.2-3B-Instruct-Paul-Graham-GGUF',
   },
   {
     id: 'naval',
@@ -507,6 +552,9 @@ export const CONTEMPORARY_TITANS: LegendProfile[] = [
     voiceLangHint: 'en-US',
     openingLens: 'specific knowledge paired with permissionless code and media leverage',
     challengeStyle: 'strips away status games to find compounding truth and asymmetric upside',
+    agentSourceKind: 'github_skill',
+    upstreamSkillUrl: 'https://raw.githubusercontent.com/AskRoundtable/expert-skills/main/skills/expert-naval/SKILL.md',
+    upstreamSkillRepo: 'AskRoundtable/expert-skills',
   },
 ];
 
@@ -579,6 +627,9 @@ export const GITHUB_OPEN_AGENTS: LegendProfile[] = [
     githubRepo: 'msitarzewski/agency-agents',
     githubUrl: 'https://github.com/msitarzewski/agency-agents',
     starsLabel: '★ 178.0k',
+    agentSourceKind: 'github_skill',
+    upstreamSkillUrl: 'https://raw.githubusercontent.com/msitarzewski/agency-agents/main/engineering/engineering-frontend-developer.md',
+    upstreamSkillRepo: 'msitarzewski/agency-agents',
   },
   {
     id: 'browseruse',
@@ -717,6 +768,11 @@ export const GITHUB_OPEN_AGENTS: LegendProfile[] = [
     githubRepo: 'virattt/ai-hedge-fund',
     githubUrl: 'https://github.com/virattt/ai-hedge-fund',
     starsLabel: '★ 65.3k',
+    agentSourceKind: 'github_skill_and_hf',
+    upstreamSkillUrl: 'https://raw.githubusercontent.com/MrMaii/Warren-Buffett-Agent/main/agent/AGENT.md',
+    upstreamSkillRepo: 'MrMaii/Warren-Buffett-Agent',
+    hfModelId: 'shivaprasadks/Llama-3.2-3B-Buffett-Reasoning-v1-GGUF',
+    hfModelUrl: 'https://huggingface.co/shivaprasadks/Llama-3.2-3B-Buffett-Reasoning-v1-GGUF',
   },
   {
     id: 'crewai',
@@ -838,7 +894,10 @@ export const GITHUB_OPEN_AGENTS: LegendProfile[] = [
 export const ALL_FEATURED_MINDS: LegendProfile[] = [
   ...LEGENDS_ROSTER,
   ...CONTEMPORARY_TITANS,
-  ...GITHUB_OPEN_AGENTS,
+  ...GITHUB_OPEN_AGENTS.map(a => ({
+    ...a,
+    agentSourceKind: a.agentSourceKind || ('profile_only' as const),
+  })),
 ];
 
 export interface IdeaMatchInput {

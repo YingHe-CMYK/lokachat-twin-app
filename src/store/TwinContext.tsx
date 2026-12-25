@@ -32,6 +32,14 @@ import {
   matchLegendsForIdea,
 } from '../data/legends';
 import {
+  AgentSourceKind,
+  CustomExternalAgent,
+  deleteCustomExternalAgent,
+  ExternalEndpointProtocol,
+  loadCustomExternalAgents,
+  saveCustomExternalAgent,
+} from '../services/agentRuntime';
+import {
   acceptCallRemote,
   CallInvitation,
   checkPlatformHealth,
@@ -43,6 +51,8 @@ import {
   endRoomRemote,
   fetchSystemIntegrations,
   fetchTwinTrainingRemote,
+  getServerBaseUrl,
+  getSessionBearerToken,
   inviteCallRemote,
   loadApiBaseUrl,
   PlatformHealthResult,
@@ -166,6 +176,13 @@ export interface RoundtableParticipant {
   voiceRate?: number;
   voiceLangHint?: 'en-US' | 'en-GB';
   email?: string;
+  agentSourceKind?: AgentSourceKind;
+  upstreamSkillUrl?: string;
+  hfModelId?: string;
+  externalEndpointUrl?: string;
+  externalProtocol?: ExternalEndpointProtocol;
+  externalApiKey?: string;
+  externalModel?: string;
 }
 
 export interface RoundtableTurn {
@@ -180,6 +197,7 @@ export interface RoundtableTurn {
   cipher?: string;
   provider?: string;
   model?: string;
+  agentSourceLabel?: string;
   latencyMs?: number;
   voicePitch?: number;
   voiceRate?: number;
@@ -337,6 +355,9 @@ function legendToParticipant(legend: LegendProfile): RoundtableParticipant {
     voicePitch: legend.voicePitch,
     voiceRate: legend.voiceRate,
     voiceLangHint: legend.voiceLangHint,
+    agentSourceKind: legend.agentSourceKind,
+    upstreamSkillUrl: legend.upstreamSkillUrl,
+    hfModelId: legend.hfModelId,
   };
 }
 
@@ -375,6 +396,12 @@ interface TwinContextValue {
   updateByokConfig: (patch: Partial<ByokLlmConfig>) => void;
   integrations: SystemIntegrationsStatus | null;
   refreshIntegrations: () => Promise<SystemIntegrationsStatus | null>;
+  // Connected External & Upstream Custom Agents
+  customExternalAgents: CustomExternalAgent[];
+  addCustomExternalAgent: (
+    draft: Omit<CustomExternalAgent, 'id' | 'initials' | 'createdAt'> & { id?: string },
+  ) => Promise<CustomExternalAgent>;
+  removeCustomExternalAgent: (id: string) => Promise<void>;
   // Twin Training conclusions
   twinTraining: TwinTrainingRecord[];
   recordTwinTrainingConclusion: (input: {
@@ -469,6 +496,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
   const [twinTraining, setTwinTraining] = useState<TwinTrainingRecord[]>([]);
   const [byokConfig, setByokConfig] = useState<ByokLlmConfig>(DEFAULT_BYOK_CONFIG);
   const [integrations, setIntegrations] = useState<SystemIntegrationsStatus | null>(null);
+  const [customExternalAgents, setCustomExternalAgents] = useState<CustomExternalAgent[]>([]);
 
   const authSessionRef = useRef<AuthSession | null>(null);
   authSessionRef.current = authSession;
@@ -478,6 +506,8 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
   byokConfigRef.current = byokConfig;
   const twinTrainingRef = useRef<TwinTrainingRecord[]>(twinTraining);
   twinTrainingRef.current = twinTraining;
+  const customExternalAgentsRef = useRef<CustomExternalAgent[]>(customExternalAgents);
+  customExternalAgentsRef.current = customExternalAgents;
 
   // Platform API state
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(DEFAULT_PLATFORM_API_URL);
@@ -586,6 +616,15 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         setApiBaseUrl(savedUrl);
         setVaultIdentity(vaultState.identity);
         setVaultEvents(vaultState.events);
+
+        loadCustomExternalAgents(savedUrl, parsedSession?.token || '')
+          .then(list => {
+            if (alive) {
+              customExternalAgentsRef.current = list;
+              setCustomExternalAgents(list);
+            }
+          })
+          .catch(() => {});
 
         // Initial non-blocking health check + remote twin training sync
         checkPlatformHealth(savedUrl)
@@ -748,6 +787,33 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       AsyncStorage.setItem(BYOK_CONFIG_KEY, JSON.stringify(next)).catch(() => {});
       return next;
     });
+  }, []);
+
+  const addCustomExternalAgent = useCallback(
+    async (draft: Omit<CustomExternalAgent, 'id' | 'initials' | 'createdAt'> & { id?: string }) => {
+      const saved = await saveCustomExternalAgent(
+        draft,
+        getServerBaseUrl(),
+        getSessionBearerToken(),
+      );
+      setCustomExternalAgents(prev => {
+        const next = [saved, ...prev.filter(a => a.id !== saved.id)];
+        customExternalAgentsRef.current = next;
+        return next;
+      });
+      return saved;
+    },
+    [],
+  );
+
+  const removeCustomExternalAgent = useCallback(async (id: string) => {
+    const next = await deleteCustomExternalAgent(
+      id,
+      getServerBaseUrl(),
+      getSessionBearerToken(),
+    );
+    customExternalAgentsRef.current = next;
+    setCustomExternalAgents(next);
   }, []);
 
   const verifyEmailSession = useCallback(
@@ -1311,9 +1377,25 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         };
 
       const legendMeta = getLegendById(responder.id);
+      const customMeta = customExternalAgentsRef.current.find(a => a.id === responder.id);
       const speakerBio = legendMeta
         ? `${legendMeta.domain}. ${legendMeta.tagline}`
-        : `${responder.role} at ${responder.organization}`;
+        : customMeta
+          ? customMeta.tagline
+          : `${responder.role} at ${responder.organization}`;
+
+      const resolvedExternalEndpoint =
+        responder.externalEndpointUrl || customMeta?.externalEndpointUrl;
+      const resolvedExternalProtocol =
+        responder.externalProtocol || customMeta?.externalProtocol;
+      const resolvedExternalApiKey =
+        responder.externalApiKey || customMeta?.externalApiKey;
+      const resolvedExternalModel =
+        responder.externalModel || customMeta?.externalModel;
+      const resolvedUpstreamSkillUrl =
+        responder.upstreamSkillUrl || customMeta?.upstreamSkillUrl || legendMeta?.upstreamSkillUrl;
+      const resolvedHfModelId =
+        responder.hfModelId || customMeta?.hfModelId || legendMeta?.hfModelId;
 
       setActiveCall(prev =>
         prev && prev.roomId === current.roomId
@@ -1350,6 +1432,12 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         byok: byokConfigRef.current,
         history: historyForLlm,
         trainingMemories: trainingForLlm,
+        externalEndpointUrl: resolvedExternalEndpoint,
+        externalProtocol: resolvedExternalProtocol,
+        externalApiKey: resolvedExternalApiKey,
+        externalModel: resolvedExternalModel,
+        upstreamSkillUrl: resolvedUpstreamSkillUrl,
+        hfModelId: resolvedHfModelId,
       });
 
       if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return;
@@ -1394,6 +1482,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         cipher: sealedReply.cipher,
         provider: res.provider,
         model: res.model,
+        agentSourceLabel: res.agentSourceLabel,
         latencyMs: res.latencyMs,
         voicePitch: responder.voicePitch ?? 1.0,
         voiceRate: responder.voiceRate ?? 0.99,
@@ -1956,6 +2045,9 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         updateByokConfig,
         integrations,
         refreshIntegrations,
+        customExternalAgents,
+        addCustomExternalAgent,
+        removeCustomExternalAgent,
         twinTraining,
         recordTwinTrainingConclusion,
         syncTwinTraining,

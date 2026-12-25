@@ -537,8 +537,13 @@ export function VoiceRoundtableModal() {
     router.push('/(tabs)/brain');
   };
 
+  const hasExternalParticipant = activeCall.participants.some(p =>
+    Boolean(p.externalEndpointUrl),
+  );
   const hasLiveLlmReady =
-    hasDirectLlmConfigured(byokConfig) || Boolean(integrations?.llm?.configured);
+    hasExternalParticipant ||
+    hasDirectLlmConfigured(byokConfig) ||
+    Boolean(integrations?.llm?.configured);
 
   const builderParticipants = activeCall.participants.filter(p => p.kind === 'builder');
   const hasBuilderOutreach =
@@ -1140,6 +1145,32 @@ export function VoiceRoundtableModal() {
                     <View style={styles.turnMeta}>
                       <View style={styles.turnSenderRow}>
                         <Text style={styles.turnSender}>{turn.senderName}</Text>
+                        {turn.agentSourceLabel ? (
+                          <View
+                            style={[
+                              styles.sourceProvenancePill,
+                              (turn.agentSourceLabel.startsWith('GitHub') ||
+                                turn.agentSourceLabel.startsWith('External') ||
+                                turn.agentSourceLabel.startsWith('ElizaOS') ||
+                                turn.agentSourceLabel.startsWith('HF Weights')) &&
+                                styles.sourceProvenancePillLive,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.sourceProvenanceText,
+                                (turn.agentSourceLabel.startsWith('GitHub') ||
+                                  turn.agentSourceLabel.startsWith('External') ||
+                                  turn.agentSourceLabel.startsWith('ElizaOS') ||
+                                  turn.agentSourceLabel.startsWith('HF Weights')) &&
+                                  styles.sourceProvenanceTextLive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {turn.agentSourceLabel}
+                            </Text>
+                          </View>
+                        ) : null}
                         {turn.provider && turn.model ? (
                           <View style={styles.providerPill}>
                             <Text style={styles.providerPillText} numberOfLines={1}>
@@ -2033,8 +2064,30 @@ const styles = StyleSheet.create({
   turnSenderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    flexWrap: 'wrap',
+    gap: 5,
     flex: 1,
+  },
+  sourceProvenancePill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    maxWidth: 180,
+  },
+  sourceProvenancePillLive: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  sourceProvenanceText: {
+    fontSize: 8.5,
+    fontWeight: '700',
+    color: Colors.inkSecondary,
+  },
+  sourceProvenanceTextLive: {
+    color: Colors.signalLive,
   },
   turnSender: {
     fontSize: 11.5,
