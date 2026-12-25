@@ -59,6 +59,9 @@ export default function OnboardingScreen() {
     authSession,
     mind,
     apiOnline,
+    accountServerUrl,
+    accountConfig,
+    updateAccountServerUrl,
     byokConfig,
     updateByokConfig,
     vaultIdentity,
@@ -72,9 +75,13 @@ export default function OnboardingScreen() {
     authSession?.verified && !authSession?.twinNamed ? 2 : 1,
   );
 
-  // Step 1 — Standalone-First Local Nostr Identity + Optional Collapsible Server Email OTP
+  // Step 1 — Standalone-First Local Nostr Identity + Optional Collapsible Server Email OTP & Account Bridge (:8780)
   const [handleOrEmail, setHandleOrEmail] = useState(authSession?.email || '');
   const [serverOtpOpen, setServerOtpOpen] = useState(false);
+  const [accountServerDraft, setAccountServerDraft] = useState(accountServerUrl || '');
+  const [probingAccountServer, setProbingAccountServer] = useState(false);
+  const [accountBridgeStatus, setAccountBridgeStatus] = useState('');
+  const [accountBridgeOk, setAccountBridgeOk] = useState(false);
   const [email, setEmail] = useState(authSession?.email || '');
   const [codeSent, setCodeSent] = useState(false);
   const [devCode, setDevCode] = useState('');
@@ -118,6 +125,33 @@ export default function OnboardingScreen() {
   const tapHaptic = () => {
     if (Platform.OS !== 'web') {
       Haptics.selectionAsync().catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    setAccountServerDraft(accountServerUrl || '');
+  }, [accountServerUrl]);
+
+  const handleProbeAccountBridge = async () => {
+    tapHaptic();
+    setProbingAccountServer(true);
+    setAccountBridgeStatus('');
+    try {
+      const res = await updateAccountServerUrl(accountServerDraft);
+      if (res.ok && res.config.ready) {
+        setAccountBridgeOk(true);
+        setAccountBridgeStatus(
+          `Privy Ready · ${res.config.appId ? res.config.appId.slice(0, 14) : 'Connected'}`,
+        );
+      } else if (res.ok) {
+        setAccountBridgeOk(false);
+        setAccountBridgeStatus('Reachable · Privy App ID not configured');
+      } else {
+        setAccountBridgeOk(false);
+        setAccountBridgeStatus(res.error || 'Not configured');
+      }
+    } finally {
+      setProbingAccountServer(false);
     }
   };
 
@@ -348,10 +382,64 @@ export default function OnboardingScreen() {
                   {serverOtpOpen ? (
                     <View style={styles.serverOtpBody}>
                       <Text style={styles.serverOtpHint}>
-                        Only needed if you are syncing with a self-hosted Loka Server URL (set in
-                        Twin Hub).
+                        Only needed if you are syncing with a self-hosted Loka Server (:8000) or
+                        Account Server / Privy Bridge (:8780).
                       </Text>
 
+                      <Text style={styles.fieldLabel}>ACCOUNT SERVER (:8780 / PRIVY)</Text>
+                      <View style={styles.inputRow}>
+                        <KeyRound color={Colors.inkTertiary} size={15} strokeWidth={1.9} />
+                        <TextInput
+                          value={accountServerDraft}
+                          onChangeText={setAccountServerDraft}
+                          placeholder="Optional: http://127.0.0.1:8780"
+                          placeholderTextColor={Colors.inkTertiary}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          style={styles.textInput}
+                        />
+                      </View>
+
+                      <Pressable
+                        onPress={handleProbeAccountBridge}
+                        disabled={probingAccountServer}
+                        style={({ pressed }) => [styles.ceramicBtn, pressed && styles.btnPressed]}
+                      >
+                        {probingAccountServer ? (
+                          <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                        ) : (
+                          <ShieldCheck color={Colors.inkPrimary} size={14} strokeWidth={2} />
+                        )}
+                        <Text style={styles.ceramicBtnText}>
+                          {probingAccountServer ? 'Probing /api/config…' : 'Probe /api/config'}
+                        </Text>
+                      </Pressable>
+
+                      {accountBridgeStatus || accountConfig?.ready ? (
+                        <View
+                          style={[
+                            styles.deliveryStatusBadge,
+                            accountBridgeOk || accountConfig?.ready
+                              ? styles.deliveryBadgeLive
+                              : styles.deliveryBadgeDev,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.deliveryStatusBadgeText,
+                              (accountBridgeOk || accountConfig?.ready) &&
+                                styles.deliveryStatusBadgeTextLive,
+                            ]}
+                          >
+                            {accountBridgeStatus ||
+                              (accountConfig?.ready
+                                ? `Privy Ready · ${accountConfig.appId.slice(0, 14)}`
+                                : 'Not Configured')}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      <Text style={styles.fieldLabel}>LOKA PLATFORM EMAIL OTP</Text>
                       <View style={styles.inputRow}>
                         <Mail color={Colors.inkTertiary} size={15} strokeWidth={1.9} />
                         <TextInput

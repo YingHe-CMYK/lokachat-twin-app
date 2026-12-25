@@ -9,6 +9,9 @@ export interface AuthSession {
   accountId?: string;
   email: string;
   token?: string;
+  accountToken?: string;
+  walletAddress?: string;
+  privyUserId?: string;
   verified: boolean;
   twinName: string;
   twinNamed: boolean;

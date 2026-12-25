@@ -32,6 +32,16 @@ import {
   matchLegendsForIdea,
 } from '../data/legends';
 import {
+  AccountServerConfig,
+  fetchAccountConfig,
+  PrivySyncPayload,
+  PrivySyncResult,
+  readAccountServerUrl,
+  saveAccountCompanion,
+  syncPrivyIdentityToPlatform,
+  writeAccountServerUrl,
+} from '../services/accountBridge';
+import {
   AgentSourceKind,
   CustomExternalAgent,
   deleteCustomExternalAgent,
@@ -427,6 +437,14 @@ interface TwinContextValue {
   apiHealth: PlatformHealthResult | null;
   updateApiBaseUrl: (rawUrl: string) => Promise<PlatformHealthResult>;
   pingPlatformApi: () => Promise<PlatformHealthResult>;
+  // Account Server (:8780) & Privy Identity Bridge
+  accountServerUrl: string;
+  accountConfig: AccountServerConfig | null;
+  walletAddress?: string;
+  privyUserId?: string;
+  updateAccountServerUrl: (rawUrl: string) => Promise<{ ok: boolean; config: AccountServerConfig; error?: string }>;
+  probeAccountServer: (overrideUrl?: string) => Promise<{ ok: boolean; config: AccountServerConfig; error?: string }>;
+  syncPrivySession: (payload: PrivySyncPayload) => Promise<PrivySyncResult>;
   // Nostr E2EE Vault
   vaultIdentity: NostrVaultIdentity;
   vaultEvents: NostrVaultEvent[];
@@ -527,6 +545,12 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
   const [apiHealth, setApiHealth] = useState<PlatformHealthResult | null>(null);
   const apiOnline = Boolean(apiHealth?.ok);
 
+  // Account Server (:8780) & Privy Bridge state
+  const [accountServerUrl, setAccountServerUrl] = useState<string>('');
+  const [accountConfig, setAccountConfig] = useState<AccountServerConfig | null>(null);
+  const accountServerUrlRef = useRef<string>('');
+  accountServerUrlRef.current = accountServerUrl;
+
   // Nostr Vault state
   const [vaultIdentity, setVaultIdentity] = useState<NostrVaultIdentity>(() => createFreshVaultIdentity(1));
   const [vaultEvents, setVaultEvents] = useState<NostrVaultEvent[]>([]);
@@ -547,13 +571,14 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     let alive = true;
     (async () => {
       try {
-        const [rawMind, rawThreads, rawSession, rawTraining, rawByok, savedUrl, vaultState] = await Promise.all([
+        const [rawMind, rawThreads, rawSession, rawTraining, rawByok, savedUrl, savedAccountUrl, vaultState] = await Promise.all([
           AsyncStorage.getItem(MIND_KEY),
           AsyncStorage.getItem(THREADS_KEY),
           AsyncStorage.getItem(AUTH_SESSION_KEY),
           AsyncStorage.getItem(TWIN_TRAINING_KEY),
           AsyncStorage.getItem(BYOK_CONFIG_KEY),
           loadApiBaseUrl(),
+          readAccountServerUrl(),
           loadNostrVaultState(),
         ]);
         if (!alive) return;
@@ -627,8 +652,21 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
           if (Array.isArray(parsedT)) setThreads(parsedT);
         }
         setApiBaseUrl(savedUrl);
+        setAccountServerUrl(savedAccountUrl);
+        accountServerUrlRef.current = savedAccountUrl;
         setVaultIdentity(vaultState.identity);
         setVaultEvents(vaultState.events);
+
+        // Only probe Account Server (:8780) when user explicitly configured a URL (zero standalone timeout)
+        if (savedAccountUrl) {
+          fetchAccountConfig(savedAccountUrl)
+            .then(cfgRes => {
+              if (alive && cfgRes.ok) {
+                setAccountConfig(cfgRes.config);
+              }
+            })
+            .catch(() => {});
+        }
 
         loadCustomExternalAgents(savedUrl, parsedSession?.token || '')
           .then(list => {
@@ -794,6 +832,72 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     setApiHealth(res);
     return res;
   }, []);
+
+  const probeAccountServer = useCallback(async (overrideUrl?: string) => {
+    const targetUrl = overrideUrl !== undefined ? overrideUrl : accountServerUrlRef.current;
+    if (!targetUrl.trim()) {
+      setAccountConfig(null);
+      return {
+        ok: false,
+        config: { appId: '', clientId: '', ready: false },
+        error: 'Not configured',
+      };
+    }
+    const res = await fetchAccountConfig(targetUrl);
+    setAccountConfig(res.ok ? res.config : null);
+    return res;
+  }, []);
+
+  const updateAccountServerUrl = useCallback(async (rawUrl: string) => {
+    const normalized = await writeAccountServerUrl(rawUrl);
+    accountServerUrlRef.current = normalized;
+    setAccountServerUrl(normalized);
+    if (!normalized) {
+      setAccountConfig(null);
+      return {
+        ok: false,
+        config: { appId: '', clientId: '', ready: false },
+        error: 'Cleared (Standalone mode)',
+      };
+    }
+    const res = await fetchAccountConfig(normalized);
+    setAccountConfig(res.ok ? res.config : null);
+    return res;
+  }, []);
+
+  const syncPrivySession = useCallback(
+    async (payload: PrivySyncPayload): Promise<PrivySyncResult> => {
+      const result = await syncPrivyIdentityToPlatform(getServerBaseUrl(), {
+        ...payload,
+        nostr_npub: payload.nostr_npub || vaultIdentityRef.current.npub,
+        twin_name: payload.twin_name || mindRef.current.twinName,
+      });
+
+      const current = authSessionRef.current;
+      const mergedSession: AuthSession = {
+        userId: result.accountId || current?.userId || payload.privy_user_id,
+        accountId: result.accountId || current?.accountId || payload.privy_user_id,
+        email: payload.email || current?.email || '',
+        token: result.token || current?.token,
+        accountToken: payload.access_token || current?.accountToken,
+        walletAddress: result.walletAddress || payload.wallet_address || current?.walletAddress,
+        privyUserId: result.privyUserId || payload.privy_user_id || current?.privyUserId,
+        verified: true,
+        twinName: result.twinName || payload.twin_name || current?.twinName || mindRef.current.twinName,
+        twinNamed: Boolean(result.twinName || payload.twin_name || current?.twinNamed),
+        signedInAt: current?.signedInAt || Date.now(),
+        source: result.ok ? 'api' : current?.source || 'standalone',
+      };
+      if (result.token) {
+        setSessionBearerToken(result.token);
+      }
+      authSessionRef.current = mergedSession;
+      setAuthSession(mergedSession);
+      await AsyncStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(mergedSession)).catch(() => {});
+      return result;
+    },
+    [],
+  );
 
   const sealVaultMessage = useCallback(
     async (input: { roomId: string; roomTitle: string; senderName: string; plaintext: string; kind?: number }) => {
@@ -965,6 +1069,9 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         accountId: currentSession?.accountId || currentSession?.userId || npubId,
         email,
         token: currentSession?.token,
+        accountToken: currentSession?.accountToken,
+        walletAddress: currentSession?.walletAddress,
+        privyUserId: currentSession?.privyUserId,
         verified: true,
         twinName: res.twinName,
         twinNamed: true,
@@ -974,6 +1081,12 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       authSessionRef.current = updatedSession;
       setAuthSession(updatedSession);
       await AsyncStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(updatedSession)).catch(() => {});
+
+      // Also sync Twin name to Account Server (:8780) `/api/companion` if configured & token present
+      const acctTok = currentSession?.accountToken || currentSession?.token || '';
+      if (accountServerUrlRef.current && acctTok) {
+        saveAccountCompanion(accountServerUrlRef.current, acctTok, res.twinName).catch(() => {});
+      }
 
       persistMind(prev => {
         const completedTasks = { ...prev.completedTasks, onboarding: true };
@@ -2246,6 +2359,13 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         apiHealth,
         updateApiBaseUrl,
         pingPlatformApi,
+        accountServerUrl,
+        accountConfig,
+        walletAddress: authSession?.walletAddress,
+        privyUserId: authSession?.privyUserId,
+        updateAccountServerUrl,
+        probeAccountServer,
+        syncPrivySession,
         vaultIdentity,
         vaultEvents,
         sealVaultMessage,

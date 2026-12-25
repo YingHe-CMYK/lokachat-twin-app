@@ -180,6 +180,11 @@ export default function TwinHubScreen() {
     apiOnline,
     apiHealth,
     updateApiBaseUrl,
+    accountServerUrl,
+    accountConfig,
+    walletAddress,
+    privyUserId,
+    updateAccountServerUrl,
     vaultIdentity,
     vaultEvents,
     sealVaultMessage,
@@ -197,6 +202,9 @@ export default function TwinHubScreen() {
   const [nameSavedNote, setNameSavedNote] = useState('');
   const [platformUrlDraft, setPlatformUrlDraft] = useState(apiBaseUrl);
   const [testingApi, setTestingApi] = useState(false);
+  const [accountServerDraft, setAccountServerDraft] = useState(accountServerUrl);
+  const [testingAccountServer, setTestingAccountServer] = useState(false);
+  const [accountServerMsg, setAccountServerMsg] = useState('');
   const [refreshingInt, setRefreshingInt] = useState(false);
   const [rotatingKey, setRotatingKey] = useState(false);
   const [sealingNote, setSealingNote] = useState(false);
@@ -239,6 +247,10 @@ export default function TwinHubScreen() {
   useEffect(() => {
     setPlatformUrlDraft(apiBaseUrl);
   }, [apiBaseUrl]);
+
+  useEffect(() => {
+    setAccountServerDraft(accountServerUrl);
+  }, [accountServerUrl]);
 
   useEffect(() => {
     setByokProvider(byokConfig.provider === 'auto' ? 'openai' : byokConfig.provider);
@@ -371,6 +383,26 @@ export default function TwinHubScreen() {
       ]);
     } finally {
       setTestingApi(false);
+    }
+  };
+
+  const handleTestAccountServer = async () => {
+    tapHaptic();
+    setTestingAccountServer(true);
+    setAccountServerMsg('');
+    try {
+      const res = await updateAccountServerUrl(accountServerDraft);
+      if (res.ok && res.config.ready) {
+        setAccountServerMsg(
+          `Privy Ready · ${res.config.appId ? res.config.appId : 'Connected'}`,
+        );
+      } else if (res.ok) {
+        setAccountServerMsg('Account Server reachable · Privy App ID not configured');
+      } else {
+        setAccountServerMsg(res.error || 'Not Configured');
+      }
+    } finally {
+      setTestingAccountServer(false);
     }
   };
 
@@ -988,6 +1020,17 @@ export default function TwinHubScreen() {
                   </Text>
                 </View>
 
+                {walletAddress ? (
+                  <View style={styles.monoBox}>
+                    <Text style={styles.monoLabel}>
+                      PRIVY EMBEDDED WALLET{privyUserId ? ` · ${privyUserId.slice(0, 14)}` : ''}
+                    </Text>
+                    <Text style={styles.monoValue} numberOfLines={1}>
+                      {walletAddress}
+                    </Text>
+                  </View>
+                ) : null}
+
                 <View style={styles.btnRow}>
                   <Pressable
                     onPress={handleRotateKey}
@@ -1532,6 +1575,91 @@ export default function TwinHubScreen() {
                     />
                   </View>
                 ))}
+              </View>
+
+              {/* Optional Server Connections: Loka Platform (:8000) & Account Server / Privy (:8780) */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <Server color={Colors.inkPrimary} size={15} strokeWidth={2} />
+                    <Text style={styles.cardTitle}>Server Connections (Optional)</Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.healthBadge,
+                      apiOnline || accountConfig?.ready ? styles.healthBadgeOn : styles.healthBadgeOff,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.healthBadgeText,
+                        (apiOnline || accountConfig?.ready) && styles.healthBadgeTextOn,
+                      ]}
+                    >
+                      {apiOnline || accountConfig?.ready ? 'CONNECTED' : 'STANDALONE'}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.fieldLabel}>LOKA PLATFORM SERVER URL (:8000)</Text>
+                <View style={styles.inlineInputRow}>
+                  <TextInput
+                    value={platformUrlDraft}
+                    onChangeText={setPlatformUrlDraft}
+                    placeholder="Optional: http://127.0.0.1:8000"
+                    placeholderTextColor={Colors.inkTertiary}
+                    style={styles.textInput}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  <Pressable
+                    onPress={handleSaveAndTestApi}
+                    style={({ pressed }) => [styles.smallPrimaryBtn, pressed && styles.pressed]}
+                  >
+                    {testingApi ? (
+                      <ActivityIndicator size="small" color={Colors.ctaInk} />
+                    ) : (
+                      <Text style={styles.smallPrimaryText}>Save</Text>
+                    )}
+                  </Pressable>
+                </View>
+
+                <Text style={styles.fieldLabel}>ACCOUNT SERVER (:8780 / PRIVY)</Text>
+                <View style={styles.inlineInputRow}>
+                  <TextInput
+                    value={accountServerDraft}
+                    onChangeText={setAccountServerDraft}
+                    placeholder="Optional: http://127.0.0.1:8780"
+                    placeholderTextColor={Colors.inkTertiary}
+                    style={styles.textInput}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  <Pressable
+                    onPress={handleTestAccountServer}
+                    style={({ pressed }) => [styles.smallPrimaryBtn, pressed && styles.pressed]}
+                  >
+                    {testingAccountServer ? (
+                      <ActivityIndicator size="small" color={Colors.ctaInk} />
+                    ) : (
+                      <Text style={styles.smallPrimaryText}>Test /api/config</Text>
+                    )}
+                  </Pressable>
+                </View>
+
+                <View style={styles.ruleRow}>
+                  <Text style={styles.ruleKey}>Privy Identity Bridge</Text>
+                  <Text
+                    style={
+                      accountConfig?.ready ? styles.ruleValLive : styles.ruleValMuted
+                    }
+                    numberOfLines={1}
+                  >
+                    {accountConfig?.ready
+                      ? `Privy Ready · ${accountConfig.appId}`
+                      : accountServerMsg || 'Not Configured'}
+                  </Text>
+                </View>
               </View>
             </View>
           ) : null}
