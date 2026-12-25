@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,7 +11,17 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Bell, Phone, Search, ShieldCheck, Shuffle, Sparkles, X } from 'lucide-react-native';
+import {
+  Bell,
+  Code2,
+  ExternalLink,
+  Phone,
+  Search,
+  ShieldCheck,
+  Shuffle,
+  Sparkles,
+  X,
+} from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../../src/theme/tokens';
 import {
   FEATURED_BUILDERS,
@@ -20,6 +31,7 @@ import {
 import {
   ALL_FEATURED_MINDS,
   CONTEMPORARY_TITANS,
+  GITHUB_OPEN_AGENTS,
   LegendProfile,
   LEGENDS_ROSTER,
 } from '../../src/data/legends';
@@ -30,16 +42,30 @@ import {
 } from '../../src/services/platformApi';
 import { RoundtableParticipant, useTwin } from '../../src/store/TwinContext';
 
+type DirectoryFilter = 'all' | 'legends_icons' | 'github_agents' | 'builders';
+
+const DIRECTORY_FILTERS: { id: DirectoryFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'legends_icons', label: 'Legends & Icons' },
+  { id: 'github_agents', label: 'GitHub Agents' },
+  { id: 'builders', label: 'Builders' },
+];
+
 const FEATURED_LEGEND_IDS = ['einstein', 'turing', 'curie', 'feynman', 'davinci'];
 const FEATURED_LEGENDS: LegendProfile[] = FEATURED_LEGEND_IDS.map(id =>
   LEGENDS_ROSTER.find(l => l.id === id),
 ).filter((l): l is LegendProfile => Boolean(l));
-const PRIORITY_MINDS: LegendProfile[] = [...FEATURED_LEGENDS, ...CONTEMPORARY_TITANS];
+const PRIORITY_MINDS: LegendProfile[] = [
+  ...FEATURED_LEGENDS,
+  ...CONTEMPORARY_TITANS,
+  ...GITHUB_OPEN_AGENTS.slice(0, 6),
+];
 
 export default function DirectoryScreen() {
   const { mind, apiOnline, startDirectCall, triggerSimulatedCall, recordSearchEvent } = useTwin();
 
   const [query, setQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState<DirectoryFilter>('all');
   const [loading, setLoading] = useState(true);
   const [source, setSource] = useState<'api' | 'local'>('local');
   const [totalIndexed, setTotalIndexed] = useState(TOTAL_DIRECTORY_COUNT);
@@ -100,15 +126,35 @@ export default function DirectoryScreen() {
     });
   }, [people, startDirectCall]);
 
-  const filteredLegends = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return ALL_FEATURED_MINDS;
-    return ALL_FEATURED_MINDS.filter(leg =>
-      `${leg.name} ${leg.role} ${leg.domain} ${leg.organization} ${leg.tagline} ${leg.keywords.join(' ')}`
+  const matchesMindQuery = useCallback(
+    (leg: LegendProfile) => {
+      const q = query.trim().toLowerCase();
+      if (!q) return true;
+      return `${leg.name} ${leg.role} ${leg.domain} ${leg.organization} ${leg.githubRepo || ''} ${leg.tagline} ${leg.keywords.join(' ')}`
         .toLowerCase()
-        .includes(q),
-    );
-  }, [query]);
+        .includes(q);
+    },
+    [query],
+  );
+
+  const filteredHistoricalLegends = useMemo(
+    () => LEGENDS_ROSTER.filter(matchesMindQuery),
+    [matchesMindQuery],
+  );
+
+  const filteredTitans = useMemo(
+    () => CONTEMPORARY_TITANS.filter(matchesMindQuery),
+    [matchesMindQuery],
+  );
+
+  const filteredGithubAgents = useMemo(
+    () => GITHUB_OPEN_AGENTS.filter(matchesMindQuery),
+    [matchesMindQuery],
+  );
+
+  const showLegendsAndIcons = activeFilter === 'all' || activeFilter === 'legends_icons';
+  const showGithubAgents = activeFilter === 'all' || activeFilter === 'github_agents';
+  const showBuilders = activeFilter === 'all' || activeFilter === 'builders';
 
   const handleLegendTap = useCallback(
     async (leg: LegendProfile) => {
@@ -236,7 +282,7 @@ export default function DirectoryScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search 2,181 founders by domain, proof, or company…"
+            placeholder="Search legends, icons, GitHub agents, or 2,180 founders…"
             placeholderTextColor={Colors.inkTertiary}
             style={styles.searchInput}
             returnKeyType="search"
@@ -248,18 +294,45 @@ export default function DirectoryScreen() {
           ) : null}
         </View>
 
+        {/* Minimal Monochrome Filter Pills: All | Legends & Icons | GitHub Agents | Builders */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.filterRail}
+          contentContainerStyle={styles.filterRailContent}
+        >
+          {DIRECTORY_FILTERS.map(tab => {
+            const active = activeFilter === tab.id;
+            return (
+              <Pressable
+                key={tab.id}
+                onPress={() => setActiveFilter(tab.id)}
+                style={({ pressed }) => [
+                  styles.filterPill,
+                  active && styles.filterPillActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.filterPillText, active && styles.filterPillTextActive]}>
+                  {tab.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
         <ScrollView
           style={styles.scroll}
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
           indicatorStyle="black"
         >
-          {/* Featured Horizontal Avatar Rail — Top 5 Legends First + Curated Builders */}
+          {/* Featured Horizontal Avatar Rail — Legends → Icons → Top GitHub Agents → Curated Builders */}
           <View style={styles.featuredSection}>
             <View style={styles.sectionHeader}>
-              <Text style={styles.eyebrow}>LEGENDS &amp; FEATURED BUILDERS · TAP TO CALL</Text>
+              <Text style={styles.eyebrow}>FEATURED MINDS &amp; AGENTS · TAP TO CALL</Text>
               <Text style={styles.hint}>
-                {FEATURED_LEGENDS.length} Legends · {FEATURED_BUILDERS.length} Builders
+                {ALL_FEATURED_MINDS.length} AI · {FEATURED_BUILDERS.length} Builders
               </Text>
             </View>
             <ScrollView
@@ -281,15 +354,25 @@ export default function DirectoryScreen() {
                     />
                     <View style={styles.legendRailBadge}>
                       <Text style={styles.legendRailBadgeText}>
-                        {leg.tier === 'titan' ? 'TOP' : 'AI'}
+                        {leg.tier === 'github_agent'
+                          ? 'GH'
+                          : leg.tier === 'titan'
+                            ? 'TOP'
+                            : 'AI'}
                       </Text>
                     </View>
                   </View>
                   <Text style={styles.featuredName} numberOfLines={1}>
-                    {leg.name.split(' ').slice(-1)[0]}
+                    {leg.tier === 'github_agent'
+                      ? leg.name.split(' ')[0]
+                      : leg.name.split(' ').slice(-1)[0]}
                   </Text>
                   <Text style={styles.featuredOrg} numberOfLines={1}>
-                    {leg.tier === 'titan' ? leg.organization.split('·')[0].trim() : 'Legend'}
+                    {leg.starsLabel
+                      ? leg.starsLabel
+                      : leg.tier === 'titan'
+                        ? leg.organization.split('·')[0].trim()
+                        : 'Legend'}
                   </Text>
                 </Pressable>
               ))}
@@ -315,24 +398,30 @@ export default function DirectoryScreen() {
             </ScrollView>
           </View>
 
-          {/* Top Priority Legend Agents Directory Section */}
-          {filteredLegends.length > 0 ? (
+          {/* 1. Historical Legends */}
+          {showLegendsAndIcons && filteredHistoricalLegends.length > 0 ? (
             <View style={styles.legendsDirectoryBlock}>
               <View style={styles.resultsHeader}>
                 <View style={styles.legendHeaderRow}>
                   <Sparkles color={Colors.inkPrimary} size={13} strokeWidth={2} />
                   <Text style={styles.eyebrow}>
-                    HIGH-IQ LEGEND AGENTS ({filteredLegends.length})
+                    HISTORICAL LEGENDS ({filteredHistoricalLegends.length})
                   </Text>
                 </View>
-                <Text style={styles.hint}>Instant voice · Any topic</Text>
+                <Text style={styles.hint}>First-principles voice</Text>
               </View>
 
               <View style={styles.cardsStack}>
-                {filteredLegends.map(leg => (
+                {filteredHistoricalLegends.map(leg => (
                   <View key={leg.id} style={[styles.personCard, styles.legendPersonCard]}>
                     <View style={styles.cardTop}>
-                      <View style={[styles.avatarCircle, styles.legendAvatarCircle, { overflow: 'hidden' }]}>
+                      <View
+                        style={[
+                          styles.avatarCircle,
+                          styles.legendAvatarCircle,
+                          { overflow: 'hidden' },
+                        ]}
+                      >
                         <Image
                           source={leg.avatar}
                           style={{ width: '100%', height: '100%' }}
@@ -343,9 +432,7 @@ export default function DirectoryScreen() {
                         <View style={styles.nameLine}>
                           <Text style={styles.personName}>{leg.name}</Text>
                           <View style={styles.legendTagBadge}>
-                            <Text style={styles.legendTagBadgeText}>
-                              {leg.tier === 'titan' ? 'TOP ICON' : 'LEGEND AI'}
-                            </Text>
+                            <Text style={styles.legendTagBadgeText}>LEGEND AI</Text>
                           </View>
                         </View>
                         <Text style={styles.personRole} numberOfLines={1}>
@@ -380,78 +467,264 @@ export default function DirectoryScreen() {
             </View>
           ) : null}
 
-          {/* Search Results List */}
-          <View style={styles.resultsHeader}>
-            <Text style={styles.eyebrow}>
-              {query.trim() ? `MATCHED RESULTS (${people.length})` : `INDEXED FOUNDERS (${people.length})`}
-            </Text>
-            {loading ? <ActivityIndicator size="small" color={Colors.inkPrimary} /> : null}
-          </View>
+          {/* 2. Contemporary Titans & Celebrated Thinker Agents */}
+          {showLegendsAndIcons && filteredTitans.length > 0 ? (
+            <View style={styles.legendsDirectoryBlock}>
+              <View style={styles.resultsHeader}>
+                <View style={styles.legendHeaderRow}>
+                  <Sparkles color={Colors.inkPrimary} size={13} strokeWidth={2} />
+                  <Text style={styles.eyebrow}>
+                    TOP ICONS &amp; THINKER AGENTS ({filteredTitans.length})
+                  </Text>
+                </View>
+                <Text style={styles.hint}>Instant voice · Real portraits</Text>
+              </View>
 
-          <View style={styles.cardsStack}>
-            {people.map(person => (
-              <View key={person.key} style={styles.personCard}>
-                <View style={styles.cardTop}>
-                  <View style={styles.avatarCircle}>
-                    <Text style={styles.avatarText}>{person.initials}</Text>
-                  </View>
-                  <View style={styles.cardIdentity}>
-                    <View style={styles.nameLine}>
-                      <Text style={styles.personName}>{person.name}</Text>
-                      <View style={styles.scoreBadge}>
-                        <Text style={styles.scoreText}>{person.matchPct}%</Text>
+              <View style={styles.cardsStack}>
+                {filteredTitans.map(leg => (
+                  <View key={leg.id} style={[styles.personCard, styles.legendPersonCard]}>
+                    <View style={styles.cardTop}>
+                      <View
+                        style={[
+                          styles.avatarCircle,
+                          styles.legendAvatarCircle,
+                          { overflow: 'hidden' },
+                        ]}
+                      >
+                        <Image
+                          source={leg.avatar}
+                          style={{ width: '100%', height: '100%' }}
+                          resizeMode="cover"
+                        />
+                      </View>
+                      <View style={styles.cardIdentity}>
+                        <View style={styles.nameLine}>
+                          <Text style={styles.personName}>{leg.name}</Text>
+                          <View style={styles.legendTagBadge}>
+                            <Text style={styles.legendTagBadgeText}>TOP ICON</Text>
+                          </View>
+                        </View>
+                        <Text style={styles.personRole} numberOfLines={1}>
+                          {leg.role} · {leg.organization}
+                        </Text>
                       </View>
                     </View>
-                    <Text style={styles.personRole} numberOfLines={1}>
-                      {person.role} · {person.organization}
-                    </Text>
-                  </View>
-                </View>
 
-                <Text style={styles.personBio}>{person.bio}</Text>
+                    {leg.githubRepo && leg.githubUrl ? (
+                      <Pressable
+                        onPress={() => {
+                          Linking.openURL(leg.githubUrl!).catch(() => {});
+                        }}
+                        style={({ pressed }) => [styles.githubRepoPill, pressed && styles.pressed]}
+                      >
+                        <Code2 color={Colors.inkPrimary} size={12} strokeWidth={2.1} />
+                        <Text style={styles.githubRepoText} numberOfLines={1}>
+                          {leg.starsLabel ? `${leg.starsLabel} · ` : ''}
+                          {leg.githubRepo}
+                        </Text>
+                        <ExternalLink color={Colors.inkTertiary} size={11} strokeWidth={2} />
+                      </Pressable>
+                    ) : null}
 
-                {person.counterpartyName ? (
-                  <View style={styles.counterpartyRow}>
-                    <ShieldCheck color={Colors.signalLive} size={13} strokeWidth={2} />
-                    <Text style={styles.counterpartyText}>
-                      Counterparty verified: {person.counterpartyName} ({person.counterpartyOrg})
-                    </Text>
-                  </View>
-                ) : null}
+                    <Text style={styles.personBio}>{leg.tagline}</Text>
 
-                <View style={styles.askBox}>
-                  <Text style={styles.askLabel}>ASK FIRST</Text>
-                  <Text style={styles.askBody}>{person.askFirst}</Text>
-                </View>
-
-                <View style={styles.tagsRow}>
-                  {person.tags.slice(0, 4).map(t => (
-                    <View key={t} style={styles.tagPill}>
-                      <Text style={styles.tagText}>{t}</Text>
+                    <View style={styles.askBox}>
+                      <Text style={styles.askLabel}>FIRST-PRINCIPLES LENS</Text>
+                      <Text style={styles.askBody}>{leg.askFirst}</Text>
                     </View>
-                  ))}
-                </View>
 
-                <View style={styles.cardActions}>
-                  <Pressable
-                    onPress={() => handleSimulateFromPerson(person)}
-                    style={({ pressed }) => [styles.ringOutlineBtn, pressed && styles.pressed]}
-                  >
-                    <Bell color={Colors.inkPrimary} size={14} strokeWidth={2} />
-                    <Text style={styles.ringOutlineText}>Ring Me</Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => handlePullIntoCall(person)}
-                    style={({ pressed }) => [styles.pullBtn, pressed && styles.pressed]}
-                  >
-                    <Phone color={Colors.ctaInk} size={14} strokeWidth={2.2} />
-                    <Text style={styles.pullBtnText}>Pull into Call</Text>
-                  </Pressable>
-                </View>
+                    <View style={styles.cardActions}>
+                      <Pressable
+                        onPress={() => handleLegendTap(leg)}
+                        style={({ pressed }) => [styles.pullBtn, pressed && styles.pressed]}
+                      >
+                        <Phone color={Colors.ctaInk} size={14} strokeWidth={2.2} />
+                        <Text style={styles.pullBtnText}>
+                          {query.trim()
+                            ? `Discuss “${query.trim().slice(0, 18)}”`
+                            : 'Pull into Live Voice'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ))}
               </View>
-            ))}
-          </View>
+            </View>
+          ) : null}
+
+          {/* 3. GitHub Top Open-Source AI Agents (14 Agents with Star Counts + GitHub Links) */}
+          {showGithubAgents && filteredGithubAgents.length > 0 ? (
+            <View style={styles.legendsDirectoryBlock}>
+              <View style={styles.resultsHeader}>
+                <View style={styles.legendHeaderRow}>
+                  <Code2 color={Colors.inkPrimary} size={13} strokeWidth={2.1} />
+                  <Text style={styles.eyebrow}>
+                    GITHUB TOP OPEN AGENTS ({filteredGithubAgents.length})
+                  </Text>
+                </View>
+                <Text style={styles.hint}>Tap repo to open GitHub</Text>
+              </View>
+
+              <View style={styles.cardsStack}>
+                {filteredGithubAgents.map(agent => (
+                  <View key={agent.id} style={[styles.personCard, styles.legendPersonCard]}>
+                    <View style={styles.cardTop}>
+                      <View
+                        style={[
+                          styles.avatarCircle,
+                          styles.legendAvatarCircle,
+                          { overflow: 'hidden' },
+                        ]}
+                      >
+                        <Image
+                          source={agent.avatar}
+                          style={{ width: '100%', height: '100%' }}
+                          resizeMode="cover"
+                        />
+                      </View>
+                      <View style={styles.cardIdentity}>
+                        <View style={styles.nameLine}>
+                          <Text style={styles.personName}>{agent.name}</Text>
+                          <View style={styles.legendTagBadge}>
+                            <Text style={styles.legendTagBadgeText}>
+                              {agent.starsLabel || 'OPEN AGENT'}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={styles.personRole} numberOfLines={1}>
+                          {agent.role}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {agent.githubRepo && agent.githubUrl ? (
+                      <Pressable
+                        onPress={() => {
+                          Linking.openURL(agent.githubUrl!).catch(() => {});
+                        }}
+                        style={({ pressed }) => [styles.githubRepoPill, pressed && styles.pressed]}
+                      >
+                        <Code2 color={Colors.inkPrimary} size={12} strokeWidth={2.1} />
+                        <Text style={styles.githubRepoText} numberOfLines={1}>
+                          {agent.starsLabel ? `${agent.starsLabel} · ` : ''}
+                          {agent.githubRepo}
+                        </Text>
+                        <ExternalLink color={Colors.inkTertiary} size={11} strokeWidth={2} />
+                      </Pressable>
+                    ) : null}
+
+                    <Text style={styles.personBio}>{agent.tagline}</Text>
+
+                    <View style={styles.askBox}>
+                      <Text style={styles.askLabel}>AGENT SPECIALTY</Text>
+                      <Text style={styles.askBody}>{agent.askFirst}</Text>
+                    </View>
+
+                    <View style={styles.cardActions}>
+                      {agent.githubUrl ? (
+                        <Pressable
+                          onPress={() => {
+                            Linking.openURL(agent.githubUrl!).catch(() => {});
+                          }}
+                          style={({ pressed }) => [styles.ringOutlineBtn, pressed && styles.pressed]}
+                        >
+                          <ExternalLink color={Colors.inkPrimary} size={13} strokeWidth={2} />
+                          <Text style={styles.ringOutlineText}>GitHub</Text>
+                        </Pressable>
+                      ) : null}
+
+                      <Pressable
+                        onPress={() => handleLegendTap(agent)}
+                        style={({ pressed }) => [styles.pullBtn, pressed && styles.pressed]}
+                      >
+                        <Phone color={Colors.ctaInk} size={14} strokeWidth={2.2} />
+                        <Text style={styles.pullBtnText}>Pull into Live Voice</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          {/* 4. Real Builders (2,180 Verified Founders) */}
+          {showBuilders ? (
+            <>
+              <View style={styles.resultsHeader}>
+                <Text style={styles.eyebrow}>
+                  {query.trim()
+                    ? `MATCHED FOUNDERS (${people.length})`
+                    : `VERIFIED FOUNDERS (${totalIndexed.toLocaleString()})`}
+                </Text>
+                {loading ? <ActivityIndicator size="small" color={Colors.inkPrimary} /> : null}
+              </View>
+
+              <View style={styles.cardsStack}>
+                {people.map(person => (
+                  <View key={person.key} style={styles.personCard}>
+                    <View style={styles.cardTop}>
+                      <View style={styles.avatarCircle}>
+                        <Text style={styles.avatarText}>{person.initials}</Text>
+                      </View>
+                      <View style={styles.cardIdentity}>
+                        <View style={styles.nameLine}>
+                          <Text style={styles.personName}>{person.name}</Text>
+                          <View style={styles.scoreBadge}>
+                            <Text style={styles.scoreText}>{person.matchPct}%</Text>
+                          </View>
+                        </View>
+                        <Text style={styles.personRole} numberOfLines={1}>
+                          {person.role} · {person.organization}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.personBio}>{person.bio}</Text>
+
+                    {person.counterpartyName ? (
+                      <View style={styles.counterpartyRow}>
+                        <ShieldCheck color={Colors.signalLive} size={13} strokeWidth={2} />
+                        <Text style={styles.counterpartyText}>
+                          Counterparty verified: {person.counterpartyName} ({person.counterpartyOrg})
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    <View style={styles.askBox}>
+                      <Text style={styles.askLabel}>ASK FIRST</Text>
+                      <Text style={styles.askBody}>{person.askFirst}</Text>
+                    </View>
+
+                    <View style={styles.tagsRow}>
+                      {person.tags.slice(0, 4).map(t => (
+                        <View key={t} style={styles.tagPill}>
+                          <Text style={styles.tagText}>{t}</Text>
+                        </View>
+                      ))}
+                    </View>
+
+                    <View style={styles.cardActions}>
+                      <Pressable
+                        onPress={() => handleSimulateFromPerson(person)}
+                        style={({ pressed }) => [styles.ringOutlineBtn, pressed && styles.pressed]}
+                      >
+                        <Bell color={Colors.inkPrimary} size={14} strokeWidth={2} />
+                        <Text style={styles.ringOutlineText}>Ring Me</Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => handlePullIntoCall(person)}
+                        style={({ pressed }) => [styles.pullBtn, pressed && styles.pressed]}
+                      >
+                        <Phone color={Colors.ctaInk} size={14} strokeWidth={2.2} />
+                        <Text style={styles.pullBtnText}>Pull into Call</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            </>
+          ) : null}
         </ScrollView>
       </SafeAreaView>
     </View>
@@ -538,6 +811,57 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 13.5,
     color: Colors.inkPrimary,
+  },
+  filterRail: {
+    maxHeight: 40,
+    marginBottom: 4,
+  },
+  filterRailContent: {
+    paddingHorizontal: 16,
+    gap: 7,
+    alignItems: 'center',
+  },
+  filterPill: {
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    ...Shadows.buttonLight,
+  },
+  filterPillActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  filterPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  filterPillTextActive: {
+    color: Colors.ctaInk,
+    fontWeight: '700',
+  },
+  githubRepoPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    maxWidth: '100%',
+  },
+  githubRepoText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+    flexShrink: 1,
   },
   scroll: {
     flex: 1,

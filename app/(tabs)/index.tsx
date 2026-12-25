@@ -961,9 +961,9 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
   },
   danmakuSection: {
-    paddingTop: 4,
-    paddingBottom: 14,
-    gap: 8,
+    paddingTop: 2,
+    paddingBottom: 10,
+    gap: 5,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
@@ -982,7 +982,7 @@ const styles = StyleSheet.create({
     color: Colors.inkTertiary,
   },
   marqueeStack: {
-    gap: 8,
+    gap: 5,
   },
   marqueeRowClip: {
     overflow: 'hidden',
@@ -991,20 +991,21 @@ const styles = StyleSheet.create({
   marqueeTrack: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingLeft: 16,
+    gap: 6,
+    paddingLeft: 12,
   },
   danmakuPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5.5,
+    marginRight: 2,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgChassis,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
-    maxWidth: 340,
+    maxWidth: 295,
   },
   danmakuPillActive: {
     backgroundColor: Colors.surfaceActive,

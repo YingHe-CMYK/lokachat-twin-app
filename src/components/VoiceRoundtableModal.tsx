@@ -34,7 +34,7 @@ import {
   VolumeX,
 } from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../theme/tokens';
-import { LEGEND_PORTRAITS } from '../data/legends';
+import { getLegendById, LEGEND_PORTRAITS } from '../data/legends';
 import { RoundtableTurn, useTwin } from '../store/TwinContext';
 import { EmailInviteRecipient } from '../types/twin';
 
@@ -903,10 +903,21 @@ export function VoiceRoundtableModal() {
                 {activeCall.topic}
               </Text>
 
-              {/* Multi-Speaker Orbital Stage (Unified Legend + Real Builders + Your 1:1 Twin) */}
+              {/* Multi-Speaker Orbital Stage (Unified Legend/Icon/GitHub Agent + Real Builders + Your 1:1 Twin) */}
               <View style={styles.orbitRow}>
                 {activeCall.participants.slice(0, 3).map(p => {
                   const speaking = activeSpeakerId === p.id;
+                  const cleanId = p.id.replace(/^legend:/, '');
+                  const portrait = LEGEND_PORTRAITS[cleanId];
+                  const mindMeta = getLegendById(cleanId);
+                  const idleRoleLabel =
+                    mindMeta?.tier === 'github_agent'
+                      ? 'GitHub AI'
+                      : mindMeta?.tier === 'titan'
+                        ? 'Top Icon'
+                        : p.kind === 'legend'
+                          ? 'Legend AI'
+                          : 'Outreach';
                   return (
                     <View key={p.id} style={styles.nodeCol}>
                       <View style={styles.orbitRingWrap}>
@@ -926,9 +937,9 @@ export function VoiceRoundtableModal() {
                             { overflow: 'hidden' },
                           ]}
                         >
-                          {LEGEND_PORTRAITS[p.id.replace(/^legend:/, '')] ? (
+                          {portrait ? (
                             <Image
-                              source={LEGEND_PORTRAITS[p.id.replace(/^legend:/, '')]}
+                              source={portrait}
                               style={{ width: '100%', height: '100%' }}
                               resizeMode="cover"
                             />
@@ -938,10 +949,12 @@ export function VoiceRoundtableModal() {
                         </View>
                       </View>
                       <Text style={styles.nodeName} numberOfLines={1}>
-                        {p.name.split(' ')[0]}
+                        {mindMeta?.tier === 'github_agent'
+                          ? p.name.split(' ')[0]
+                          : p.name.split(' ')[0]}
                       </Text>
                       <Text style={styles.nodeRole} numberOfLines={1}>
-                        {speaking ? 'Speaking…' : p.kind === 'legend' ? 'Legend AI' : 'Outreach'}
+                        {speaking ? 'Speaking…' : idleRoleLabel}
                       </Text>
                     </View>
                   );
