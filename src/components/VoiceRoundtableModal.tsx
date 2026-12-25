@@ -17,9 +17,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import {
+  AlertCircle,
   Brain,
   ChevronDown,
   ChevronUp,
+  Cpu,
   ExternalLink,
   Lock,
   Mail,
@@ -231,7 +233,7 @@ export function VoiceRoundtableModal() {
     activeCall,
     endActiveCall,
     sendRoundtableUtterance,
-    advanceRoundtableScript,
+    retryLastRoundtableTurn,
     resendRoomEmailInvites,
     confirmInviteJoinAndRing,
     vaultIdentity,
@@ -318,7 +320,7 @@ export function VoiceRoundtableModal() {
     }
   }, [activeCall?.turns.length]);
 
-  // Real Speech Synthesis (Web) & Haptics + Live Pacing (Native) whenever a new peer/AI turn appears
+  // Real Speech Synthesis (Web) & Haptics (Native) ONLY for genuine live assistant turns
   useEffect(() => {
     if (!activeCall || activeCall.turns.length === 0) return;
 
@@ -327,12 +329,11 @@ export function VoiceRoundtableModal() {
     if (spokenTurnIdsRef.current.has(latestTurn.id)) return;
     spokenTurnIdsRef.current.add(latestTurn.id);
 
-    const scheduleAdvance = (delayMs: number) => {
+    const clearSpeaking = (delayMs: number) => {
       if (nextTimerRef.current) clearTimeout(nextTimerRef.current);
       nextTimerRef.current = setTimeout(() => {
         setActiveSpeakerId(null);
         setActiveSpeakerLabel('');
-        advanceRoundtableScript().catch(() => {});
       }, delayMs);
     };
 
@@ -343,17 +344,15 @@ export function VoiceRoundtableModal() {
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       const nativeDuration = Math.max(2400, Math.min(5400, latestTurn.text.length * 38));
-      scheduleAdvance(nativeDuration);
+      clearSpeaking(nativeDuration);
       return;
     }
 
-    // Web: real window.speechSynthesis with distinct English voices per speaker
     const synth = getWebSpeechSynthesis();
     const UtteranceCtor = getWebSpeechUtteranceCtor();
 
     if (!synth || !UtteranceCtor || speakerMutedRef.current) {
-      const mutedDuration = Math.max(2200, Math.min(4600, latestTurn.text.length * 32));
-      scheduleAdvance(mutedDuration);
+      clearSpeaking(1200);
       return;
     }
 
@@ -361,7 +360,7 @@ export function VoiceRoundtableModal() {
     const finishTurn = () => {
       if (settled) return;
       settled = true;
-      scheduleAdvance(520);
+      clearSpeaking(320);
     };
 
     try {
@@ -382,15 +381,14 @@ export function VoiceRoundtableModal() {
       utterance.onerror = finishTurn;
       synth.speak(utterance);
 
-      // Safety fallback in case browser autoplay policy pauses speechSynthesis
-      const safetyMs = Math.max(3800, Math.min(11500, latestTurn.text.length * 72));
+      const safetyMs = Math.max(3800, Math.min(12500, latestTurn.text.length * 72));
       nextTimerRef.current = setTimeout(() => {
         if (!settled) finishTurn();
       }, safetyMs);
     } catch {
-      scheduleAdvance(2800);
+      clearSpeaking(1800);
     }
-  }, [activeCall, advanceRoundtableScript]);
+  }, [activeCall]);
 
   // Independent one-tap Sound On/Off toggle
   const handleToggleSpeakerMute = () => {
@@ -535,9 +533,28 @@ export function VoiceRoundtableModal() {
   const inviteNames = activeCall.emailInviteReceipt
     ? activeCall.emailInviteReceipt.recipients.map(r => r.name)
     : builderParticipants.map(p => p.name);
+  const deliveryStatus = activeCall.emailInviteReceipt?.deliveryStatus || '';
+  const isEmailActuallySent =
+    deliveryStatus === 'sent_via_resend' || deliveryStatus === 'sent_via_smtp';
   const inviteSummaryLine = activeCall.invitingEmail
-    ? `Sending outreach invites to ${formatInviteSummaryNames(inviteNames)}…`
-    : `Invited ${formatInviteSummaryNames(inviteNames)} · Outreach active`;
+    ? `Checking outreach channels for ${formatInviteSummaryNames(inviteNames)}…`
+    : isEmailActuallySent
+      ? `Email sent to ${formatInviteSummaryNames(inviteNames)} · Waiting to join`
+      : deliveryStatus === 'backend_offline'
+        ? `Backend offline · Invite not dispatched`
+        : deliveryStatus === 'queued_provider_error'
+          ? `Queued · Email provider error`
+          : `Queued (${formatInviteSummaryNames(inviteNames)}) · No email key configured`;
+  const deliveryBadgeLabel =
+    deliveryStatus === 'sent_via_resend'
+      ? 'SENT · RESEND'
+      : deliveryStatus === 'sent_via_smtp'
+        ? 'SENT · SMTP'
+        : deliveryStatus === 'backend_offline'
+          ? 'OFFLINE'
+          : deliveryStatus === 'queued_provider_error'
+            ? 'PROVIDER ERROR'
+            : 'QUEUED · NO EMAIL KEY';
 
   return (
     <Modal visible animationType="slide" transparent={false} statusBarTranslucent>
@@ -628,7 +645,11 @@ export function VoiceRoundtableModal() {
                     {activeCall.invitingEmail ? (
                       <ActivityIndicator size="small" color={Colors.inkPrimary} />
                     ) : (
-                      <Mail color={Colors.signalLive} size={14} strokeWidth={2} />
+                      <Mail
+                        color={isEmailActuallySent ? Colors.signalLive : Colors.inkSecondary}
+                        size={14}
+                        strokeWidth={2}
+                      />
                     )}
                     <Text style={styles.inviteCapsuleText} numberOfLines={1}>
                       {inviteSummaryLine}
@@ -645,23 +666,43 @@ export function VoiceRoundtableModal() {
                   <View style={styles.inviteDetailCard}>
                     <View style={styles.inviteDetailHeader}>
                       <Text style={styles.inviteDetailEyebrow}>
-                        3-CHANNEL REACH &amp; CONTINUOUS OUTREACH
+                        3-CHANNEL REACH &amp; DELIVERY STATUS
                       </Text>
-                      <View style={styles.inviteSourceBadge}>
-                        <Text style={styles.inviteSourceText}>
-                          {activeCall.emailInviteReceipt.source === 'api'
-                            ? 'API SENT'
-                            : 'QUEUED LOCAL'}
+                      <View
+                        style={[
+                          styles.inviteSourceBadge,
+                          !isEmailActuallySent && styles.inviteSourceBadgeQueued,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.inviteSourceText,
+                            !isEmailActuallySent && styles.inviteSourceTextQueued,
+                          ]}
+                        >
+                          {deliveryBadgeLabel}
                         </Text>
                       </View>
                     </View>
 
-                    {/* Continuous Outreach Status + Call-On-Join Promise */}
-                    <View style={styles.outreachStatusBanner}>
-                      <View style={styles.liveDot} />
+                    {/* Honest Delivery Status Banner */}
+                    <View
+                      style={[
+                        styles.outreachStatusBanner,
+                        !isEmailActuallySent && styles.outreachStatusBannerQueued,
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.liveDot,
+                          !isEmailActuallySent && styles.queuedDot,
+                        ]}
+                      />
                       <Text style={styles.outreachStatusText}>
-                        Outreach active · Auto follow-up in 4h · We&apos;ll call you the moment they
-                        join
+                        {isEmailActuallySent
+                          ? 'Email sent · Auto follow-up in 4h · We will call you the moment they join'
+                          : activeCall.emailInviteReceipt.note ||
+                            'Queued · No email key configured on backend (use X/LinkedIn direct links below or set RESEND_API_KEY / SMTP_HOST).'}
                       </Text>
                     </View>
 
@@ -703,7 +744,13 @@ export function VoiceRoundtableModal() {
                                 </Text>
                                 <Text style={styles.inviteRecipientEmail}>{rec.email}</Text>
                               </View>
-                              <Text style={styles.inviteRecipientStatus}>Waiting</Text>
+                              <Text style={styles.inviteRecipientStatus}>
+                                {rec.status === 'sent'
+                                  ? 'Email sent'
+                                  : rec.status === 'failed'
+                                    ? 'Offline'
+                                    : 'Queued'}
+                              </Text>
                             </View>
 
                             {/* 3-Channel Reach Rate Comparison (Email vs X vs LinkedIn) */}
@@ -722,7 +769,9 @@ export function VoiceRoundtableModal() {
                                   const suffix = isBest
                                     ? ' · Best'
                                     : isAutoEmail
-                                      ? ' · Auto-sent'
+                                      ? isEmailActuallySent
+                                        ? ' · Email sent'
+                                        : ' · Queued'
                                       : '';
                                   return (
                                     <View
@@ -885,18 +934,30 @@ export function VoiceRoundtableModal() {
                 <View style={styles.e2eeMiniRow}>
                   <ShieldCheck color={Colors.signalLive} size={12} strokeWidth={2} />
                   <Text style={styles.stageEyebrow}>
-                    AUTO CAST · NIP-01 · {vaultIdentity.cipherName}
+                    {activeCall.worldManifestHash
+                      ? `W(q,t) · #${activeCall.worldManifestHash.slice(0, 10)}`
+                      : `NIP-01 · ${vaultIdentity.cipherName}`}
                   </Text>
                 </View>
 
-                {activeCall.capturedTrainingCount > 0 ? (
-                  <View style={styles.trainingPill}>
-                    <Brain color={Colors.signalLive} size={11} strokeWidth={2.2} />
-                    <Text style={styles.trainingPillText}>
-                      Twin Training +{activeCall.capturedTrainingCount}
-                    </Text>
-                  </View>
-                ) : null}
+                <View style={styles.stageBadgesRight}>
+                  {activeCall.worldModelSummary ? (
+                    <View style={styles.wqtPill}>
+                      <Text style={styles.wqtPillText}>
+                        {activeCall.worldModelSummary.entity_count}E ·{' '}
+                        {activeCall.worldModelSummary.relation_count}R
+                      </Text>
+                    </View>
+                  ) : null}
+                  {activeCall.capturedTrainingCount > 0 ? (
+                    <View style={styles.trainingPill}>
+                      <Brain color={Colors.signalLive} size={11} strokeWidth={2.2} />
+                      <Text style={styles.trainingPillText}>
+                        Training +{activeCall.capturedTrainingCount}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
               </View>
 
               <Text style={styles.stageTitle} numberOfLines={2}>
@@ -1002,16 +1063,20 @@ export function VoiceRoundtableModal() {
               <View style={styles.floorBar}>
                 <VoiceWaveformBars active={Boolean(activeSpeakerId) && !speakerMuted} />
                 <Text style={styles.floorText} numberOfLines={1}>
-                  {listeningVoice
-                    ? 'Listening to your voice… speak now'
-                    : activeSpeakerLabel
-                      ? `${activeSpeakerLabel} is speaking · Interject anytime`
-                      : 'Live room ready · Speak or type your conclusion'}
+                  {activeCall.awaitingReply
+                    ? 'Querying live LLM gateway (/api/v1/chat/turn)…'
+                    : listeningVoice
+                      ? 'Listening to your voice… speak now'
+                      : activeSpeakerLabel
+                        ? `${activeSpeakerLabel} is speaking · Interject anytime`
+                        : activeCall.worldManifestHash
+                          ? `W(q,t) compiled · Ask or speak for a live LLM turn`
+                          : 'Room ready · Speak or type to run a live LLM turn'}
                 </Text>
               </View>
             </View>
 
-            {/* Live Encrypted Transcript Feed */}
+            {/* Live Encrypted Transcript Feed (Zero Fabricated Lines) */}
             <ScrollView
               ref={scrollRef}
               style={styles.transcript}
@@ -1019,6 +1084,20 @@ export function VoiceRoundtableModal() {
               showsVerticalScrollIndicator={false}
               indicatorStyle="black"
             >
+              {activeCall.turns.length === 0 && !activeCall.awaitingReply && !activeCall.llmError ? (
+                <View style={styles.emptyRoomCard}>
+                  <Cpu color={Colors.inkSecondary} size={18} strokeWidth={1.8} />
+                  <Text style={styles.emptyRoomTitle}>
+                    Live Room Compiled · Ready for First Turn
+                  </Text>
+                  <Text style={styles.emptyRoomDesc}>
+                    {activeCall.worldManifestHash
+                      ? `Scenario World Model W(q,t) manifest #${activeCall.worldManifestHash.slice(0, 12)} persisted in SQLite. Tap a prompt below or speak to invoke the live LLM gateway.`
+                      : 'Speak or type a message below to run a live grounded turn via /api/v1/chat/turn.'}
+                  </Text>
+                </View>
+              ) : null}
+
               {activeCall.turns.map(turn => {
                 const isYou = turn.sender === 'you';
                 const isTwin = turn.sender === 'ai';
@@ -1033,11 +1112,15 @@ export function VoiceRoundtableModal() {
                     <View style={styles.turnMeta}>
                       <View style={styles.turnSenderRow}>
                         <Text style={styles.turnSender}>{turn.senderName}</Text>
-                        {turn.savedToTraining || isTwin ? (
-                          <View style={styles.savedMiniBadge}>
-                            <Text style={styles.savedMiniText}>
-                              {isYou ? 'YOUR CONCLUSION' : 'TWIN TRAINING'}
+                        {turn.provider && turn.model ? (
+                          <View style={styles.providerPill}>
+                            <Text style={styles.providerPillText} numberOfLines={1}>
+                              {turn.provider} · {turn.model}
                             </Text>
+                          </View>
+                        ) : isYou && turn.savedToTraining ? (
+                          <View style={styles.savedMiniBadge}>
+                            <Text style={styles.savedMiniText}>YOUR TURN</Text>
                           </View>
                         ) : null}
                       </View>
@@ -1052,6 +1135,42 @@ export function VoiceRoundtableModal() {
                   </View>
                 );
               })}
+
+              {activeCall.awaitingReply ? (
+                <View style={styles.awaitingBubble}>
+                  <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                  <Text style={styles.awaitingText}>
+                    Waiting for live model response…
+                  </Text>
+                </View>
+              ) : null}
+
+              {activeCall.llmError ? (
+                <View style={styles.llmErrorCard}>
+                  <View style={styles.llmErrorTop}>
+                    <AlertCircle color={Colors.signalDanger} size={15} strokeWidth={2.2} />
+                    <Text style={styles.llmErrorCode}>
+                      {activeCall.llmError.code === 'LLM_NOT_CONFIGURED'
+                        ? 'NO LIVE LLM CONNECTED'
+                        : activeCall.llmError.code}
+                    </Text>
+                  </View>
+                  <Text style={styles.llmErrorBody}>
+                    {activeCall.llmError.code === 'LLM_NOT_CONFIGURED'
+                      ? 'No live LLM connected — configure API key in Twin Hub or start Ollama.'
+                      : activeCall.llmError.detail}
+                  </Text>
+                  <View style={styles.llmErrorActions}>
+                    <Pressable
+                      onPress={() => retryLastRoundtableTurn()}
+                      style={({ pressed }) => [styles.retryLlmBtn, pressed && styles.pressed]}
+                    >
+                      <RefreshCw color={Colors.ctaInk} size={12} strokeWidth={2.2} />
+                      <Text style={styles.retryLlmBtnText}>Retry</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
             </ScrollView>
 
             {/* Contextual Quick Prompts (Tap to Interrupt & Ask Immediately) */}
@@ -1336,10 +1455,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.signalLiveBorder,
   },
+  inviteSourceBadgeQueued: {
+    backgroundColor: Colors.bgScreen,
+    borderColor: Colors.borderActive,
+  },
   inviteSourceText: {
     fontSize: 9,
     fontWeight: '700',
     color: Colors.signalLive,
+  },
+  inviteSourceTextQueued: {
+    color: Colors.inkSecondary,
   },
   outreachStatusBanner: {
     flexDirection: 'row',
@@ -1351,6 +1477,13 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.signalLiveBg,
     borderWidth: 1,
     borderColor: Colors.signalLiveBorder,
+  },
+  outreachStatusBannerQueued: {
+    backgroundColor: Colors.bgScreen,
+    borderColor: Colors.borderSubtle,
+  },
+  queuedDot: {
+    backgroundColor: Colors.inkTertiary,
   },
   outreachStatusText: {
     flex: 1,
@@ -1555,6 +1688,122 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 1,
     color: Colors.inkTertiary,
+  },
+  stageBadgesRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  wqtPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  wqtPillText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  emptyRoomCard: {
+    padding: 16,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    gap: 6,
+  },
+  emptyRoomTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    textAlign: 'center',
+  },
+  emptyRoomDesc: {
+    fontSize: 12,
+    lineHeight: 17.5,
+    color: Colors.inkSecondary,
+    textAlign: 'center',
+  },
+  providerPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    maxWidth: 165,
+  },
+  providerPillText: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  awaitingBubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  awaitingText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  llmErrorCard: {
+    padding: 13,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.signalDangerBg,
+    borderWidth: 1,
+    borderColor: Colors.signalDangerBorder,
+    gap: 7,
+  },
+  llmErrorTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  llmErrorCode: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.9,
+    color: Colors.signalDanger,
+  },
+  llmErrorBody: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: Colors.inkPrimary,
+    fontWeight: '500',
+  },
+  llmErrorActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 2,
+  },
+  retryLlmBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 13,
+    height: 32,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  retryLlmBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.ctaInk,
   },
   trainingPill: {
     flexDirection: 'row',

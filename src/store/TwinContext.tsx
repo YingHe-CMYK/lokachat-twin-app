@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   AuthSession,
+  ByokLlmConfig,
   CognitivePair,
   ConnectedSourceRecord,
   DimKey,
@@ -12,21 +13,20 @@ import {
   MessageThread,
   PersonRecord,
   SourceCatalogItem,
+  SystemIntegrationsStatus,
   TrainingTaskItem,
   TwinBias,
   TwinMindState,
   TwinRole,
   TwinTone,
   TwinTrainingRecord,
+  WorldModelSummary,
 } from '../types/twin';
 import { DEFAULT_LLM_CONFIG, synthesizeTheoryOfMindWithModel } from '../services/llmProvider';
 import { generateSimulatedReply, recordSilentReply } from '../engine/replyOptimizer';
 import { scorePeopleSearch } from '../engine/scoringEngine';
 import { MOONSHOT_IDEAS, MoonshotIdea } from '../data/moonshotIdeas';
 import {
-  buildLegendInterjectionReply,
-  buildLegendOpeningLine,
-  buildTwinConclusionSummary,
   getLegendById,
   LegendProfile,
   matchLegendsForIdea,
@@ -36,9 +36,12 @@ import {
   CallInvitation,
   checkPlatformHealth,
   confirmInviteJoinRemote,
+  createRoomRemote,
   declineCallRemote,
   DEFAULT_PLATFORM_API_URL,
   endCallRemote,
+  endRoomRemote,
+  fetchSystemIntegrations,
   fetchTwinTrainingRemote,
   inviteCallRemote,
   loadApiBaseUrl,
@@ -50,7 +53,9 @@ import {
   saveTwinTrainingRemote,
   sendAuthCode,
   SendAuthCodeResult,
+  sendChatTurnRemote,
   sendEmailInvitesRemote,
+  setSessionBearerToken,
   verifyAuthCode,
   VerifyAuthCodeResult,
 } from '../services/platformApi';
@@ -68,6 +73,14 @@ const MIND_KEY = '@lokachat/twin-mind-v2';
 const THREADS_KEY = '@lokachat/twin-threads-v1';
 const AUTH_SESSION_KEY = '@lokachat/auth-session-v1';
 const TWIN_TRAINING_KEY = '@lokachat/twin-training-v1';
+const BYOK_CONFIG_KEY = '@lokachat/byok-llm-v1';
+
+export const DEFAULT_BYOK_CONFIG: ByokLlmConfig = {
+  provider: 'auto',
+  apiKey: '',
+  baseUrl: '',
+  model: '',
+};
 export const DEFAULT_GOAL =
   'Building a recurring-revenue exchange and verifying how institutional buyers underwrite bids';
 
@@ -155,16 +168,6 @@ export interface RoundtableParticipant {
   email?: string;
 }
 
-export interface PendingScriptLine {
-  speakerId: string;
-  sender: 'peer' | 'ai';
-  senderName: string;
-  text: string;
-  voicePitch?: number;
-  voiceRate?: number;
-  voiceLangHint?: 'en-US' | 'en-GB';
-}
-
 export interface RoundtableTurn {
   id: string;
   sender: 'you' | 'peer' | 'ai';
@@ -175,10 +178,20 @@ export interface RoundtableTurn {
   nostrEventId?: string;
   syncedToBackend?: boolean;
   cipher?: string;
+  provider?: string;
+  model?: string;
+  latencyMs?: number;
   voicePitch?: number;
   voiceRate?: number;
   voiceLangHint?: 'en-US' | 'en-GB';
   savedToTraining?: boolean;
+}
+
+export interface RoundtableLlmError {
+  code: string;
+  detail: string;
+  failedMessage: string;
+  speakerName: string;
 }
 
 export interface ActiveVoiceCall {
@@ -196,10 +209,14 @@ export interface ActiveVoiceCall {
   participants: RoundtableParticipant[];
   legendsBackup: RoundtableParticipant[];
   buildersBackup: RoundtableParticipant[];
+  worldManifestHash?: string;
+  worldModelSummary?: WorldModelSummary | null;
+  roomCompileError?: string | null;
   emailInviteReceipt: EmailInviteReceipt | null;
   invitingEmail: boolean;
+  awaitingReply: boolean;
+  llmError: RoundtableLlmError | null;
   capturedTrainingCount: number;
-  pendingScript: PendingScriptLine[];
   startedAt: number;
   source: 'api' | 'local';
   suggestedQuestions: string[];
@@ -309,20 +326,6 @@ function initialsFrom(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
-function buildPeerRoundtableReply(peerName: string, peerOrg: string, topic: string, userText: string): string {
-  const lower = userText.toLowerCase();
-  if (/first|step|start|week|today|prototype|ship/.test(lower)) {
-    return `If we scope "${topic}" down to a 14-day proof, the only milestone that matters is one live end-to-end trace. At ${peerOrg}, shipping the smallest verifiable artifact unlocked every serious partner.`;
-  }
-  if (/risk|fail|block|hard|constraint|bottleneck|why/.test(lower)) {
-    return `The real failure mode wasn’t model quality—it was unverified ground truth. Once we audited the raw data pipeline at ${peerOrg}, counterparty trust flipped from skeptical to immediate.`;
-  }
-  if (/cost|budget|price|hardware|compute|gpu/.test(lower)) {
-    return `Keep fixed burn near zero until the first 10 real users validate the loop. Open weights + commodity hardware got us 90% of the signal at 5% of the cost.`;
-  }
-  return `Strong point on "${topic}". From what we learned at ${peerOrg}, pairing domain operators with a tight verification loop beats raw scale every time. Want to map the exact first cohort right now?`;
-}
-
 function legendToParticipant(legend: LegendProfile): RoundtableParticipant {
   return {
     id: legend.id,
@@ -352,146 +355,6 @@ function buildFallbackBuildersForTopic(topic: string, query?: string): Roundtabl
   }));
 }
 
-function buildOpeningScriptForMode(params: {
-  mode: DiscussionMode;
-  topic: string;
-  participants: RoundtableParticipant[];
-  twinName: string;
-}): PendingScriptLine[] {
-  const { mode, topic, participants, twinName } = params;
-  const legendMembers = participants.filter(p => p.kind === 'legend');
-  const builderMembers = participants.filter(p => p.kind === 'builder');
-
-  // Unified Optimal Cast (1 Legend Agent + 2 Real Builders)
-  if (mode === 'unified' || (legendMembers.length > 0 && builderMembers.length > 0)) {
-    const leadLegend = legendMembers[0];
-    const leadBuilder = builderMembers[0];
-    const builderNames = builderMembers.map(b => b.name).join(' & ') || 'your matched builders';
-    const lines: PendingScriptLine[] = [];
-
-    if (leadLegend) {
-      const legProfile = getLegendById(leadLegend.id);
-      lines.push({
-        speakerId: leadLegend.id,
-        sender: 'peer',
-        senderName: leadLegend.name,
-        text: legProfile
-          ? buildLegendOpeningLine(legProfile, topic, false)
-          : `On "${topic}", strip away every assumption and test the invariant core first.`,
-        voicePitch: leadLegend.voicePitch ?? 0.99,
-        voiceRate: leadLegend.voiceRate ?? 0.98,
-        voiceLangHint: leadLegend.voiceLangHint ?? 'en-GB',
-      });
-    }
-
-    if (leadBuilder) {
-      lines.push({
-        speakerId: leadBuilder.id,
-        sender: 'peer',
-        senderName: `${leadBuilder.name} · Builder Brief`,
-        text: `From ${leadBuilder.organization}’s firsthand track record on "${topic}": the fastest proof is locking one real counterparty or customer test before scaling infrastructure.`,
-        voicePitch: leadBuilder.voicePitch ?? 0.98,
-        voiceRate: leadBuilder.voiceRate ?? 1.0,
-        voiceLangHint: leadBuilder.voiceLangHint ?? 'en-US',
-      });
-    }
-
-    lines.push({
-      speakerId: 'twin',
-      sender: 'ai',
-      senderName: `${twinName} (1:1 Twin)`,
-      text: `Outreach is active for ${builderNames}—we will call you the moment they accept. Meanwhile ${leadLegend ? leadLegend.name : 'our panel'} is live right now. Share your conviction anytime and I’ll log it into Twin Training.`,
-      voicePitch: 1.02,
-      voiceRate: 1.0,
-      voiceLangHint: 'en-US',
-    });
-
-    return lines;
-  }
-
-  const first = participants[0];
-  const second = participants[1];
-
-  if (mode === 'legends') {
-    const leg1 = first ? getLegendById(first.id) : undefined;
-    const leg2 = second ? getLegendById(second.id) : undefined;
-    const lines: PendingScriptLine[] = [];
-
-    if (first) {
-      lines.push({
-        speakerId: first.id,
-        sender: 'peer',
-        senderName: first.name,
-        text: leg1
-          ? buildLegendOpeningLine(leg1, topic, false)
-          : `On "${topic}", let us strip away every assumption and test the invariant core first.`,
-        voicePitch: first.voicePitch ?? 0.98,
-        voiceRate: first.voiceRate ?? 0.98,
-        voiceLangHint: first.voiceLangHint ?? 'en-GB',
-      });
-    }
-    if (second) {
-      lines.push({
-        speakerId: second.id,
-        sender: 'peer',
-        senderName: second.name,
-        text: leg2
-          ? buildLegendOpeningLine(leg2, topic, true)
-          : `Agreed—and we should wire a verifiable benchtop proof for "${topic}" within 72 hours.`,
-        voicePitch: second.voicePitch ?? 1.02,
-        voiceRate: second.voiceRate ?? 1.0,
-        voiceLangHint: second.voiceLangHint ?? 'en-US',
-      });
-    }
-    lines.push({
-      speakerId: 'twin',
-      sender: 'ai',
-      senderName: `${twinName} (1:1 Twin)`,
-      text: `I’m tracking both angles on "${topic}". Jump in anytime with your conviction—I’ll capture your conclusion and my synthesis straight into Twin Training.`,
-      voicePitch: 1.02,
-      voiceRate: 1.0,
-      voiceLangHint: 'en-US',
-    });
-    return lines;
-  }
-
-  // Builders-only briefing
-  const namesJoined = participants.map(p => p.name).join(' & ') || 'your matched builders';
-  const lines: PendingScriptLine[] = [];
-  lines.push({
-    speakerId: 'twin',
-    sender: 'ai',
-    senderName: `${twinName} (1:1 Twin)`,
-    text: `Live room open for "${topic}". Outreach is active for ${namesJoined}—while they join, let’s sharpen the exact question we want to test first.`,
-    voicePitch: 1.02,
-    voiceRate: 1.0,
-    voiceLangHint: 'en-US',
-  });
-  if (first) {
-    lines.push({
-      speakerId: first.id,
-      sender: 'peer',
-      senderName: `${first.name} · Builder Brief`,
-      text: `From ${first.organization}’s operating track record on "${topic}": the fastest path is isolating one live counterparty or customer proof before writing infrastructure.`,
-      voicePitch: first.voicePitch ?? 0.98,
-      voiceRate: first.voiceRate ?? 0.99,
-      voiceLangHint: first.voiceLangHint ?? 'en-US',
-    });
-  }
-  if (second) {
-    lines.push({
-      speakerId: second.id,
-      sender: 'peer',
-      senderName: `${second.name} · Builder Brief`,
-      text: `At ${second.organization}, we saw the exact same bottleneck—once raw verification data was transparent, adoption flipped immediately. What constraint are you testing first?`,
-      voicePitch: second.voicePitch ?? 1.02,
-      voiceRate: second.voiceRate ?? 1.01,
-      voiceLangHint: second.voiceLangHint ?? 'en-GB',
-    });
-  }
-  return lines;
-}
-
 interface TwinContextValue {
   hydrated: boolean;
   mind: TwinMindState;
@@ -506,6 +369,11 @@ interface TwinContextValue {
   // Dual Discussion Mode
   discussionMode: DiscussionMode;
   setDiscussionMode: (mode: DiscussionMode) => void;
+  // Real BYOK LLM & System Integrations
+  byokConfig: ByokLlmConfig;
+  updateByokConfig: (patch: Partial<ByokLlmConfig>) => void;
+  integrations: SystemIntegrationsStatus | null;
+  refreshIntegrations: () => Promise<SystemIntegrationsStatus | null>;
   // Twin Training conclusions
   twinTraining: TwinTrainingRecord[];
   recordTwinTrainingConclusion: (input: {
@@ -557,11 +425,10 @@ interface TwinContextValue {
     legendsBackup?: RoundtableParticipant[];
     suggestedQuestions?: string[];
   }) => Promise<void>;
-  advanceRoundtableScript: () => Promise<RoundtableTurn | null>;
-  switchActiveCallMode: (nextMode: DiscussionMode) => Promise<void>;
   resendRoomEmailInvites: () => Promise<EmailInviteReceipt | null>;
   confirmInviteJoinAndRing: (recipient?: EmailInviteRecipient) => Promise<CallInvitation | null>;
   sendRoundtableUtterance: (text: string) => Promise<void>;
+  retryLastRoundtableTurn: () => Promise<void>;
   endActiveCall: () => Promise<void>;
   // Existing Twin actions
   completeOnboarding: (payload: {
@@ -599,11 +466,15 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [discussionMode, setDiscussionMode] = useState<DiscussionMode>('unified');
   const [twinTraining, setTwinTraining] = useState<TwinTrainingRecord[]>([]);
+  const [byokConfig, setByokConfig] = useState<ByokLlmConfig>(DEFAULT_BYOK_CONFIG);
+  const [integrations, setIntegrations] = useState<SystemIntegrationsStatus | null>(null);
 
   const authSessionRef = useRef<AuthSession | null>(null);
   authSessionRef.current = authSession;
   const mindRef = useRef<TwinMindState>(mind);
   mindRef.current = mind;
+  const byokConfigRef = useRef<ByokLlmConfig>(byokConfig);
+  byokConfigRef.current = byokConfig;
 
   // Platform API state
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(DEFAULT_PLATFORM_API_URL);
@@ -630,11 +501,12 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     let alive = true;
     (async () => {
       try {
-        const [rawMind, rawThreads, rawSession, rawTraining, savedUrl, vaultState] = await Promise.all([
+        const [rawMind, rawThreads, rawSession, rawTraining, rawByok, savedUrl, vaultState] = await Promise.all([
           AsyncStorage.getItem(MIND_KEY),
           AsyncStorage.getItem(THREADS_KEY),
           AsyncStorage.getItem(AUTH_SESSION_KEY),
           AsyncStorage.getItem(TWIN_TRAINING_KEY),
+          AsyncStorage.getItem(BYOK_CONFIG_KEY),
           loadApiBaseUrl(),
           loadNostrVaultState(),
         ]);
@@ -647,9 +519,23 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
             if (s && typeof s.email === 'string') {
               parsedSession = s;
               setAuthSession(s);
+              setSessionBearerToken(s.token);
             }
           } catch {
             // ignore corrupted session
+          }
+        }
+
+        if (rawByok) {
+          try {
+            const parsedB = JSON.parse(rawByok) as Partial<ByokLlmConfig>;
+            if (parsedB && typeof parsedB === 'object') {
+              const mergedByok = { ...DEFAULT_BYOK_CONFIG, ...parsedB };
+              byokConfigRef.current = mergedByok;
+              setByokConfig(mergedByok);
+            }
+          } catch {
+            // ignore corrupted BYOK config
           }
         }
 
@@ -704,6 +590,11 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
             if (!alive) return;
             setApiHealth(res);
             if (res.ok) {
+              fetchSystemIntegrations()
+                .then(intRes => {
+                  if (alive && intRes.ok && intRes.data) setIntegrations(intRes.data);
+                })
+                .catch(() => {});
               fetchTwinTrainingRemote({
                 email: parsedSession?.email,
                 userId: parsedSession?.userId,
@@ -837,12 +728,32 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     return sendAuthCode(email);
   }, []);
 
+  const refreshIntegrations = useCallback(async () => {
+    const res = await fetchSystemIntegrations();
+    if (res.ok && res.data) {
+      setIntegrations(res.data);
+      return res.data;
+    }
+    setIntegrations(null);
+    return null;
+  }, []);
+
+  const updateByokConfig = useCallback((patch: Partial<ByokLlmConfig>) => {
+    setByokConfig(prev => {
+      const next = { ...prev, ...patch };
+      byokConfigRef.current = next;
+      AsyncStorage.setItem(BYOK_CONFIG_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  }, []);
+
   const verifyEmailSession = useCallback(
     async (email: string, code: string) => {
-      const res = await verifyAuthCode(email, code);
+      const res = await verifyAuthCode(email, code, vaultIdentityRef.current.npub);
       if (res.ok && res.session) {
         const nextSession = res.session;
         authSessionRef.current = nextSession;
+        setSessionBearerToken(nextSession.token);
         setAuthSession(nextSession);
         AsyncStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(nextSession)).catch(() => {});
         if (nextSession.twinName) {
@@ -869,23 +780,29 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     async (rawTwinName: string) => {
       const cleanName = rawTwinName.trim().slice(0, 24) || 'Nora';
       const currentSession = authSessionRef.current;
-      const email = currentSession?.email || 'founder@loka.chat';
+      const email = currentSession?.email || '';
       const res = await saveTwinNameRemote({
         email,
         twinName: cleanName,
-        userId: currentSession?.userId,
+        userId: currentSession?.accountId || currentSession?.userId,
         token: currentSession?.token,
+        nostrPubkey: vaultIdentityRef.current.npub,
       });
+
+      if (!res.ok) {
+        return res;
+      }
 
       const updatedSession: AuthSession = {
         userId: currentSession?.userId || `usr_${Date.now().toString(36)}`,
+        accountId: currentSession?.accountId || currentSession?.userId,
         email,
         token: currentSession?.token,
         verified: true,
         twinName: res.twinName,
         twinNamed: true,
         signedInAt: currentSession?.signedInAt || Date.now(),
-        source: res.source,
+        source: 'api',
       };
       authSessionRef.current = updatedSession;
       setAuthSession(updatedSession);
@@ -917,6 +834,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     setActiveCall(null);
     setIncomingCall(null);
     authSessionRef.current = null;
+    setSessionBearerToken(null);
     setAuthSession(null);
     await AsyncStorage.removeItem(AUTH_SESSION_KEY).catch(() => {});
     persistMind(prev => ({
@@ -1123,39 +1041,25 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       const builderInviteTargets = activeParticipants.filter(p => p.kind === 'builder');
       const shouldAutoInvite = builderInviteTargets.length > 0;
 
-      const script = buildOpeningScriptForMode({
-        mode: resolvedMode,
+      // Compile real Scenario World Model W(q, t) in SQLite via POST /api/v1/rooms
+      const roomRes = await createRoomRemote({
+        accountId: authSessionRef.current?.accountId || authSessionRef.current?.userId || 'me',
         topic: params.topic,
-        participants: activeParticipants,
         twinName,
-      });
-
-      const firstLine = script[0];
-      const remainingScript = script.slice(1);
-
-      const sealed = await sealVaultMessage({
+        userName: authSessionRef.current?.email
+          ? authSessionRef.current.email.split('@')[0]
+          : 'Founder',
         roomId: params.roomId,
-        roomTitle: params.topic,
-        senderName: firstLine?.senderName || params.peerName,
-        plaintext:
-          firstLine?.text ||
-          `Connected on E2EE audio channel for "${params.topic}". Ready to dissect the concrete first step.`,
+        participants: activeParticipants.map(p => ({
+          key: p.id,
+          name: p.name,
+          role: p.role,
+          org: p.organization,
+          kind: p.kind,
+        })),
       });
 
-      const openingTurn: RoundtableTurn = {
-        id: `turn_${Date.now()}`,
-        sender: firstLine?.sender || 'peer',
-        senderName: firstLine?.senderName || params.peerName,
-        speakerId: firstLine?.speakerId,
-        text: firstLine?.text || `Connected for "${params.topic}".`,
-        createdAt: Date.now(),
-        nostrEventId: sealed.id,
-        syncedToBackend: sealed.syncedToBackend,
-        cipher: sealed.cipher,
-        voicePitch: firstLine?.voicePitch,
-        voiceRate: firstLine?.voiceRate,
-        voiceLangHint: firstLine?.voiceLangHint,
-      };
+      const resolvedRoomId = roomRes.roomId || params.roomId;
 
       const defaultQuestions = params.suggestedQuestions?.length
         ? params.suggestedQuestions
@@ -1182,7 +1086,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
 
       setActiveCall({
         callId: params.callId,
-        roomId: params.roomId,
+        roomId: resolvedRoomId,
         topic: params.topic,
         ideaSubtitle: params.ideaSubtitle,
         query: params.query,
@@ -1195,22 +1099,26 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         participants: activeParticipants,
         legendsBackup,
         buildersBackup,
+        worldManifestHash: roomRes.worldManifestHash,
+        worldModelSummary: roomRes.worldModelSummary || null,
+        roomCompileError: roomRes.ok ? null : roomRes.error || 'World model compilation offline',
         emailInviteReceipt: null,
         invitingEmail: shouldAutoInvite,
+        awaitingReply: false,
+        llmError: null,
         capturedTrainingCount: 0,
-        pendingScript: remainingScript,
         startedAt: Date.now(),
-        source: params.source,
+        source: roomRes.ok ? 'api' : params.source,
         suggestedQuestions: defaultQuestions,
-        turns: [openingTurn],
+        turns: [],
       });
 
-      // Automatically send email invites to unjoined matched real builders in the cast
+      // Automatically dispatch real outreach invites via POST /api/v1/invites/email (honest delivery_status)
       if (shouldAutoInvite) {
-        dispatchRoomEmailInvites(params.roomId, params.topic, builderInviteTargets).catch(() => {});
+        dispatchRoomEmailInvites(resolvedRoomId, params.topic, builderInviteTargets).catch(() => {});
       }
     },
-    [dispatchRoomEmailInvites, sealVaultMessage],
+    [dispatchRoomEmailInvites],
   );
 
   const triggerSimulatedCall = useCallback(
@@ -1302,129 +1210,6 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     [apiOnline, openRoundtableSession],
   );
 
-  const advanceRoundtableScript = useCallback(async (): Promise<RoundtableTurn | null> => {
-    const current = activeCallRef.current;
-    if (!current || current.pendingScript.length === 0) return null;
-
-    const nextLine = current.pendingScript[0];
-    const rest = current.pendingScript.slice(1);
-
-    const sealed = await sealVaultMessage({
-      roomId: current.roomId,
-      roomTitle: current.topic,
-      senderName: nextLine.senderName,
-      plaintext: nextLine.text,
-    });
-
-    // Re-check room is still active and matches
-    if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return null;
-
-    const newTurn: RoundtableTurn = {
-      id: `sc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      sender: nextLine.sender,
-      senderName: nextLine.senderName,
-      speakerId: nextLine.speakerId,
-      text: nextLine.text,
-      createdAt: Date.now(),
-      nostrEventId: sealed.id,
-      syncedToBackend: sealed.syncedToBackend,
-      cipher: sealed.cipher,
-      voicePitch: nextLine.voicePitch,
-      voiceRate: nextLine.voiceRate,
-      voiceLangHint: nextLine.voiceLangHint,
-    };
-
-    setActiveCall(prev =>
-      prev && prev.roomId === current.roomId
-        ? {
-            ...prev,
-            pendingScript: rest,
-            turns: [...prev.turns, newTurn],
-          }
-        : prev,
-    );
-    return newTurn;
-  }, [sealVaultMessage]);
-
-  const switchActiveCallMode = useCallback(
-    async (nextMode: DiscussionMode) => {
-      const current = activeCallRef.current;
-      if (!current || current.mode === nextMode) return;
-      setDiscussionMode(nextMode);
-
-      const twinName = mindRef.current.twinName || 'Nora';
-      const nextParticipants =
-        nextMode === 'legends'
-          ? current.legendsBackup.length
-            ? current.legendsBackup
-            : matchLegendsForIdea({ title: current.topic, query: current.query, category: current.category }, 2).map(
-                legendToParticipant,
-              )
-          : current.buildersBackup.length
-            ? current.buildersBackup
-            : buildFallbackBuildersForTopic(current.topic, current.query);
-
-      const script = buildOpeningScriptForMode({
-        mode: nextMode,
-        topic: current.topic,
-        participants: nextParticipants,
-        twinName,
-      });
-
-      const firstLine = script[0];
-      const remaining = script.slice(1);
-
-      const sealed = await sealVaultMessage({
-        roomId: current.roomId,
-        roomTitle: current.topic,
-        senderName: firstLine?.senderName || twinName,
-        plaintext: firstLine?.text || `Switched room to ${nextMode === 'legends' ? 'Legends' : 'Real Builders'} mode.`,
-      });
-
-      const switchTurn: RoundtableTurn = {
-        id: `sw_${Date.now()}`,
-        sender: firstLine?.sender || 'ai',
-        senderName: firstLine?.senderName || twinName,
-        speakerId: firstLine?.speakerId,
-        text: firstLine?.text || `Switched to ${nextMode} mode.`,
-        createdAt: Date.now(),
-        nostrEventId: sealed.id,
-        syncedToBackend: sealed.syncedToBackend,
-        cipher: sealed.cipher,
-        voicePitch: firstLine?.voicePitch,
-        voiceRate: firstLine?.voiceRate,
-        voiceLangHint: firstLine?.voiceLangHint,
-      };
-
-      const nextPeerName = nextParticipants.map(p => p.name).join(' & ') || current.peerName;
-      const nextPeerOrg =
-        nextParticipants.length >= 2
-          ? `${nextParticipants[0].organization} × ${nextParticipants[1].organization}`
-          : nextParticipants[0]?.organization || current.peerOrg;
-
-      setActiveCall(prev =>
-        prev && prev.roomId === current.roomId
-          ? {
-              ...prev,
-              mode: nextMode,
-              participants: nextParticipants,
-              peerName: nextPeerName,
-              peerRole: nextMode === 'legends' ? 'Legends Voice Roundtable' : 'Real Builders Roundtable',
-              peerOrg: nextPeerOrg,
-              peerInitials: nextParticipants[0]?.initials || prev.peerInitials,
-              pendingScript: remaining,
-              turns: [...prev.turns, switchTurn],
-            }
-          : prev,
-      );
-
-      if (nextMode === 'builders' && !current.emailInviteReceipt) {
-        dispatchRoomEmailInvites(current.roomId, current.topic, nextParticipants).catch(() => {});
-      }
-    },
-    [dispatchRoomEmailInvites, sealVaultMessage],
-  );
-
   const resendRoomEmailInvites = useCallback(async () => {
     const current = activeCallRef.current;
     if (!current) return null;
@@ -1449,7 +1234,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
             email: b.email || '',
             role: b.role,
             organization: b.organization,
-            status: 'sent' as const,
+            status: 'queued' as const,
           };
         })();
 
@@ -1472,7 +1257,6 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       });
 
       seenCallIdsRef.current.add(call.id);
-      // Dismiss current roundtable modal cleanly so the full-screen WeChat-style IncomingCallOverlay pops on top immediately
       setActiveCall(null);
       setTimeout(() => {
         setIncomingCall(call);
@@ -1482,17 +1266,132 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
+  const executeLiveChatTurn = useCallback(
+    async (current: ActiveVoiceCall, userText: string, nostrEventId: string) => {
+      const speakerPool = current.participants;
+      const responder =
+        speakerPool[current.turns.filter(t => t.sender !== 'you').length % Math.max(1, speakerPool.length)] || {
+          id: 'twin',
+          name: mindRef.current.twinName || 'Nora',
+          initials: (mindRef.current.twinName || 'NO').slice(0, 2).toUpperCase(),
+          role: '1:1 AI Twin',
+          organization: 'LokaChat',
+          kind: 'twin' as const,
+          voicePitch: 1.0,
+          voiceRate: 1.0,
+          voiceLangHint: 'en-US' as const,
+        };
+
+      const legendMeta = getLegendById(responder.id);
+      const speakerBio = legendMeta
+        ? `${legendMeta.domain}. ${legendMeta.tagline}`
+        : `${responder.role} at ${responder.organization}`;
+
+      setActiveCall(prev =>
+        prev && prev.roomId === current.roomId
+          ? { ...prev, awaitingReply: true, llmError: null }
+          : prev,
+      );
+
+      const res = await sendChatTurnRemote({
+        roomId: current.roomId,
+        accountId: authSessionRef.current?.accountId || authSessionRef.current?.userId || 'me',
+        speakerKey: responder.id,
+        speakerName: responder.name,
+        speakerRole: responder.role,
+        speakerBio,
+        topic: current.topic,
+        userMessage: userText,
+        userName: authSessionRef.current?.email
+          ? authSessionRef.current.email.split('@')[0]
+          : 'You',
+        nostrEventId,
+        byok: byokConfigRef.current,
+      });
+
+      if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return;
+
+      if (!res.ok || !res.replyText) {
+        // Honest error banner — zero fabricated canned replies
+        setActiveCall(prev =>
+          prev && prev.roomId === current.roomId
+            ? {
+                ...prev,
+                awaitingReply: false,
+                llmError: {
+                  code: res.code || 'LLM_NOT_CONFIGURED',
+                  detail:
+                    res.detail ||
+                    'No live LLM connected — configure API key in Twin Hub or start Ollama.',
+                  failedMessage: userText,
+                  speakerName: responder.name,
+                },
+              }
+            : prev,
+        );
+        return;
+      }
+
+      const sealedReply = await sealVaultMessage({
+        roomId: current.roomId,
+        roomTitle: current.topic,
+        senderName: res.speakerName || responder.name,
+        plaintext: res.replyText,
+      });
+
+      const replyTurn: RoundtableTurn = {
+        id: res.replyMessageId || `ai_${Date.now()}`,
+        sender: responder.kind === 'twin' ? 'ai' : 'peer',
+        senderName: res.speakerName || responder.name,
+        speakerId: responder.id,
+        text: res.replyText,
+        createdAt: Date.now(),
+        nostrEventId: sealedReply.id,
+        syncedToBackend: sealedReply.syncedToBackend,
+        cipher: sealedReply.cipher,
+        provider: res.provider,
+        model: res.model,
+        latencyMs: res.latencyMs,
+        voicePitch: responder.voicePitch ?? 1.0,
+        voiceRate: responder.voiceRate ?? 0.99,
+        voiceLangHint: responder.voiceLangHint ?? 'en-US',
+      };
+
+      setActiveCall(prev =>
+        prev && prev.roomId === current.roomId
+          ? {
+              ...prev,
+              awaitingReply: false,
+              llmError: null,
+              turns: [...prev.turns, replyTurn],
+              capturedTrainingCount: prev.capturedTrainingCount + 1,
+            }
+          : prev,
+      );
+
+      // Persist genuine user conclusion + live LLM response into Twin Training (SQLite + AsyncStorage)
+      recordTwinTrainingConclusion({
+        roomId: current.roomId,
+        topic: current.topic,
+        mode: current.mode,
+        participants: current.participants.map(p => p.name),
+        yourConclusion: userText,
+        twinConclusion: res.replyText,
+      }).catch(() => {});
+    },
+    [recordTwinTrainingConclusion, sealVaultMessage],
+  );
+
   const sendRoundtableUtterance = useCallback(
     async (rawText: string) => {
       const clean = rawText.trim();
       const current = activeCallRef.current;
       if (!clean || !current) return;
 
-      const twinName = mindRef.current.twinName || 'Nora';
       const sealedYou = await sealVaultMessage({
         roomId: current.roomId,
         roomTitle: current.topic,
-        senderName: `You`,
+        senderName: 'You',
         plaintext: clean,
       });
 
@@ -1509,126 +1408,33 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         savedToTraining: true,
       };
 
-      // Interrupt any pending opening script immediately when the user speaks/interjects
       setActiveCall(prev =>
         prev && prev.roomId === current.roomId
-          ? { ...prev, pendingScript: [], turns: [...prev.turns, yourTurn] }
+          ? { ...prev, turns: [...prev.turns, yourTurn], llmError: null }
           : prev,
       );
 
-      // Pick responding participant (alternating between speakers in the room)
-      const speakerPool = current.participants;
-      const responder =
-        speakerPool[current.turns.length % Math.max(1, speakerPool.length)] || {
-          id: 'peer',
-          name: current.peerName,
-          initials: current.peerInitials,
-          role: current.peerRole,
-          organization: current.peerOrg,
-          kind: current.mode === 'legends' ? ('legend' as const) : ('builder' as const),
-          voicePitch: 0.99,
-          voiceRate: 1.0,
-          voiceLangHint: 'en-US' as const,
-        };
-
-      const legendMatch = responder.kind === 'legend' ? getLegendById(responder.id) : undefined;
-      const replyText = legendMatch
-        ? buildLegendInterjectionReply(legendMatch, current.topic, clean)
-        : buildPeerRoundtableReply(responder.name, responder.organization, current.topic, clean);
-
-      const twinConclusionText = buildTwinConclusionSummary(
-        twinName,
-        current.topic,
-        clean,
-        replyText,
-        current.mode,
-      );
-
-      setTimeout(async () => {
-        if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return;
-        const sealedPeer = await sealVaultMessage({
-          roomId: current.roomId,
-          roomTitle: current.topic,
-          senderName: responder.name,
-          plaintext: replyText,
-        });
-        const peerTurn: RoundtableTurn = {
-          id: `p_${Date.now()}`,
-          sender: 'peer',
-          senderName:
-            responder.kind === 'builder' ? `${responder.name} · Builder Brief` : responder.name,
-          speakerId: responder.id,
-          text: replyText,
-          createdAt: Date.now(),
-          nostrEventId: sealedPeer.id,
-          syncedToBackend: sealedPeer.syncedToBackend,
-          cipher: sealedPeer.cipher,
-          voicePitch: responder.voicePitch ?? 0.99,
-          voiceRate: responder.voiceRate ?? 1.0,
-          voiceLangHint: responder.voiceLangHint ?? 'en-US',
-        };
-
-        // Queue your 1:1 Twin's distilled conclusion right after the responder speaks
-        const twinLine: PendingScriptLine = {
-          speakerId: 'twin',
-          sender: 'ai',
-          senderName: `${twinName} (1:1 Twin)`,
-          text: twinConclusionText,
-          voicePitch: 1.02,
-          voiceRate: 1.0,
-          voiceLangHint: 'en-US',
-        };
-
-        setActiveCall(prev =>
-          prev && prev.roomId === current.roomId
-            ? {
-                ...prev,
-                turns: [...prev.turns, peerTurn],
-                pendingScript: [twinLine],
-                capturedTrainingCount: prev.capturedTrainingCount + 1,
-              }
-            : prev,
-        );
-
-        // Automatically persist Your Conclusion + Twin Conclusion to Twin Training (API + AsyncStorage)
-        recordTwinTrainingConclusion({
-          roomId: current.roomId,
-          topic: current.topic,
-          mode: current.mode,
-          participants: current.participants.map(p => p.name),
-          yourConclusion: clean,
-          twinConclusion: twinConclusionText,
-        }).catch(() => {});
-      }, 420);
+      await executeLiveChatTurn(current, clean, sealedYou.id);
     },
-    [recordTwinTrainingConclusion, sealVaultMessage],
+    [executeLiveChatTurn, sealVaultMessage],
   );
+
+  const retryLastRoundtableTurn = useCallback(async () => {
+    const current = activeCallRef.current;
+    if (!current || !current.llmError) return;
+    await executeLiveChatTurn(current, current.llmError.failedMessage, '');
+  }, [executeLiveChatTurn]);
 
   const endActiveCall = useCallback(async () => {
     const current = activeCallRef.current;
     setActiveCall(null);
     if (current) {
-      // Auto-capture a session takeaway into Twin Training if none was captured mid-call
-      if (current.capturedTrainingCount === 0 && current.turns.length > 0) {
-        const twinName = mindRef.current.twinName || 'Nora';
-        const peerTurns = current.turns.filter(t => t.sender !== 'you');
-        const lastPeer = peerTurns[peerTurns.length - 1];
-        const yourSummary = `Audited "${current.topic}" in ${current.mode === 'legends' ? 'Legends' : 'Real Builders'} voice roundtable with ${current.participants.map(p => p.name).join(' & ')}.`;
-        const twinSummary = lastPeer
-          ? `${twinName} distilled from ${lastPeer.senderName}: ${lastPeer.text.slice(0, 160)}${lastPeer.text.length > 160 ? '…' : ''}`
-          : `${twinName} logged session baseline for "${current.topic}" and queued next verification step.`;
-        recordTwinTrainingConclusion({
-          roomId: current.roomId,
-          topic: current.topic,
-          mode: current.mode,
-          participants: current.participants.map(p => p.name),
-          yourConclusion: yourSummary,
-          twinConclusion: twinSummary,
-        }).catch(() => {});
-      }
-      await endCallRemote(current.callId);
+      await Promise.all([
+        endRoomRemote(current.roomId).catch(() => false),
+        endCallRemote(current.callId).catch(() => false),
+      ]);
     }
-  }, [recordTwinTrainingConclusion]);
+  }, []);
 
   /* ---------- Existing Twin Methods (preserved for backwards compatibility) ---------- */
 
@@ -2102,6 +1908,10 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         signOutAndResetSetup,
         discussionMode,
         setDiscussionMode,
+        byokConfig,
+        updateByokConfig,
+        integrations,
+        refreshIntegrations,
         twinTraining,
         recordTwinTrainingConclusion,
         syncTwinTraining,
@@ -2122,11 +1932,10 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         acceptIncomingCall,
         declineIncomingCall,
         startDirectCall,
-        advanceRoundtableScript,
-        switchActiveCallMode,
         resendRoomEmailInvites,
         confirmInviteJoinAndRing,
         sendRoundtableUtterance,
+        retryLastRoundtableTurn,
         endActiveCall,
         completeOnboarding,
         updateProfile,

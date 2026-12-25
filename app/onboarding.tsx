@@ -50,10 +50,11 @@ export default function OnboardingScreen() {
     authSession?.verified && !authSession?.twinNamed ? 2 : 1,
   );
 
-  // Step 1 — Email Verification State
+  // Step 1 — Email Verification State (100% real backend OTP — zero fake offline sessions)
   const [email, setEmail] = useState(authSession?.email || '');
   const [codeSent, setCodeSent] = useState(false);
   const [devCode, setDevCode] = useState('');
+  const [deliveryStatus, setDeliveryStatus] = useState<string>('');
   const [code, setCode] = useState('');
   const [sendingCode, setSendingCode] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -63,6 +64,7 @@ export default function OnboardingScreen() {
   // Step 2 — Name Your 1:1 Twin State
   const [twinName, setTwinName] = useState(authSession?.twinName || mind.twinName || 'Nora');
   const [savingTwin, setSavingTwin] = useState(false);
+  const [step2Error, setStep2Error] = useState('');
 
   useEffect(() => {
     if (authSession?.verified && !authSession?.twinNamed) {
@@ -83,6 +85,7 @@ export default function OnboardingScreen() {
   const handleSendCode = async () => {
     setErrorMsg('');
     setStatusNote('');
+    setDeliveryStatus('');
     const trimmed = email.trim().toLowerCase();
     if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
       setErrorMsg('Please enter a valid email address.');
@@ -92,7 +95,10 @@ export default function OnboardingScreen() {
     setSendingCode(true);
     try {
       const res = await requestEmailCode(trimmed);
+      setDeliveryStatus(res.deliveryStatus);
       if (!res.ok) {
+        setCodeSent(false);
+        setDevCode('');
         setErrorMsg(res.message);
         return;
       }
@@ -114,8 +120,8 @@ export default function OnboardingScreen() {
   const handleVerify = async () => {
     setErrorMsg('');
     const cleanCode = code.trim();
-    if (!cleanCode || cleanCode.length < 4) {
-      setErrorMsg('Enter the verification code to continue.');
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setErrorMsg('Enter the 6-digit verification code.');
       return;
     }
     tapHaptic();
@@ -137,10 +143,15 @@ export default function OnboardingScreen() {
 
   const handleSaveTwin = async () => {
     if (savingTwin) return;
+    setStep2Error('');
     tapHaptic();
     setSavingTwin(true);
     try {
-      await saveTwinName(displayName);
+      const res = await saveTwinName(displayName);
+      if (!res.ok) {
+        setStep2Error(res.message || 'Could not save Twin name to backend. Please retry.');
+        return;
+      }
       router.replace('/(tabs)');
     } finally {
       setSavingTwin(false);
@@ -157,7 +168,7 @@ export default function OnboardingScreen() {
             <View style={styles.statusChip}>
               <View style={[styles.liveDot, !apiOnline && styles.liveDotMuted]} />
               <Text style={styles.statusChipText}>
-                {apiOnline ? 'API Live' : 'Local Ready'}
+                {apiOnline ? 'API Live' : 'Backend Offline'}
               </Text>
             </View>
           </View>
@@ -241,16 +252,43 @@ export default function OnboardingScreen() {
                     </Text>
                   </Pressable>
 
-                  {statusNote ? <Text style={styles.statusNote}>{statusNote}</Text> : null}
+                  {statusNote ? (
+                    <View style={styles.deliveryStatusRow}>
+                      <View
+                        style={[
+                          styles.deliveryStatusBadge,
+                          deliveryStatus === 'sent_via_resend' || deliveryStatus === 'sent_via_smtp'
+                            ? styles.deliveryBadgeLive
+                            : styles.deliveryBadgeDev,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.deliveryStatusBadgeText,
+                            (deliveryStatus === 'sent_via_resend' ||
+                              deliveryStatus === 'sent_via_smtp') &&
+                              styles.deliveryStatusBadgeTextLive,
+                          ]}
+                        >
+                          {deliveryStatus === 'sent_via_resend'
+                            ? 'SENT VIA RESEND'
+                            : deliveryStatus === 'sent_via_smtp'
+                              ? 'SENT VIA SMTP'
+                              : 'DEV MODE · NO EMAIL PROVIDER'}
+                        </Text>
+                      </View>
+                      <Text style={styles.statusNote}>{statusNote}</Text>
+                    </View>
+                  ) : null}
 
-                  {/* One-Tap Dev Code Helper Pill */}
+                  {/* One-Tap Dev Code Helper Pill (only when backend honestly returns dev_code) */}
                   {codeSent && devCode ? (
                     <Pressable
                       onPress={handleFillDevCode}
                       style={({ pressed }) => [styles.devCodeBanner, pressed && styles.btnPressed]}
                     >
                       <View style={styles.devCodeLeft}>
-                        <Sparkles color={Colors.signalLive} size={14} strokeWidth={2} />
+                        <Sparkles color={Colors.inkPrimary} size={14} strokeWidth={2} />
                         <Text style={styles.devCodeText}>
                           Dev code: <Text style={styles.devCodeStrong}>{devCode}</Text>
                         </Text>
@@ -314,6 +352,11 @@ export default function OnboardingScreen() {
                   <Text style={styles.securityNoteText}>
                     E2EE Identity ready · Epoch #{vaultIdentity.keyEpoch} · {vaultIdentity.cipherName}
                   </Text>
+                  {step2Error ? (
+                    <View style={styles.errorBox}>
+                      <Text style={styles.errorText}>{step2Error}</Text>
+                    </View>
+                  ) : null}
                 </View>
               </View>
             ) : null}
@@ -440,6 +483,11 @@ export default function OnboardingScreen() {
                       )}
                     </Pressable>
                   </View>
+                  {step2Error ? (
+                    <View style={styles.errorBox}>
+                      <Text style={styles.errorText}>{step2Error}</Text>
+                    </View>
+                  ) : null}
                 </View>
               </View>
             ) : null}
@@ -637,6 +685,33 @@ const styles = StyleSheet.create({
   btnPressed: {
     opacity: 0.78,
     transform: [{ scale: 0.985 }],
+  },
+  deliveryStatusRow: {
+    gap: 5,
+  },
+  deliveryStatusBadge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+    borderWidth: 1,
+  },
+  deliveryBadgeLive: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  deliveryBadgeDev: {
+    backgroundColor: Colors.bgScreen,
+    borderColor: Colors.borderActive,
+  },
+  deliveryStatusBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    color: Colors.inkSecondary,
+  },
+  deliveryStatusBadgeTextLive: {
+    color: Colors.signalLive,
   },
   statusNote: {
     fontSize: 12,

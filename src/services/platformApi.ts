@@ -7,17 +7,27 @@ import { PEOPLE_CORPUS } from '../data/peopleCorpus';
 import { scorePeopleSearch } from '../engine/scoringEngine';
 import {
   AuthSession,
+  ByokLlmConfig,
   DimKey,
   DiscussionMode,
+  EmailDeliveryStatus,
   EmailInviteReceipt,
   EmailInviteRecipient,
   EmailInviteRecord,
   InviteChannelKey,
   InviteChannelScore,
+  PassportCommitment,
   PersonRecord,
   ScoredCandidate,
+  SystemIntegrationsStatus,
+  TrustPassportData,
   TwinBias,
+  TwinPermissionsActions,
+  TwinPermissionsData,
+  TwinPermissionsScopes,
   TwinTrainingRecord,
+  VerificationStatus,
+  WorldModelSummary,
 } from '../types/twin';
 
 export type { EmailInviteRecord, InviteChannelKey, InviteChannelScore };
@@ -26,6 +36,16 @@ export const DEFAULT_PLATFORM_API_URL = 'http://127.0.0.1:8000';
 const API_URL_STORAGE_KEY = '@lokachat/platform-api-url-v1';
 
 let cachedApiBaseUrl = DEFAULT_PLATFORM_API_URL;
+let cachedSessionToken = '';
+
+export function setSessionBearerToken(token?: string | null): void {
+  const clean = (token || '').trim();
+  cachedSessionToken = clean && !clean.startsWith('local_tok_') ? clean : '';
+}
+
+export function getSessionBearerToken(): string {
+  return cachedSessionToken;
+}
 
 export function normalizeApiUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
@@ -131,7 +151,7 @@ function initialsOf(name: string): string {
 async function fetchJsonWithTimeout<T>(
   path: string,
   options: RequestInit = {},
-  timeoutMs = 3800,
+  timeoutMs = 5000,
 ): Promise<{ ok: boolean; status: number; data: T | null; latencyMs: number; error?: string }> {
   const start = Date.now();
   const base = cachedApiBaseUrl.replace(/\/+$/, '');
@@ -139,22 +159,39 @@ async function fetchJsonWithTimeout<T>(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+  const authHeaders: Record<string, string> = {};
+  if (cachedSessionToken) {
+    authHeaders.Authorization = `Bearer ${cachedSessionToken}`;
+  }
+
   try {
     const res = await fetch(url, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
+        ...authHeaders,
         ...(options.headers || {}),
       },
       signal: controller.signal,
     });
     const latencyMs = Date.now() - start;
-    if (!res.ok) {
-      return { ok: false, status: res.status, data: null, latencyMs, error: `HTTP ${res.status}` };
-    }
     const text = await res.text();
-    const data = text ? (JSON.parse(text) as T) : null;
-    return { ok: true, status: res.status, data, latencyMs };
+    let parsed: T | null = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as T;
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!res.ok) {
+      const detail =
+        parsed && typeof parsed === 'object' && 'detail' in (parsed as Record<string, unknown>)
+          ? String((parsed as Record<string, unknown>).detail)
+          : `HTTP ${res.status}`;
+      return { ok: false, status: res.status, data: parsed, latencyMs, error: detail };
+    }
+    return { ok: true, status: res.status, data: parsed, latencyMs };
   } catch (err: unknown) {
     const latencyMs = Date.now() - start;
     const message = err instanceof Error ? err.message : 'network unreachable';
@@ -546,55 +583,37 @@ export async function pollPendingCallsRemote(userId = 'me'): Promise<CallInvitat
   return list.map(item => mapRawCall(item as Record<string, unknown>, 'api'));
 }
 
-/* ==================== Auth, 1:1 Twin Naming, Email Invites & Twin Training APIs ==================== */
+/* ==================== Auth, 1:1 Twin Naming, Email Invites & Real Platform APIs ==================== */
 
 export interface SendAuthCodeResult {
   ok: boolean;
   email: string;
   devCode?: string;
+  deliveryStatus:
+    | 'sent_via_resend'
+    | 'sent_via_smtp'
+    | 'dev_mode_no_email_provider'
+    | 'email_provider_not_configured'
+    | 'email_delivery_failed'
+    | 'backend_unreachable'
+    | 'invalid_email';
   expiresInSec?: number;
   message: string;
-  source: 'api' | 'local';
+  source: 'api' | 'error';
 }
 
 export interface VerifyAuthCodeResult {
   ok: boolean;
   session?: AuthSession;
   message: string;
-  source: 'api' | 'local';
+  source: 'api' | 'error';
 }
 
 export interface SaveTwinNameResult {
   ok: boolean;
   twinName: string;
-  source: 'api' | 'local';
+  source: 'api' | 'error';
   message: string;
-}
-
-function deterministicDevCode(email: string): string {
-  let h = 5381;
-  const clean = email.trim().toLowerCase();
-  for (let i = 0; i < clean.length; i += 1) {
-    h = (h * 33) ^ clean.charCodeAt(i);
-  }
-  const num = (Math.abs(h) % 900000) + 100000;
-  return String(num);
-}
-
-function synthesizeBuilderEmail(name: string, organization?: string): string {
-  const slug =
-    name
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '.')
-      .replace(/^\.+|\.+$/g, '') || 'builder';
-  const domain =
-    (organization || 'loka.network')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '')
-      .slice(0, 20) || 'loka';
-  return `${slug}@${domain}.io`;
 }
 
 export async function sendAuthCode(rawEmail: string): Promise<SendAuthCodeResult> {
@@ -603,8 +622,9 @@ export async function sendAuthCode(rawEmail: string): Promise<SendAuthCodeResult
     return {
       ok: false,
       email,
+      deliveryStatus: 'invalid_email',
       message: 'Please enter a valid email address.',
-      source: 'local',
+      source: 'error',
     };
   }
 
@@ -614,51 +634,90 @@ export async function sendAuthCode(rawEmail: string): Promise<SendAuthCodeResult
       method: 'POST',
       body: JSON.stringify({ email }),
     },
-    3500,
+    5000,
   );
 
   if (res.ok && res.data) {
-    const devCodeRaw = res.data.dev_code ?? res.data.devCode ?? res.data.code;
-    const devCode = typeof devCodeRaw === 'string' || typeof devCodeRaw === 'number' ? String(devCodeRaw) : undefined;
-    const expiresInSec = Number(res.data.expires_in ?? res.data.expiresInSec ?? 600);
+    const devCodeRaw = res.data.dev_code ?? res.data.devCode;
+    const devCode =
+      typeof devCodeRaw === 'string' || typeof devCodeRaw === 'number'
+        ? String(devCodeRaw)
+        : undefined;
+    const rawDelivery = String(
+      res.data.delivery_status ??
+        (devCode ? 'dev_mode_no_email_provider' : 'sent_via_smtp'),
+    );
+    const deliveryStatus: SendAuthCodeResult['deliveryStatus'] =
+      rawDelivery === 'sent_via_resend'
+        ? 'sent_via_resend'
+        : rawDelivery === 'sent_via_smtp'
+          ? 'sent_via_smtp'
+          : 'dev_mode_no_email_provider';
+
+    const message =
+      deliveryStatus === 'sent_via_resend'
+        ? `Verification code sent to ${email} via Resend.`
+        : deliveryStatus === 'sent_via_smtp'
+          ? `Verification code sent to ${email} via SMTP.`
+          : 'Dev Mode · No email provider configured on backend (code shown below).';
+
     return {
       ok: true,
       email,
       devCode,
-      expiresInSec: Number.isFinite(expiresInSec) ? expiresInSec : 600,
-      message:
-        typeof res.data.message === 'string'
-          ? res.data.message
-          : devCode
-            ? 'Verification code sent (dev preview active).'
-            : `Verification code sent to ${email}.`,
+      deliveryStatus,
+      expiresInSec: 600,
+      message,
       source: 'api',
     };
   }
 
-  // Graceful local fallback when backend is offline
-  const localDevCode = deterministicDevCode(email);
+  if (res.status === 503) {
+    return {
+      ok: false,
+      email,
+      deliveryStatus: 'email_provider_not_configured',
+      message:
+        res.error ||
+        'Backend email provider is not configured (set RESEND_API_KEY or SMTP_HOST).',
+      source: 'error',
+    };
+  }
+
+  if (res.status === 502) {
+    return {
+      ok: false,
+      email,
+      deliveryStatus: 'email_delivery_failed',
+      message: res.error || 'Email provider delivery failed. Check backend SMTP/Resend settings.',
+      source: 'error',
+    };
+  }
+
+  // Honest error when backend is unreachable — never fabricate an offline code
   return {
-    ok: true,
+    ok: false,
     email,
-    devCode: localDevCode,
-    expiresInSec: 600,
-    message: 'Backend offline · local dev verification code generated.',
-    source: 'local',
+    deliveryStatus: 'backend_unreachable',
+    message: `Cannot reach Loka backend at ${cachedApiBaseUrl} (${res.error || 'offline'}). Start loka-platform or update API URL.`,
+    source: 'error',
   };
 }
+
+export const sendAuthCodeRemote = sendAuthCode;
 
 export async function verifyAuthCode(
   rawEmail: string,
   rawCode: string,
+  nostrPubkey = '',
 ): Promise<VerifyAuthCodeResult> {
   const email = rawEmail.trim().toLowerCase();
   const code = rawCode.trim();
-  if (!email || !code || code.length < 4) {
+  if (!email || !/^\d{6}$/.test(code)) {
     return {
       ok: false,
-      message: 'Enter the 6-digit verification code sent to your email.',
-      source: 'local',
+      message: 'Enter the 6-digit verification code.',
+      source: 'error',
     };
   }
 
@@ -666,9 +725,13 @@ export async function verifyAuthCode(
     '/api/v1/auth/verify',
     {
       method: 'POST',
-      body: JSON.stringify({ email, code }),
+      body: JSON.stringify({
+        email,
+        code,
+        nostr_pubkey: nostrPubkey.trim(),
+      }),
     },
-    3500,
+    5000,
   );
 
   if (res.ok && res.data) {
@@ -678,14 +741,21 @@ export async function verifyAuthCode(
     const twinName = typeof twinNameRaw === 'string' ? twinNameRaw.trim() : '';
     const tokenRaw = res.data.token ?? res.data.access_token ?? res.data.session_token;
     const token = typeof tokenRaw === 'string' ? tokenRaw : undefined;
-    const userId = String(userObj.id ?? userObj.user_id ?? res.data.user_id ?? `usr_${email.split('@')[0]}`);
+    const accountId = String(
+      userObj.account_id ?? userObj.user_id ?? userObj.id ?? res.data.account_id ?? '',
+    );
+
+    if (token) {
+      setSessionBearerToken(token);
+    }
 
     return {
       ok: true,
       source: 'api',
-      message: 'Email verified.',
+      message: 'Email verified via SQLite session.',
       session: {
-        userId,
+        userId: accountId || `usr_${email.split('@')[0]}`,
+        accountId: accountId || `usr_${email.split('@')[0]}`,
         email,
         token,
         verified: true,
@@ -697,38 +767,29 @@ export async function verifyAuthCode(
     };
   }
 
-  // Only treat explicit 400/401/403 from live backend as invalid code
   if (res.status === 400 || res.status === 401 || res.status === 403) {
     return {
       ok: false,
-      source: 'api',
-      message: 'Invalid or expired verification code. Please check and retry.',
+      source: 'error',
+      message: res.error || 'Invalid or expired 6-digit verification code.',
     };
   }
 
-  // Graceful offline fallback
   return {
-    ok: true,
-    source: 'local',
-    message: 'Verified locally (offline mode).',
-    session: {
-      userId: `local_${email.replace(/[^a-z0-9]+/g, '_').slice(0, 24)}`,
-      email,
-      token: `local_tok_${Date.now().toString(36)}`,
-      verified: true,
-      twinName: '',
-      twinNamed: false,
-      signedInAt: Date.now(),
-      source: 'local',
-    },
+    ok: false,
+    source: 'error',
+    message: `Cannot reach Loka backend at ${cachedApiBaseUrl} (${res.error || 'offline'}). Please retry when backend is running.`,
   };
 }
+
+export const verifyAuthCodeRemote = verifyAuthCode;
 
 export async function saveTwinNameRemote(input: {
   email: string;
   twinName: string;
   userId?: string;
   token?: string;
+  nostrPubkey?: string;
 }): Promise<SaveTwinNameResult> {
   const cleanName = input.twinName.trim().slice(0, 24) || 'Nora';
   const headers: Record<string, string> = {};
@@ -743,12 +804,13 @@ export async function saveTwinNameRemote(input: {
       headers,
       body: JSON.stringify({
         email: input.email,
-        user_id: input.userId || input.email,
+        account_id: input.userId || undefined,
+        user_id: input.userId || undefined,
         twin_name: cleanName,
-        twinName: cleanName,
+        nostr_pubkey: input.nostrPubkey || undefined,
       }),
     },
-    3500,
+    5000,
   );
 
   if (res.ok) {
@@ -756,15 +818,15 @@ export async function saveTwinNameRemote(input: {
       ok: true,
       twinName: cleanName,
       source: 'api',
-      message: `${cleanName} saved to your LokaChat account.`,
+      message: `${cleanName} saved to SQLite account.`,
     };
   }
 
   return {
-    ok: true,
+    ok: false,
     twinName: cleanName,
-    source: 'local',
-    message: `${cleanName} saved locally (will sync when online).`,
+    source: 'error',
+    message: `Failed to save twin name to backend (${res.error || 'offline'}).`,
   };
 }
 
@@ -796,79 +858,13 @@ function mapRawChannels(raw: unknown): InviteChannelScore[] {
     });
 }
 
-function buildLocalFallbackInviteRecord(
-  inv: { name: string; role?: string; organization?: string; email?: string },
-  topic: string,
-  inviteUrl: string,
-  senderName: string,
-): EmailInviteRecord {
-  const email = inv.email?.trim() || synthesizeBuilderEmail(inv.name, inv.organization);
-  const handleSlug = inv.name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '');
-  const xUrl = `https://x.com/${handleSlug || 'builder'}`;
-  const linkedinUrl = `https://www.linkedin.com/search/results/all/?keywords=${encodeURIComponent(`${inv.name} ${inv.organization || ''}`.trim())}`;
-  const firstName = inv.name.trim().split(/\s+/)[0] || inv.name;
-  const subject = `${topic} — 15-min closed builder roundtable`;
-  const bodyPreview = `${firstName} — we are dissecting ${topic} live right now with ${senderName}. Your firsthand operating track record at ${inv.organization || 'your team'} directly maps to the core constraint. Join anytime: ${inviteUrl}`;
-  const xDm = `${firstName} — live closed roundtable on "${topic}" right now. Would value your firsthand take from ${inv.organization || 'your work'}: ${inviteUrl}`;
-  const linkedinDm = `Hi ${firstName}, running a focused builder session on "${topic}". Your work at ${inv.organization || 'your team'} came up directly — room link: ${inviteUrl}`;
-
-  const channels: InviteChannelScore[] = [
-    {
-      channel: 'x',
-      label: 'X DM',
-      reach_rate_pct: 72,
-      available: true,
-      target: xUrl,
-      handle: `@${handleSlug || 'builder'}`,
-      rationale: 'Active tech founders respond fastest to direct peer X DMs on concrete build topics.',
-    },
-    {
-      channel: 'email',
-      label: 'Direct Email',
-      reach_rate_pct: 54,
-      available: true,
-      target: email,
-      handle: email,
-      rationale: 'Direct email auto-sent in parallel with the live room link for asynchronous join.',
-    },
-    {
-      channel: 'linkedin',
-      label: 'LinkedIn DM',
-      reach_rate_pct: 29,
-      available: true,
-      target: linkedinUrl,
-      handle: inv.name,
-      rationale: 'Secondary fallback channel behind X DM and direct email.',
-    },
-  ];
-
-  return {
-    name: inv.name,
-    role: inv.role || 'Builder',
-    organization: inv.organization || 'Independent',
-    email,
-    status: 'queued_local',
-    best_channel: 'x',
-    dual_send_email_fallback: true,
-    channels,
-    subject,
-    body_preview: bodyPreview,
-    x_dm: xDm,
-    x_url: xUrl,
-    linkedin_dm: linkedinDm,
-    linkedin_url: linkedinUrl,
-  };
-}
-
 export async function sendEmailInvitesRemote(input: {
   roomId: string;
   topic: string;
   inviterEmail?: string;
   inviterName?: string;
   twinName?: string;
+  calleeId?: string;
   invitees: Array<{
     key?: string;
     name: string;
@@ -877,31 +873,27 @@ export async function sendEmailInvitesRemote(input: {
     email?: string;
   }>;
 }): Promise<EmailInviteReceipt> {
-  const inviteUrl = `https://loka.chat/rooms/${encodeURIComponent(input.roomId)}`;
+  const inviteUrl = `https://app.loka.chat/rooms/${encodeURIComponent(input.roomId)}`;
   const senderName =
     input.inviterName?.trim() ||
-    (input.inviterEmail ? input.inviterEmail.split('@')[0] : 'Loka Founder');
+    (input.inviterEmail ? input.inviterEmail.split('@')[0] : 'Founder');
   const twinName = input.twinName?.trim() || 'Nora';
 
-  const normalizedRecipients: EmailInviteRecord[] = input.invitees.map(inv =>
-    buildLocalFallbackInviteRecord(inv, input.topic, inviteUrl, senderName),
-  );
-
-  // Exact schema match for loka-platform `POST /api/v1/invites/email` (`EmailInviteRequest`)
   const body = {
     room_id: input.roomId,
     topic: input.topic,
     sender_name: senderName,
     twin_name: twinName,
+    callee_id: input.calleeId || 'me',
     join_url: inviteUrl,
-    recipients: input.invitees.map((inv, idx) => ({
+    recipients: input.invitees.map(inv => ({
       key:
         inv.key?.trim() ||
         `${(inv.organization || 'loka').toLowerCase().replace(/[^a-z0-9]+/g, '-')}|${inv.name}`,
       name: inv.name,
       role: inv.role || 'Builder',
       org: inv.organization || 'Independent',
-      email: inv.email?.trim() || normalizedRecipients[idx]?.email || undefined,
+      email: inv.email?.trim() || undefined,
     })),
   };
 
@@ -911,89 +903,477 @@ export async function sendEmailInvitesRemote(input: {
       method: 'POST',
       body: JSON.stringify(body),
     },
-    3800,
+    5000,
   );
 
   if (res.ok && res.data) {
-    const rawList = Array.isArray(res.data.invites)
-      ? res.data.invites
-      : Array.isArray(res.data.recipients)
-        ? res.data.recipients
-        : null;
+    const rawList = Array.isArray(res.data.invites) ? res.data.invites : [];
+    const overallStatus = String(
+      res.data.delivery_status ?? 'queued_provider_unconfigured',
+    ) as EmailDeliveryStatus;
+    const deliveryMode = String(res.data.delivery_mode ?? overallStatus);
 
-    const mappedRecipients: EmailInviteRecord[] = rawList
-      ? rawList.map((item, idx) => {
-          const obj = item as Record<string, unknown>;
-          const fallback = normalizedRecipients[idx];
-          const channels = mapRawChannels(obj.channels);
-          const bestChannel: InviteChannelKey =
-            obj.best_channel != null
-              ? normalizeChannelKey(obj.best_channel)
-              : channels[0]?.channel || fallback?.best_channel || 'email';
-          const dualFallback =
-            typeof obj.dual_send_email_fallback === 'boolean'
-              ? obj.dual_send_email_fallback
-              : bestChannel !== 'email';
+    const mappedRecipients: EmailInviteRecord[] = rawList.map((item, idx) => {
+      const obj = item as Record<string, unknown>;
+      const channels = mapRawChannels(obj.channels);
+      const bestChannel: InviteChannelKey =
+        obj.best_channel != null
+          ? normalizeChannelKey(obj.best_channel)
+          : channels[0]?.channel || 'email';
+      const dualFallback =
+        typeof obj.dual_send_email_fallback === 'boolean'
+          ? obj.dual_send_email_fallback
+          : bestChannel !== 'email';
+      const recDeliveryStatus = String(obj.delivery_status ?? overallStatus);
+      const isActuallySent =
+        recDeliveryStatus === 'sent_via_resend' || recDeliveryStatus === 'sent_via_smtp';
 
-          return {
-            invite_id: typeof obj.invite_id === 'string' ? obj.invite_id : undefined,
-            name: String(obj.recipient_name ?? obj.name ?? fallback?.name ?? `Builder ${idx + 1}`),
-            email: String(obj.recipient_email ?? obj.email ?? fallback?.email ?? 'builder@loka.chat'),
-            role: String(obj.recipient_role ?? obj.role ?? fallback?.role ?? 'Builder'),
-            organization: String(
-              obj.recipient_org ?? obj.organization ?? obj.org ?? fallback?.organization ?? 'Independent',
-            ),
-            status: 'sent',
-            best_channel: bestChannel,
-            dual_send_email_fallback: dualFallback,
-            channels: channels.length > 0 ? channels : fallback?.channels,
-            subject: typeof obj.subject === 'string' ? obj.subject : fallback?.subject,
-            body_preview:
-              typeof obj.body_preview === 'string' ? obj.body_preview : fallback?.body_preview,
-            x_dm: typeof obj.x_dm === 'string' ? obj.x_dm : fallback?.x_dm,
-            x_url: typeof obj.x_url === 'string' ? obj.x_url : fallback?.x_url,
-            linkedin_dm:
-              typeof obj.linkedin_dm === 'string' ? obj.linkedin_dm : fallback?.linkedin_dm,
-            linkedin_url:
-              typeof obj.linkedin_url === 'string' ? obj.linkedin_url : fallback?.linkedin_url,
-            mailto_url: typeof obj.mailto_url === 'string' ? obj.mailto_url : undefined,
-          };
-        })
-      : normalizedRecipients.map(r => ({ ...r, status: 'sent' as const }));
+      return {
+        invite_id: typeof obj.invite_id === 'string' ? obj.invite_id : undefined,
+        name: String(obj.recipient_name ?? obj.name ?? input.invitees[idx]?.name ?? `Builder ${idx + 1}`),
+        email: String(obj.recipient_email ?? obj.email ?? ''),
+        role: String(obj.recipient_role ?? obj.role ?? input.invitees[idx]?.role ?? 'Builder'),
+        organization: String(
+          obj.recipient_org ?? obj.organization ?? obj.org ?? input.invitees[idx]?.organization ?? '',
+        ),
+        status: isActuallySent ? 'sent' : 'queued',
+        delivery_status: recDeliveryStatus,
+        follow_up_status:
+          typeof obj.follow_up_status === 'string' ? obj.follow_up_status : undefined,
+        follow_up_cadence:
+          typeof obj.follow_up_cadence === 'string' ? obj.follow_up_cadence : undefined,
+        best_channel: bestChannel,
+        dual_send_email_fallback: dualFallback,
+        channels,
+        subject: typeof obj.subject === 'string' ? obj.subject : undefined,
+        body_preview: typeof obj.body_preview === 'string' ? obj.body_preview : undefined,
+        x_dm: typeof obj.x_dm === 'string' ? obj.x_dm : undefined,
+        x_url: typeof obj.x_url === 'string' ? obj.x_url : undefined,
+        linkedin_dm: typeof obj.linkedin_dm === 'string' ? obj.linkedin_dm : undefined,
+        linkedin_url: typeof obj.linkedin_url === 'string' ? obj.linkedin_url : undefined,
+        mailto_url: typeof obj.mailto_url === 'string' ? obj.mailto_url : undefined,
+      };
+    });
 
-    const firstInvite = rawList && rawList.length > 0 ? (rawList[0] as Record<string, unknown>) : null;
-    const deliveryMode = String(res.data.delivery_mode ?? 'queued_relay');
+    const firstInvite = rawList.length > 0 ? (rawList[0] as Record<string, unknown>) : null;
+    const note =
+      overallStatus === 'sent_via_resend'
+        ? 'Email sent via Resend · waiting for builders to join.'
+        : overallStatus === 'sent_via_smtp'
+          ? 'Email sent via SMTP · waiting for builders to join.'
+          : overallStatus === 'queued_provider_error'
+            ? 'Queued · Email provider returned a delivery error.'
+            : 'Queued · No email key configured on backend (set RESEND_API_KEY or SMTP_HOST).';
 
     return {
-      id: String(firstInvite?.invite_id ?? res.data.id ?? `inv_${Date.now().toString(36)}`),
+      id: String(firstInvite?.invite_id ?? `inv_${Date.now().toString(36)}`),
       roomId: input.roomId,
       topic: input.topic,
       recipients: mappedRecipients,
       sentAt: Date.now(),
-      inviteUrl:
-        typeof firstInvite?.join_url === 'string'
-          ? firstInvite.join_url
-          : typeof res.data.join_url === 'string'
-            ? res.data.join_url
-            : inviteUrl,
+      inviteUrl: typeof firstInvite?.join_url === 'string' ? firstInvite.join_url : inviteUrl,
+      deliveryStatus: overallStatus,
+      deliveryMode,
       source: 'api',
-      note:
-        deliveryMode === 'smtp'
-          ? 'Dispatched via SMTP · waiting for builders to join.'
-          : 'Dispatched via Loka Relay · waiting for builders to join.',
+      note,
+    };
+  }
+
+  // Honest failure when backend is offline — never claim email was sent
+  return {
+    id: `err_inv_${Date.now().toString(36)}`,
+    roomId: input.roomId,
+    topic: input.topic,
+    recipients: input.invitees.map(inv => ({
+      name: inv.name,
+      email: inv.email || '',
+      role: inv.role || 'Builder',
+      organization: inv.organization || '',
+      status: 'failed',
+      delivery_status: 'backend_offline',
+    })),
+    sentAt: Date.now(),
+    inviteUrl,
+    deliveryStatus: 'backend_offline',
+    source: 'error',
+    note: `Backend unreachable (${res.error || 'offline'}) · Invite not dispatched.`,
+    error: res.error || 'Backend unreachable',
+  };
+}
+
+/* ==================== Real Integrations, Rooms W(q,t), LLM Gateway, Permissions, Passport & WebRTC ==================== */
+
+export async function fetchSystemIntegrations(): Promise<{
+  ok: boolean;
+  data: SystemIntegrationsStatus | null;
+  error?: string;
+}> {
+  const res = await fetchJsonWithTimeout<SystemIntegrationsStatus>(
+    '/api/v1/system/integrations',
+    { method: 'GET' },
+    4000,
+  );
+  if (res.ok && res.data) {
+    return { ok: true, data: res.data };
+  }
+  return { ok: false, data: null, error: res.error || 'Backend unreachable' };
+}
+
+export interface CreateRoomResult {
+  ok: boolean;
+  roomId: string;
+  worldManifestHash?: string;
+  worldModelSummary?: WorldModelSummary;
+  error?: string;
+}
+
+export async function createRoomRemote(input: {
+  accountId?: string;
+  ideaId?: string;
+  topic: string;
+  twinName: string;
+  userName?: string;
+  roomId?: string;
+  participants: Array<{
+    key?: string;
+    name: string;
+    role?: string;
+    org?: string;
+    category?: string;
+    bio?: string;
+    kind?: string;
+  }>;
+}): Promise<CreateRoomResult> {
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    '/api/v1/rooms',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        account_id: input.accountId || 'me',
+        idea_id: input.ideaId || null,
+        topic: input.topic,
+        twin_name: input.twinName || 'Nora',
+        user_name: input.userName || 'Founder',
+        room_id: input.roomId || null,
+        participants: input.participants.map(p => ({
+          key: p.key || '',
+          name: p.name,
+          role: p.role || '',
+          org: p.org || '',
+          category: p.category || '',
+          bio: p.bio || '',
+          kind: p.kind || 'person',
+        })),
+      }),
+    },
+    5500,
+  );
+
+  if (res.ok && res.data) {
+    const room = (res.data.room as Record<string, unknown> | undefined) || {};
+    const summary = res.data.world_model_summary as WorldModelSummary | undefined;
+    const roomId = String(room.room_id ?? input.roomId ?? `room_${Date.now().toString(36)}`);
+    const worldManifestHash = String(
+      room.world_manifest_hash ?? summary?.world_manifest_hash ?? '',
+    );
+    return {
+      ok: true,
+      roomId,
+      worldManifestHash: worldManifestHash || undefined,
+      worldModelSummary: summary,
     };
   }
 
   return {
-    id: `local_inv_${Date.now().toString(36)}`,
-    roomId: input.roomId,
-    topic: input.topic,
-    recipients: normalizedRecipients,
-    sentAt: Date.now(),
-    inviteUrl,
-    source: 'local',
-    note: 'Queued locally (backend offline) · ready to dispatch on reconnect.',
+    ok: false,
+    roomId: input.roomId || `room_${Date.now().toString(36)}`,
+    error: res.error || 'Failed to create persistent room on backend',
   };
+}
+
+export async function endRoomRemote(roomId: string): Promise<boolean> {
+  const res = await fetchJsonWithTimeout<unknown>(
+    `/api/v1/rooms/${encodeURIComponent(roomId)}/end`,
+    { method: 'POST' },
+    3500,
+  );
+  return res.ok;
+}
+
+export interface SendChatTurnResult {
+  ok: boolean;
+  code?: 'LLM_NOT_CONFIGURED' | 'LLM_UPSTREAM_ERROR' | 'BACKEND_UNREACHABLE' | string;
+  detail?: string;
+  replyText?: string;
+  replyMessageId?: string;
+  speakerName?: string;
+  provider?: string;
+  model?: string;
+  latencyMs?: number;
+}
+
+export async function sendChatTurnRemote(input: {
+  roomId: string;
+  accountId?: string;
+  speakerKey?: string;
+  speakerName: string;
+  speakerRole?: string;
+  speakerBio?: string;
+  topic: string;
+  userMessage: string;
+  userName?: string;
+  nostrEventId?: string;
+  byok?: Partial<ByokLlmConfig>;
+}): Promise<SendChatTurnResult> {
+  const byok = input.byok;
+  const providerVal =
+    byok?.provider && byok.provider !== 'auto' ? byok.provider : undefined;
+
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    '/api/v1/chat/turn',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        room_id: input.roomId,
+        account_id: input.accountId || 'me',
+        speaker_key: input.speakerKey || '',
+        speaker_name: input.speakerName,
+        speaker_role: input.speakerRole || '',
+        speaker_bio: input.speakerBio || '',
+        topic: input.topic,
+        user_message: input.userMessage,
+        user_name: input.userName || 'You',
+        nostr_event_id: input.nostrEventId || '',
+        provider: providerVal,
+        api_key: byok?.apiKey?.trim() || undefined,
+        base_url: byok?.baseUrl?.trim() || undefined,
+        model: byok?.model?.trim() || undefined,
+      }),
+    },
+    45000,
+  );
+
+  if (res.ok && res.data) {
+    const replyMsg = (res.data.reply_message as Record<string, unknown> | undefined) || {};
+    const replyText = String(replyMsg.content ?? '').trim();
+    return {
+      ok: true,
+      replyText,
+      replyMessageId: typeof replyMsg.message_id === 'string' ? replyMsg.message_id : undefined,
+      speakerName: String(replyMsg.sender_name ?? input.speakerName),
+      provider: typeof res.data.provider === 'string' ? res.data.provider : undefined,
+      model: typeof res.data.model === 'string' ? res.data.model : undefined,
+      latencyMs: typeof res.data.latency_ms === 'number' ? res.data.latency_ms : res.latencyMs,
+    };
+  }
+
+  const errCode =
+    res.data && typeof res.data.code === 'string'
+      ? res.data.code
+      : res.status === 503
+        ? 'LLM_NOT_CONFIGURED'
+        : res.status === 502
+          ? 'LLM_UPSTREAM_ERROR'
+          : 'BACKEND_UNREACHABLE';
+
+  const errDetail =
+    res.data && typeof res.data.detail === 'string'
+      ? res.data.detail
+      : res.error ||
+        (errCode === 'LLM_NOT_CONFIGURED'
+          ? 'No live LLM connected — configure API key in Twin Hub or start Ollama.'
+          : `Backend unreachable at ${cachedApiBaseUrl}.`);
+
+  return {
+    ok: false,
+    code: errCode,
+    detail: errDetail,
+    provider: res.data && typeof res.data.provider === 'string' ? res.data.provider : undefined,
+    model: res.data && typeof res.data.model === 'string' ? res.data.model : undefined,
+  };
+}
+
+export async function fetchTwinPermissionsRemote(accountId?: string): Promise<{
+  ok: boolean;
+  data: TwinPermissionsData | null;
+  error?: string;
+}> {
+  const qs = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    `/api/v1/twin/permissions${qs}`,
+    { method: 'GET' },
+    4000,
+  );
+  if (res.ok && res.data) {
+    return {
+      ok: true,
+      data: {
+        account_id: String(res.data.account_id ?? accountId ?? 'me'),
+        scopes: res.data.scopes as TwinPermissionsScopes,
+        actions: res.data.actions as TwinPermissionsActions,
+        updated_at: typeof res.data.updated_at === 'string' ? res.data.updated_at : null,
+      },
+    };
+  }
+  return { ok: false, data: null, error: res.error || 'Failed to load permissions from SQLite' };
+}
+
+export async function saveTwinPermissionsRemote(input: {
+  accountId?: string;
+  scopes?: Partial<TwinPermissionsScopes>;
+  actions?: Partial<TwinPermissionsActions>;
+}): Promise<{
+  ok: boolean;
+  data: TwinPermissionsData | null;
+  error?: string;
+}> {
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    '/api/v1/twin/permissions',
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        account_id: input.accountId || undefined,
+        scopes: input.scopes || {},
+        actions: input.actions || {},
+      }),
+    },
+    4500,
+  );
+  if (res.ok && res.data) {
+    return {
+      ok: true,
+      data: {
+        account_id: String(res.data.account_id ?? input.accountId ?? 'me'),
+        scopes: res.data.scopes as TwinPermissionsScopes,
+        actions: res.data.actions as TwinPermissionsActions,
+        updated_at: typeof res.data.updated_at === 'string' ? res.data.updated_at : null,
+      },
+    };
+  }
+  return { ok: false, data: null, error: res.error || 'Failed to save permissions to SQLite' };
+}
+
+export async function fetchPassportRemote(accountId?: string): Promise<{
+  ok: boolean;
+  passport: TrustPassportData | null;
+  error?: string;
+}> {
+  const qs = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    `/api/v1/passport/me${qs}`,
+    { method: 'GET' },
+    4000,
+  );
+  if (res.ok && res.data && res.data.passport) {
+    return { ok: true, passport: res.data.passport as TrustPassportData };
+  }
+  return { ok: false, passport: null, error: res.error || 'Failed to load Trust Passport ledger' };
+}
+
+export async function createCommitmentRemote(input: {
+  accountId?: string;
+  counterparty: string;
+  amountUsd: number;
+  criterion: string;
+  dueDate: string;
+  predictedProb?: number;
+}): Promise<{
+  ok: boolean;
+  commitment: PassportCommitment | null;
+  passport: TrustPassportData | null;
+  error?: string;
+}> {
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    '/api/v1/passport/commitments',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        account_id: input.accountId || undefined,
+        counterparty: input.counterparty.trim(),
+        amount_usd: input.amountUsd,
+        criterion: input.criterion.trim(),
+        due_date: input.dueDate.trim(),
+        predicted_prob: input.predictedProb ?? 0.85,
+      }),
+    },
+    5000,
+  );
+  if (res.ok && res.data) {
+    return {
+      ok: true,
+      commitment: (res.data.commitment as PassportCommitment) || null,
+      passport: (res.data.passport as TrustPassportData) || null,
+    };
+  }
+  return {
+    ok: false,
+    commitment: null,
+    passport: null,
+    error: res.error || 'Failed to create commitment in SQLite ledger',
+  };
+}
+
+export async function verifyCommitmentRemote(
+  commitmentId: string,
+  status: VerificationStatus,
+): Promise<{
+  ok: boolean;
+  commitment: PassportCommitment | null;
+  passport: TrustPassportData | null;
+  error?: string;
+}> {
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    `/api/v1/passport/commitments/${encodeURIComponent(commitmentId)}/verify`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    },
+    5000,
+  );
+  if (res.ok && res.data) {
+    return {
+      ok: true,
+      commitment: (res.data.commitment as PassportCommitment) || null,
+      passport: (res.data.passport as TrustPassportData) || null,
+    };
+  }
+  return {
+    ok: false,
+    commitment: null,
+    passport: null,
+    error: res.error || 'Failed to verify commitment in SQLite ledger',
+  };
+}
+
+export async function sendCallSignalRemote(input: {
+  callId: string;
+  senderId: string;
+  targetId?: string;
+  signalType: 'offer' | 'answer' | 'ice';
+  payload: Record<string, unknown>;
+}): Promise<{ ok: boolean; signalId?: string; deliveredSubscribers?: number; error?: string }> {
+  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+    `/api/v1/calls/${encodeURIComponent(input.callId)}/signal`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        sender_id: input.senderId,
+        target_id: input.targetId || null,
+        signal_type: input.signalType,
+        payload: input.payload,
+      }),
+    },
+    4000,
+  );
+  if (res.ok && res.data) {
+    const sig = (res.data.signal as Record<string, unknown> | undefined) || {};
+    return {
+      ok: true,
+      signalId: typeof sig.signal_id === 'string' ? sig.signal_id : undefined,
+      deliveredSubscribers: Number(res.data.delivered_subscribers ?? 0),
+    };
+  }
+  return { ok: false, error: res.error || 'Failed to send WebRTC signal' };
 }
 
 export async function confirmInviteJoinRemote(input: {

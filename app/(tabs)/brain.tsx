@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -10,14 +10,15 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
+  AlertCircle,
   Award,
   Brain,
   CheckCircle2,
+  Cpu,
   KeyRound,
   Lock,
   LogOut,
@@ -31,149 +32,115 @@ import {
 } from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../../src/theme/tokens';
 import { useTwin } from '../../src/store/TwinContext';
-import { TwinRole, TwinTone } from '../../src/types/twin';
+import {
+  createCommitmentRemote,
+  fetchPassportRemote,
+  fetchTwinPermissionsRemote,
+  saveTwinPermissionsRemote,
+  verifyCommitmentRemote,
+} from '../../src/services/platformApi';
+import {
+  ByokProvider,
+  TrustPassportData,
+  TwinPermissionsActions,
+  TwinPermissionsData,
+  TwinPermissionsScopes,
+  TwinRole,
+  TwinTone,
+  VerificationStatus,
+} from '../../src/types/twin';
 
 type HubSection = 'profile' | 'passport' | 'authorizations' | 'training';
 
-const TRUST_PASSPORT_STORAGE_KEY = '@lokachat/trust-passport-v1';
-const AUTHORIZATIONS_STORAGE_KEY = '@lokachat/twin-authorizations-v1';
-
-interface TrustLadderTier {
-  tier: number;
-  label: string;
-  limitUsd: number;
-  note: string;
-}
-
-const TRUST_LADDER_TIERS: TrustLadderTier[] = [
-  { tier: 0, label: 'Tier 0 · Seed', limitUsd: 100, note: 'Initial baseline entrusted limit' },
-  { tier: 1, label: 'Tier 1 · Verified', limitUsd: 300, note: '3x boost after 1st verified fulfillment' },
-  { tier: 2, label: 'Tier 2 · Trusted', limitUsd: 600, note: '2x after 5 consecutive on-time orders' },
-  { tier: 3, label: 'Tier 3 · High Trust', limitUsd: 1200, note: '2x after 10 consecutive on-time orders' },
-  { tier: 4, label: 'Tier 4 · Institutional', limitUsd: 2400, note: '2x after 15 consecutive on-time orders' },
-  { tier: 5, label: 'Tier 5 · Sovereign', limitUsd: 5000, note: 'Top autonomous delegation tier' },
+const BYOK_PROVIDERS: { id: ByokProvider; label: string }[] = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'ollama', label: 'Ollama' },
+  { id: 'openai_compatible', label: 'Custom' },
 ];
 
-interface TrustPassportState {
-  tierIndex: number;
-  fulfilledCount: number;
-  consecutiveOnTime: number;
-  fulfilledVolumeUsd: number;
-  onTimeCount: number;
-  disputeCount: number;
-  calibrationErrorPct: number;
-  defaultCount: number;
-  counterpartyCount: number;
-  dualSignedCount: number;
-  lastFulfillmentAt: number;
-}
-
-const DEFAULT_TRUST_PASSPORT: TrustPassportState = {
-  tierIndex: 1,
-  fulfilledCount: 3,
-  consecutiveOnTime: 3,
-  fulfilledVolumeUsd: 1450,
-  onTimeCount: 3,
-  disputeCount: 0,
-  calibrationErrorPct: 1.8,
-  defaultCount: 0,
-  counterpartyCount: 4,
-  dualSignedCount: 3,
-  lastFulfillmentAt: Date.now() - 86_400_000,
+const EMPTY_SCOPES: TwinPermissionsScopes = {
+  calendar_readonly: false,
+  email_readonly: false,
+  notes_readonly: false,
+  github_readonly: false,
+  social_readonly: false,
 };
 
-interface TwinAuthorizationsState {
-  // 5 Read-only behavioral trace switches
-  traceDocs: boolean;
-  traceCalendar: boolean;
-  traceChats: boolean;
-  traceEmail: boolean;
-  traceContacts: boolean;
-  // 4 Twin autonomous action permissions
-  actionAutoEmailOutreach: boolean;
-  actionAutoTrainTwin: boolean;
-  actionNostrAutoSeal: boolean;
-  actionIncomingCallRinging: boolean;
-}
-
-const DEFAULT_AUTHORIZATIONS: TwinAuthorizationsState = {
-  traceDocs: true,
-  traceCalendar: true,
-  traceChats: true,
-  traceEmail: false,
-  traceContacts: false,
-  actionAutoEmailOutreach: true,
-  actionAutoTrainTwin: true,
-  actionNostrAutoSeal: true,
-  actionIncomingCallRinging: true,
+const EMPTY_ACTIONS: TwinPermissionsActions = {
+  auto_find_peers: false,
+  auto_send_invites: false,
+  auto_join_rooms: false,
+  auto_sign_commitments: false,
 };
 
-const READ_ONLY_TRACE_ITEMS: {
-  key: keyof Pick<
-    TwinAuthorizationsState,
-    'traceDocs' | 'traceCalendar' | 'traceChats' | 'traceEmail' | 'traceContacts'
-  >;
+const READ_ONLY_SCOPE_META: {
+  key: keyof TwinPermissionsScopes;
   title: string;
   desc: string;
 }[] = [
   {
-    key: 'traceDocs',
-    title: 'Docs',
-    desc: 'Read-only specs, working theses, and architectural memos.',
+    key: 'calendar_readonly',
+    title: 'Calendar (Read-Only)',
+    desc: 'Focus windows and recurring collaboration cadence.',
   },
   {
-    key: 'traceCalendar',
-    title: 'Calendar',
-    desc: 'Read-only focus windows and recurring collaboration cadence.',
+    key: 'email_readonly',
+    title: 'Email (Read-Only)',
+    desc: 'Response timing and counterparty verification threads.',
   },
   {
-    key: 'traceChats',
-    title: 'Chats',
-    desc: 'Read-only conversation threads to sharpen Theory of Mind.',
+    key: 'notes_readonly',
+    title: 'Notes & Docs (Read-Only)',
+    desc: 'Working theses, specs, and architectural memos.',
   },
   {
-    key: 'traceEmail',
-    title: 'Email',
-    desc: 'Read-only response timing and counterpart verification threads.',
+    key: 'github_readonly',
+    title: 'GitHub (Read-Only)',
+    desc: 'Shipped repositories, PR history, and technical depth.',
   },
   {
-    key: 'traceContacts',
-    title: 'Contacts',
-    desc: 'Read-only direct network graph for warm-intro verification.',
+    key: 'social_readonly',
+    title: 'Social & Chats (Read-Only)',
+    desc: 'Public writing voice and verified peer social graph.',
   },
 ];
 
-const TWIN_ACTION_ITEMS: {
-  key: keyof Pick<
-    TwinAuthorizationsState,
-    | 'actionAutoEmailOutreach'
-    | 'actionAutoTrainTwin'
-    | 'actionNostrAutoSeal'
-    | 'actionIncomingCallRinging'
-  >;
+const ACTION_GRANT_META: {
+  key: keyof TwinPermissionsActions;
   title: string;
   desc: string;
 }[] = [
   {
-    key: 'actionAutoEmailOutreach',
-    title: 'Auto-Email Outreach',
-    desc: 'Dispatch 3-channel invitations to matched real builders when opening a room.',
+    key: 'auto_find_peers',
+    title: 'Auto-Find Peers',
+    desc: 'Run 10-check empirical builder matching against your active topics.',
   },
   {
-    key: 'actionAutoTrainTwin',
-    title: 'Auto-Train Twin',
-    desc: 'Automatically distill Your Conclusion & Twin Conclusion from every voice room.',
+    key: 'auto_send_invites',
+    title: 'Auto-Send Invites',
+    desc: 'Dispatch 3-channel outreach invitations when opening a voice room.',
   },
   {
-    key: 'actionNostrAutoSeal',
-    title: 'Nostr E2EE Auto-Seal',
-    desc: 'Client-side NIP-01 seal every transcript turn before relay sync.',
+    key: 'auto_join_rooms',
+    title: 'Auto-Join Rooms',
+    desc: 'Allow your 1:1 Twin to enter live voice roundtables and distill conclusions.',
   },
   {
-    key: 'actionIncomingCallRinging',
-    title: 'Incoming Call Ringing',
-    desc: 'Ring full-screen the moment an invited real builder accepts and joins.',
+    key: 'auto_sign_commitments',
+    title: 'Auto-Sign Commitments',
+    desc: 'Co-sign verified Trust Passport milestones with your Nostr keypair.',
   },
+];
+
+const LADDER_PREVIEW = [
+  { tier: 0, label: 'T0', amount: '$5k' },
+  { tier: 1, label: 'T1', amount: '$15k' },
+  { tier: 2, label: 'T2', amount: '$30k' },
+  { tier: 3, label: 'T3', amount: '$60k' },
+  { tier: 4, label: 'T4', amount: '$120k' },
 ];
 
 function formatShortTime(ts: number): string {
@@ -184,11 +151,20 @@ function formatShortTime(ts: number): string {
   }
 }
 
+function defaultDueDateIso(): string {
+  const d = new Date(Date.now() + 7 * 86_400_000);
+  return d.toISOString().slice(0, 10);
+}
+
 export default function TwinHubScreen() {
   const router = useRouter();
   const {
     mind,
     authSession,
+    byokConfig,
+    updateByokConfig,
+    integrations,
+    refreshIntegrations,
     twinTraining,
     syncTwinTraining,
     saveTwinName,
@@ -204,23 +180,44 @@ export default function TwinHubScreen() {
     updateProfile,
   } = useTwin();
 
+  const accountId = authSession?.accountId || authSession?.userId || 'me';
+
   const [section, setSection] = useState<HubSection>('profile');
   const [syncingTraining, setSyncingTraining] = useState(false);
 
-  // Profile local state
+  // Profile & BYOK local state
   const [twinNameDraft, setTwinNameDraft] = useState(mind.twinName);
   const [nameSavedNote, setNameSavedNote] = useState('');
   const [platformUrlDraft, setPlatformUrlDraft] = useState(apiBaseUrl);
   const [testingApi, setTestingApi] = useState(false);
+  const [refreshingInt, setRefreshingInt] = useState(false);
   const [rotatingKey, setRotatingKey] = useState(false);
   const [sealingNote, setSealingNote] = useState(false);
 
-  // Trust Passport & Entrusted Limit Ladder state (AsyncStorage persisted)
-  const [passport, setPassport] = useState<TrustPassportState>(DEFAULT_TRUST_PASSPORT);
+  // BYOK LLM draft state
+  const [byokProvider, setByokProvider] = useState<ByokProvider>(byokConfig.provider);
+  const [byokApiKey, setByokApiKey] = useState(byokConfig.apiKey);
+  const [byokModel, setByokModel] = useState(byokConfig.model);
+  const [byokBaseUrl, setByokBaseUrl] = useState(byokConfig.baseUrl);
+  const [byokSavedNote, setByokSavedNote] = useState('');
+
+  // Real SQLite Trust Passport state (zero fabricated defaults)
+  const [passport, setPassport] = useState<TrustPassportData | null>(null);
+  const [passportLoading, setPassportLoading] = useState(true);
+  const [passportError, setPassportError] = useState('');
+  const [counterpartyDraft, setCounterpartyDraft] = useState('');
+  const [amountDraft, setAmountDraft] = useState('500');
+  const [criterionDraft, setCriterionDraft] = useState('');
+  const [dueDateDraft, setDueDateDraft] = useState(defaultDueDateIso);
+  const [creatingCommitment, setCreatingCommitment] = useState(false);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [passportFlash, setPassportFlash] = useState('');
 
-  // Authorizations state (AsyncStorage persisted)
-  const [authz, setAuthz] = useState<TwinAuthorizationsState>(DEFAULT_AUTHORIZATIONS);
+  // Real SQLite Twin Permissions state
+  const [permissions, setPermissions] = useState<TwinPermissionsData | null>(null);
+  const [permsLoading, setPermsLoading] = useState(true);
+  const [permsSaving, setPermsSaving] = useState(false);
+  const [permsError, setPermsError] = useState('');
 
   useEffect(() => {
     setTwinNameDraft(mind.twinName);
@@ -231,34 +228,49 @@ export default function TwinHubScreen() {
   }, [apiBaseUrl]);
 
   useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const [rawPassport, rawAuthz] = await Promise.all([
-          AsyncStorage.getItem(TRUST_PASSPORT_STORAGE_KEY),
-          AsyncStorage.getItem(AUTHORIZATIONS_STORAGE_KEY),
-        ]);
-        if (!alive) return;
-        if (rawPassport) {
-          const parsed = JSON.parse(rawPassport) as Partial<TrustPassportState>;
-          if (parsed && typeof parsed.tierIndex === 'number') {
-            setPassport({ ...DEFAULT_TRUST_PASSPORT, ...parsed });
-          }
-        }
-        if (rawAuthz) {
-          const parsedA = JSON.parse(rawAuthz) as Partial<TwinAuthorizationsState>;
-          if (parsedA && typeof parsedA === 'object') {
-            setAuthz({ ...DEFAULT_AUTHORIZATIONS, ...parsedA });
-          }
-        }
-      } catch {
-        // fallback cleanly to defaults
+    setByokProvider(byokConfig.provider);
+    setByokApiKey(byokConfig.apiKey);
+    setByokModel(byokConfig.model);
+    setByokBaseUrl(byokConfig.baseUrl);
+  }, [byokConfig.apiKey, byokConfig.baseUrl, byokConfig.model, byokConfig.provider]);
+
+  const loadPassportFromSqlite = useCallback(async () => {
+    setPassportLoading(true);
+    setPassportError('');
+    try {
+      const res = await fetchPassportRemote(accountId);
+      if (res.ok && res.passport) {
+        setPassport(res.passport);
+      } else {
+        setPassport(null);
+        setPassportError(res.error || 'Cannot load Trust Passport from backend SQLite ledger.');
       }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
+    } finally {
+      setPassportLoading(false);
+    }
+  }, [accountId]);
+
+  const loadPermissionsFromSqlite = useCallback(async () => {
+    setPermsLoading(true);
+    setPermsError('');
+    try {
+      const res = await fetchTwinPermissionsRemote(accountId);
+      if (res.ok && res.data) {
+        setPermissions(res.data);
+      } else {
+        setPermissions(null);
+        setPermsError(res.error || 'Cannot load Twin permissions from backend SQLite.');
+      }
+    } finally {
+      setPermsLoading(false);
+    }
+  }, [accountId]);
+
+  useEffect(() => {
+    loadPassportFromSqlite();
+    loadPermissionsFromSqlite();
+    refreshIntegrations().catch(() => {});
+  }, [loadPassportFromSqlite, loadPermissionsFromSqlite, refreshIntegrations]);
 
   const tapHaptic = () => {
     if (Platform.OS !== 'web') {
@@ -270,17 +282,45 @@ export default function TwinHubScreen() {
     const clean = twinNameDraft.trim();
     if (!clean) return;
     tapHaptic();
-    await saveTwinName(clean);
-    setNameSavedNote('Saved');
-    setTimeout(() => setNameSavedNote(''), 1800);
+    const res = await saveTwinName(clean);
+    setNameSavedNote(res.ok ? 'Saved' : 'Offline');
+    setTimeout(() => setNameSavedNote(''), 2000);
+  };
+
+  const handleSaveByok = () => {
+    tapHaptic();
+    updateByokConfig({
+      provider: byokProvider,
+      apiKey: byokApiKey.trim(),
+      model: byokModel.trim(),
+      baseUrl: byokBaseUrl.trim(),
+    });
+    setByokSavedNote('Saved for live /api/v1/chat/turn');
+    setTimeout(() => setByokSavedNote(''), 2400);
   };
 
   const handleSaveAndTestApi = async () => {
     setTestingApi(true);
     try {
-      await updateApiBaseUrl(platformUrlDraft);
+      const health = await updateApiBaseUrl(platformUrlDraft);
+      if (health.ok) {
+        await Promise.all([
+          refreshIntegrations(),
+          loadPassportFromSqlite(),
+          loadPermissionsFromSqlite(),
+        ]);
+      }
     } finally {
       setTestingApi(false);
+    }
+  };
+
+  const handleRefreshIntegrations = async () => {
+    setRefreshingInt(true);
+    try {
+      await refreshIntegrations();
+    } finally {
+      setRefreshingInt(false);
     }
   };
 
@@ -308,56 +348,122 @@ export default function TwinHubScreen() {
     }
   };
 
-  const handleLogVerifiedFulfillment = () => {
+  const handleCreateCommitment = async () => {
+    const counterparty = counterpartyDraft.trim();
+    const criterion = criterionDraft.trim();
+    const amountNum = Number(amountDraft);
+    const dueDate = dueDateDraft.trim() || defaultDueDateIso();
+    if (!counterparty || !criterion || !Number.isFinite(amountNum) || amountNum <= 0) {
+      setPassportError('Enter counterparty, positive USD amount, and verifiable criterion.');
+      return;
+    }
     tapHaptic();
-    setPassport(prev => {
-      const nextFulfilled = prev.fulfilledCount + 1;
-      const nextConsecutive = prev.consecutiveOnTime + 1;
-      const nextOnTime = prev.onTimeCount + 1;
-      const dealAmount = Math.min(
-        TRUST_LADDER_TIERS[prev.tierIndex].limitUsd,
-        Math.max(150, Math.round(prev.fulfilledVolumeUsd * 0.25)),
-      );
-      const nextVolume = prev.fulfilledVolumeUsd + dealAmount;
-
-      // Exact ladder rules: 3x boost on 1st fulfillment; 2x (next tier) every 5 consecutive on-time
-      let nextTierIndex = prev.tierIndex;
-      let flashNote = `Logged +$${dealAmount.toLocaleString()} verified fulfillment · Dual-signed`;
-      if (nextFulfilled === 1 && nextTierIndex < 1) {
-        nextTierIndex = 1;
-        flashNote = 'First fulfillment verified · 3x Entrusted Limit unlocked ($300)!';
-      } else if (nextConsecutive % 5 === 0 && nextTierIndex < TRUST_LADDER_TIERS.length - 1) {
-        nextTierIndex += 1;
-        flashNote = `5 consecutive on-time streak · Limit doubled to $${TRUST_LADDER_TIERS[nextTierIndex].limitUsd.toLocaleString()}!`;
+    setCreatingCommitment(true);
+    setPassportError('');
+    try {
+      const res = await createCommitmentRemote({
+        accountId,
+        counterparty,
+        amountUsd: amountNum,
+        criterion,
+        dueDate,
+      });
+      if (res.ok && res.passport) {
+        setPassport(res.passport);
+        setCounterpartyDraft('');
+        setCriterionDraft('');
+        setPassportFlash(
+          `Appended SHA-256 commitment #${res.commitment?.commitment_id.slice(0, 10) || ''} to SQLite ledger.`,
+        );
+        setTimeout(() => setPassportFlash(''), 3200);
+      } else {
+        setPassportError(res.error || 'Failed to create commitment in SQLite.');
       }
-
-      const next: TrustPassportState = {
-        ...prev,
-        tierIndex: nextTierIndex,
-        fulfilledCount: nextFulfilled,
-        consecutiveOnTime: nextConsecutive,
-        fulfilledVolumeUsd: nextVolume,
-        onTimeCount: nextOnTime,
-        calibrationErrorPct: Math.max(0.6, Number((prev.calibrationErrorPct - 0.1).toFixed(1))),
-        counterpartyCount: prev.counterpartyCount + (nextFulfilled % 2 === 0 ? 1 : 0),
-        dualSignedCount: prev.dualSignedCount + 1,
-        lastFulfillmentAt: Date.now(),
-      };
-
-      AsyncStorage.setItem(TRUST_PASSPORT_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
-      setPassportFlash(flashNote);
-      setTimeout(() => setPassportFlash(''), 3200);
-      return next;
-    });
+    } finally {
+      setCreatingCommitment(false);
+    }
   };
 
-  const toggleAuthorization = (key: keyof TwinAuthorizationsState, value: boolean) => {
+  const handleVerifyCommitment = async (commitmentId: string, status: VerificationStatus) => {
     tapHaptic();
-    setAuthz(prev => {
-      const next = { ...prev, [key]: value };
-      AsyncStorage.setItem(AUTHORIZATIONS_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
-      return next;
+    setVerifyingId(commitmentId);
+    setPassportError('');
+    try {
+      const res = await verifyCommitmentRemote(commitmentId, status);
+      if (res.ok && res.passport) {
+        setPassport(res.passport);
+        setPassportFlash(
+          `Verified as ${status.replace(/_/g, ' ')} · Limit now $${res.passport.credit_limit_usd.toLocaleString()}.`,
+        );
+        setTimeout(() => setPassportFlash(''), 3200);
+      } else {
+        setPassportError(res.error || 'Failed to verify commitment.');
+      }
+    } finally {
+      setVerifyingId(null);
+    }
+  };
+
+  const handleToggleScope = async (key: keyof TwinPermissionsScopes, value: boolean) => {
+    tapHaptic();
+    const prev = permissions;
+    const optimisticScopes: TwinPermissionsScopes = {
+      ...(prev?.scopes || EMPTY_SCOPES),
+      [key]: value,
+    };
+    setPermissions({
+      account_id: prev?.account_id || accountId,
+      scopes: optimisticScopes,
+      actions: prev?.actions || EMPTY_ACTIONS,
+      updated_at: prev?.updated_at || null,
     });
+    setPermsSaving(true);
+    setPermsError('');
+    try {
+      const res = await saveTwinPermissionsRemote({
+        accountId,
+        scopes: { [key]: value },
+      });
+      if (res.ok && res.data) {
+        setPermissions(res.data);
+      } else {
+        setPermissions(prev);
+        setPermsError(res.error || 'Failed to save permission to SQLite.');
+      }
+    } finally {
+      setPermsSaving(false);
+    }
+  };
+
+  const handleToggleAction = async (key: keyof TwinPermissionsActions, value: boolean) => {
+    tapHaptic();
+    const prev = permissions;
+    const optimisticActions: TwinPermissionsActions = {
+      ...(prev?.actions || EMPTY_ACTIONS),
+      [key]: value,
+    };
+    setPermissions({
+      account_id: prev?.account_id || accountId,
+      scopes: prev?.scopes || EMPTY_SCOPES,
+      actions: optimisticActions,
+      updated_at: prev?.updated_at || null,
+    });
+    setPermsSaving(true);
+    setPermsError('');
+    try {
+      const res = await saveTwinPermissionsRemote({
+        accountId,
+        actions: { [key]: value },
+      });
+      if (res.ok && res.data) {
+        setPermissions(res.data);
+      } else {
+        setPermissions(prev);
+        setPermsError(res.error || 'Failed to save permission to SQLite.');
+      }
+    } finally {
+      setPermsSaving(false);
+    }
   };
 
   const handleSyncTraining = async () => {
@@ -374,25 +480,24 @@ export default function TwinHubScreen() {
     router.replace('/onboarding');
   };
 
-  const currentTier = TRUST_LADDER_TIERS[passport.tierIndex] || TRUST_LADDER_TIERS[1];
-  const singleDealCapUsd = Math.min(
-    currentTier.limitUsd,
-    Math.max(100, Math.round(passport.fulfilledVolumeUsd * 0.3)),
-  );
-  const streakIntoFive = passport.consecutiveOnTime % 5;
-  const onTimeRatePct =
-    passport.fulfilledCount > 0
-      ? ((passport.onTimeCount / passport.fulfilledCount) * 100).toFixed(1)
-      : '100.0';
-  const disputeRatePct =
-    passport.fulfilledCount > 0
-      ? ((passport.disputeCount / passport.fulfilledCount) * 100).toFixed(1)
-      : '0.0';
-
-  const activeTraceCount = READ_ONLY_TRACE_ITEMS.filter(i => authz[i.key]).length;
-  const activeActionCount = TWIN_ACTION_ITEMS.filter(i => authz[i.key]).length;
-  const totalAuthzActive = activeTraceCount + activeActionCount;
+  const activeScopes = permissions?.scopes || EMPTY_SCOPES;
+  const activeActions = permissions?.actions || EMPTY_ACTIONS;
+  const activeScopeCount = READ_ONLY_SCOPE_META.filter(i => activeScopes[i.key]).length;
+  const activeActionCount = ACTION_GRANT_META.filter(i => activeActions[i.key]).length;
+  const totalAuthzActive = activeScopeCount + activeActionCount;
   const trainingSyncedCount = twinTraining.filter(t => t.syncedToBackend).length;
+
+  const resolvedCount = passport
+    ? passport.fulfilled_count + passport.disputed_count + passport.defaulted_count
+    : 0;
+  const onTimeRateLabel =
+    passport && resolvedCount > 0
+      ? `${((passport.fulfilled_on_time_count / resolvedCount) * 100).toFixed(1)}%`
+      : '—';
+  const disputeRateLabel =
+    passport && resolvedCount > 0
+      ? `${((passport.disputed_count / resolvedCount) * 100).toFixed(1)}%`
+      : '0.0%';
 
   return (
     <View style={styles.root}>
@@ -402,7 +507,7 @@ export default function TwinHubScreen() {
           <View>
             <Text style={styles.title}>{mind.twinName || 'Nora'} · Twin Hub</Text>
             <Text style={styles.subtitle}>
-              1:1 AI Twin · Epoch #{vaultIdentity.keyEpoch} · {apiOnline ? 'API Live' : 'Local'}
+              1:1 AI Twin · Epoch #{vaultIdentity.keyEpoch} · {apiOnline ? 'SQLite Live' : 'Offline'}
             </Text>
           </View>
           <View style={styles.simPill}>
@@ -451,27 +556,35 @@ export default function TwinHubScreen() {
           showsVerticalScrollIndicator={false}
           indicatorStyle="black"
         >
-          {/* ==================== TAB 1: PROFILE ==================== */}
+          {/* ==================== TAB 1: PROFILE & INTEGRATIONS ==================== */}
           {section === 'profile' ? (
             <View style={styles.stack}>
-              {/* Quick Status Overview Strip (Clickable Jump Cards) */}
+              {/* Quick Status Overview Strip (100% Real SQLite State) */}
               <View style={styles.overviewRow}>
                 <Pressable
                   onPress={() => setSection('passport')}
                   style={({ pressed }) => [styles.overviewCard, pressed && styles.pressed]}
                 >
-                  <Text style={styles.overviewValue}>${currentTier.limitUsd.toLocaleString()}</Text>
+                  <Text style={styles.overviewValue}>
+                    {passport ? `$${passport.credit_limit_usd.toLocaleString()}` : '—'}
+                  </Text>
                   <Text style={styles.overviewLabel}>Entrusted Limit</Text>
-                  <Text style={styles.overviewMeta}>Tier {currentTier.tier}</Text>
+                  <Text style={styles.overviewMeta}>
+                    {passport ? `Tier ${passport.tier} · ${passport.fulfilled_count} done` : 'SQLite'}
+                  </Text>
                 </Pressable>
 
                 <Pressable
                   onPress={() => setSection('authorizations')}
                   style={({ pressed }) => [styles.overviewCard, pressed && styles.pressed]}
                 >
-                  <Text style={styles.overviewValue}>{totalAuthzActive}/9</Text>
+                  <Text style={styles.overviewValue}>
+                    {permissions ? `${totalAuthzActive}/9` : '—'}
+                  </Text>
                   <Text style={styles.overviewLabel}>Authorizations</Text>
-                  <Text style={styles.overviewMeta}>{activeTraceCount} trace · {activeActionCount} act</Text>
+                  <Text style={styles.overviewMeta}>
+                    {permissions ? `${activeScopeCount} scope · ${activeActionCount} act` : 'SQLite'}
+                  </Text>
                 </Pressable>
 
                 <Pressable
@@ -551,6 +664,171 @@ export default function TwinHubScreen() {
                 </View>
               </View>
 
+              {/* Live System Integrations Probe (GET /api/v1/system/integrations) */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <Server
+                      color={integrations?.ok ? Colors.signalLive : Colors.inkSecondary}
+                      size={15}
+                      strokeWidth={2}
+                    />
+                    <Text style={styles.cardTitle}>Live System Integrations</Text>
+                  </View>
+                  <Pressable
+                    onPress={handleRefreshIntegrations}
+                    style={({ pressed }) => [styles.miniRefreshBtn, pressed && styles.pressed]}
+                  >
+                    <RefreshCw color={Colors.inkPrimary} size={11} strokeWidth={2.2} />
+                    <Text style={styles.miniRefreshText}>
+                      {refreshingInt ? 'Probing…' : 'Probe'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {integrations ? (
+                  <View style={styles.rulesList}>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>Database</Text>
+                      <Text style={styles.ruleValLive}>
+                        {integrations.database.engine} ({integrations.database.journal_mode})
+                      </Text>
+                    </View>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>World Compiler W(q,t)</Text>
+                      <Text style={styles.ruleValLive}>
+                        {integrations.world_compiler.backend} · {integrations.world_compiler.ontology_version}
+                      </Text>
+                    </View>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>Live LLM Gateway</Text>
+                      <Text
+                        style={
+                          integrations.llm.configured || Boolean(byokConfig.apiKey.trim())
+                            ? styles.ruleValLive
+                            : styles.ruleValMuted
+                        }
+                      >
+                        {integrations.llm.configured
+                          ? `${integrations.llm.active_provider} (${integrations.llm.available_models[0] || 'ready'})`
+                          : byokConfig.apiKey.trim()
+                            ? `BYOK (${byokConfig.provider})`
+                            : 'Not configured'}
+                      </Text>
+                    </View>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>Email Delivery</Text>
+                      <Text
+                        style={
+                          integrations.email.configured ? styles.ruleValLive : styles.ruleValMuted
+                        }
+                      >
+                        {integrations.email.configured
+                          ? integrations.email.provider || 'Configured'
+                          : 'Not configured (dev/queued)'}
+                      </Text>
+                    </View>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>WebRTC Signaling</Text>
+                      <Text style={styles.ruleValLive}>{integrations.webrtc_signaling.mode}</Text>
+                    </View>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>Nostr Relays</Text>
+                      <Text style={styles.ruleVal} numberOfLines={1}>
+                        {integrations.nostr_relays.length} active
+                      </Text>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.errorBox}>
+                    <AlertCircle color={Colors.signalDanger} size={14} strokeWidth={2.2} />
+                    <Text style={styles.errorText}>
+                      Cannot reach {apiBaseUrl}/api/v1/system/integrations
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Mobile BYOK LLM Configuration (Forwarded to POST /api/v1/chat/turn) */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <Cpu color={Colors.inkPrimary} size={16} strokeWidth={2} />
+                    <Text style={styles.cardTitle}>BYOK Live LLM Config</Text>
+                  </View>
+                  <View style={styles.epochBadge}>
+                    <Text style={styles.epochText}>EPHEMERAL</Text>
+                  </View>
+                </View>
+
+                <Text style={styles.helperNote}>
+                  Forwarded per turn to POST /api/v1/chat/turn (never logged or stored on server).
+                  Leave blank to use backend env keys or local Ollama.
+                </Text>
+
+                <Text style={styles.fieldLabel}>PROVIDER</Text>
+                <View style={styles.chipWrap}>
+                  {BYOK_PROVIDERS.map(p => {
+                    const active = byokProvider === p.id;
+                    return (
+                      <Pressable
+                        key={p.id}
+                        onPress={() => setByokProvider(p.id)}
+                        style={[styles.choiceChip, active && styles.choiceChipActive]}
+                      >
+                        <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
+                          {p.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.fieldLabel}>API KEY (STORED ON-DEVICE ONLY)</Text>
+                <TextInput
+                  value={byokApiKey}
+                  onChangeText={setByokApiKey}
+                  placeholder="sk-… / sk-ant-… / AIza… (empty for Ollama)"
+                  placeholderTextColor={Colors.inkTertiary}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.textInputFull}
+                />
+
+                <Text style={styles.fieldLabel}>MODEL (OPTIONAL)</Text>
+                <TextInput
+                  value={byokModel}
+                  onChangeText={setByokModel}
+                  placeholder="gpt-4o-mini / claude-3-5-sonnet-latest / gemini-2.5-flash"
+                  placeholderTextColor={Colors.inkTertiary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.textInputFull}
+                />
+
+                <Text style={styles.fieldLabel}>CUSTOM BASE URL (OPTIONAL)</Text>
+                <TextInput
+                  value={byokBaseUrl}
+                  onChangeText={setByokBaseUrl}
+                  placeholder="http://127.0.0.1:11434 or https://api.openai.com/v1"
+                  placeholderTextColor={Colors.inkTertiary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.textInputFull}
+                />
+
+                <Pressable
+                  onPress={handleSaveByok}
+                  style={({ pressed }) => [styles.primaryBtnFull, pressed && styles.pressed]}
+                >
+                  <CheckCircle2 color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                  <Text style={styles.primaryBtnText}>
+                    {byokSavedNote || 'Save BYOK LLM Settings'}
+                  </Text>
+                </Pressable>
+              </View>
+
               {/* Account Email, User ID & Sovereign Nostr Public Key */}
               <View style={styles.card}>
                 <View style={styles.cardHeaderRow}>
@@ -573,13 +851,15 @@ export default function TwinHubScreen() {
                   <View style={styles.monoBoxFlex}>
                     <Text style={styles.monoLabel}>ACCOUNT ID</Text>
                     <Text style={styles.monoValue} numberOfLines={1}>
-                      {authSession?.userId || 'local_usr'}
+                      {accountId}
                     </Text>
                   </View>
                 </View>
 
                 <View style={styles.monoBox}>
-                  <Text style={styles.monoLabel}>NOSTR PUBLIC KEY (NPUB) · {vaultIdentity.cipherName}</Text>
+                  <Text style={styles.monoLabel}>
+                    NOSTR PUBLIC KEY (NPUB) · {vaultIdentity.cipherName}
+                  </Text>
                   <Text style={styles.monoValue} numberOfLines={2}>
                     {vaultIdentity.npub}
                   </Text>
@@ -608,17 +888,10 @@ export default function TwinHubScreen() {
                 </View>
               </View>
 
-              {/* Platform Backend Connection & Sign Out */}
+              {/* Backend Base URL & Sign Out */}
               <View style={styles.card}>
                 <View style={styles.cardHeaderRow}>
-                  <View style={styles.cardIconTitle}>
-                    <Server
-                      color={apiOnline ? Colors.signalLive : Colors.inkSecondary}
-                      size={15}
-                      strokeWidth={2}
-                    />
-                    <Text style={styles.cardTitle}>Platform API &amp; Session</Text>
-                  </View>
+                  <Text style={styles.eyebrow}>PLATFORM BACKEND ENDPOINT</Text>
                   <View
                     style={[
                       styles.healthBadge,
@@ -631,7 +904,7 @@ export default function TwinHubScreen() {
                         apiOnline && styles.healthBadgeTextOn,
                       ]}
                     >
-                      {apiOnline ? 'ONLINE' : 'LOCAL'}
+                      {apiOnline ? 'ONLINE' : 'OFFLINE'}
                     </Text>
                   </View>
                 </View>
@@ -675,99 +948,238 @@ export default function TwinHubScreen() {
             </View>
           ) : null}
 
-          {/* ==================== TAB 2: TRUST PASSPORT ==================== */}
+          {/* ==================== TAB 2: REAL SQLITE TRUST PASSPORT ==================== */}
           {section === 'passport' ? (
             <View style={styles.stack}>
-              {/* Entrusted Limit Ladder Card */}
+              {passportError ? (
+                <View style={styles.errorBox}>
+                  <AlertCircle color={Colors.signalDanger} size={14} strokeWidth={2.2} />
+                  <Text style={styles.errorText}>{passportError}</Text>
+                </View>
+              ) : null}
+
+              {/* Entrusted Limit Ladder Card (100% SQLite-Computed) */}
               <View style={styles.card}>
                 <View style={styles.cardHeaderRow}>
                   <View style={styles.cardIconTitle}>
                     <Award color={Colors.inkPrimary} size={16} strokeWidth={2} />
-                    <Text style={styles.cardTitle}>Entrusted Limit Ladder</Text>
+                    <Text style={styles.cardTitle}>Trust Passport Ledger</Text>
                   </View>
-                  <View style={styles.tierBadge}>
-                    <Text style={styles.tierBadgeText}>{currentTier.label}</Text>
-                  </View>
-                </View>
-
-                <View style={styles.limitHeroBox}>
-                  <View>
-                    <Text style={styles.monoLabel}>CURRENT ENTRUSTED LIMIT</Text>
-                    <Text style={styles.limitHeroAmount}>
-                      ${currentTier.limitUsd.toLocaleString()}
+                  <Pressable
+                    onPress={loadPassportFromSqlite}
+                    style={({ pressed }) => [styles.miniRefreshBtn, pressed && styles.pressed]}
+                  >
+                    <RefreshCw color={Colors.inkPrimary} size={11} strokeWidth={2.2} />
+                    <Text style={styles.miniRefreshText}>
+                      {passportLoading ? 'Loading…' : 'Sync SQLite'}
                     </Text>
-                  </View>
-                  <View style={styles.capBadgeCol}>
-                    <Text style={styles.monoLabel}>SINGLE-DEAL CAP (≤30%)</Text>
-                    <Text style={styles.capAmount}>${singleDealCapUsd.toLocaleString()}</Text>
-                  </View>
+                  </Pressable>
                 </View>
 
-                {/* Ladder Progress Steps */}
-                <View style={styles.ladderStepsRow}>
-                  {TRUST_LADDER_TIERS.map(t => {
-                    const reached = passport.tierIndex >= t.tier;
-                    const active = passport.tierIndex === t.tier;
-                    return (
-                      <View
-                        key={t.tier}
-                        style={[
-                          styles.ladderCell,
-                          reached && styles.ladderCellReached,
-                          active && styles.ladderCellActive,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.ladderCellTier,
-                            reached && styles.ladderCellTextReached,
-                            active && styles.ladderCellTextActive,
-                          ]}
-                        >
-                          T{t.tier}
+                {passportLoading && !passport ? (
+                  <View style={styles.loadingRow}>
+                    <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                    <Text style={styles.helperNote}>Loading SQLite ledger (/api/v1/passport/me)…</Text>
+                  </View>
+                ) : passport ? (
+                  <>
+                    <View style={styles.limitHeroBox}>
+                      <View>
+                        <Text style={styles.monoLabel}>
+                          TIER {passport.tier} · ENTRUSTED LIMIT
                         </Text>
-                        <Text
-                          style={[
-                            styles.ladderCellVal,
-                            reached && styles.ladderCellTextReached,
-                            active && styles.ladderCellTextActive,
-                          ]}
-                        >
-                          ${t.limitUsd >= 1000 ? `${(t.limitUsd / 1000).toFixed(1)}k` : t.limitUsd}
+                        <Text style={styles.limitHeroAmount}>
+                          ${passport.credit_limit_usd.toLocaleString()}
                         </Text>
                       </View>
-                    );
-                  })}
-                </View>
+                      <View style={styles.capBadgeCol}>
+                        <Text style={styles.monoLabel}>SINGLE-TX CAP (≤30%)</Text>
+                        <Text style={styles.capAmount}>
+                          ${passport.single_tx_cap_usd.toLocaleString()}
+                        </Text>
+                      </View>
+                    </View>
 
-                {/* Explicit Escalation & Guardrail Rules */}
-                <View style={styles.rulesList}>
-                  <View style={styles.ruleRow}>
-                    <Text style={styles.ruleKey}>First Verified Order</Text>
-                    <Text style={styles.ruleVal}>3x boost ($100 → $300)</Text>
-                  </View>
-                  <View style={styles.ruleRow}>
-                    <Text style={styles.ruleKey}>5 Consecutive On-Time</Text>
-                    <Text style={styles.ruleVal}>
-                      2x limit ({streakIntoFive}/5 streak)
+                    {/* Tier Ladder */}
+                    <View style={styles.ladderStepsRow}>
+                      {LADDER_PREVIEW.map(t => {
+                        const reached = passport.tier >= t.tier;
+                        const active = passport.tier === t.tier;
+                        return (
+                          <View
+                            key={t.tier}
+                            style={[
+                              styles.ladderCell,
+                              reached && styles.ladderCellReached,
+                              active && styles.ladderCellActive,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.ladderCellTier,
+                                reached && styles.ladderCellTextReached,
+                                active && styles.ladderCellTextActive,
+                              ]}
+                            >
+                              {t.label}
+                            </Text>
+                            <Text
+                              style={[
+                                styles.ladderCellVal,
+                                reached && styles.ladderCellTextReached,
+                                active && styles.ladderCellTextActive,
+                              ]}
+                            >
+                              {t.amount}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+
+                    {/* Real Escalation Rules */}
+                    <View style={styles.rulesList}>
+                      <View style={styles.ruleRow}>
+                        <Text style={styles.ruleKey}>Unverified Baseline</Text>
+                        <Text style={styles.ruleVal}>
+                          ${passport.base_credit_limit_usd.toLocaleString()} (Tier 0)
+                        </Text>
+                      </View>
+                      <View style={styles.ruleRow}>
+                        <Text style={styles.ruleKey}>1st Verified Fulfillment</Text>
+                        <Text style={styles.ruleVal}>3x boost → $15,000 (Tier 1)</Text>
+                      </View>
+                      <View style={styles.ruleRow}>
+                        <Text style={styles.ruleKey}>5 Consecutive On-Time</Text>
+                        <Text style={styles.ruleVal}>
+                          2x limit ({passport.on_time_streak % 5}/5 streak)
+                        </Text>
+                      </View>
+                      <View style={styles.ruleRow}>
+                        <Text style={styles.ruleKey}>1 Default Event</Text>
+                        <Text style={styles.ruleVal}>Drop 2 tiers · Immutable SHA-256</Text>
+                      </View>
+                    </View>
+                  </>
+                ) : null}
+              </View>
+
+              {/* 7 Real Record Passport Metrics (Computed Strictly from SQLite) */}
+              {passport ? (
+                <View style={styles.card}>
+                  <View style={styles.cardHeaderRow}>
+                    <Text style={styles.eyebrow}>RECORD PASSPORT · SQLITE VERIFIED</Text>
+                    <Text style={styles.hintText}>
+                      #{passport.chain_head_hash.slice(0, 10)}
                     </Text>
                   </View>
-                  <View style={styles.ruleRow}>
-                    <Text style={styles.ruleKey}>1 Default Event</Text>
-                    <Text style={styles.ruleVal}>Drop 2 tiers · Immutable</Text>
+
+                  <View style={styles.passportGrid}>
+                    <View style={styles.passportField}>
+                      <Text style={styles.passportFieldLabel}>VERIFIED VOLUME</Text>
+                      <Text style={styles.passportFieldValue}>
+                        ${passport.verified_volume_usd.toLocaleString()}
+                      </Text>
+                    </View>
+
+                    <View style={styles.passportField}>
+                      <Text style={styles.passportFieldLabel}>ON-TIME RATE</Text>
+                      <Text style={styles.passportFieldValue}>{onTimeRateLabel}</Text>
+                    </View>
+
+                    <View style={styles.passportField}>
+                      <Text style={styles.passportFieldLabel}>DISPUTE RATE</Text>
+                      <Text style={styles.passportFieldValue}>{disputeRateLabel}</Text>
+                    </View>
+
+                    <View style={styles.passportField}>
+                      <Text style={styles.passportFieldLabel}>BRIER CALIBRATION</Text>
+                      <Text style={styles.passportFieldValue}>
+                        {passport.brier_score !== null ? passport.brier_score.toFixed(4) : 'N/A'}
+                      </Text>
+                    </View>
+
+                    <View style={[styles.passportField, styles.passportFieldImmutable]}>
+                      <Text style={styles.passportFieldLabel}>DEFAULT RECORD</Text>
+                      <Text style={styles.passportFieldValueLive}>
+                        {passport.defaulted_count} · Immutable
+                      </Text>
+                    </View>
+
+                    <View style={styles.passportField}>
+                      <Text style={styles.passportFieldLabel}>COUNTERPARTIES</Text>
+                      <Text style={styles.passportFieldValue}>
+                        {passport.unique_counterparties} verified
+                      </Text>
+                    </View>
                   </View>
-                  <View style={styles.ruleRow}>
-                    <Text style={styles.ruleKey}>Single Transaction Cap</Text>
-                    <Text style={styles.ruleVal}>≤ 30% historical volume</Text>
+
+                  <View style={styles.dualSigBanner}>
+                    <ShieldCheck color={Colors.signalLive} size={15} strokeWidth={2.1} />
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={styles.passportFieldLabel}>SHA-256 CHAIN HEAD</Text>
+                      <Text style={styles.dualSigText} numberOfLines={1}>
+                        {passport.chain_head_hash}
+                      </Text>
+                    </View>
                   </View>
                 </View>
+              ) : null}
+
+              {/* Append Real SHA-256 Commitment Form (POST /api/v1/passport/commitments) */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <Text style={styles.eyebrow}>NEW VERIFIABLE COMMITMENT</Text>
+                  <Text style={styles.hintText}>POST /api/v1/passport/commitments</Text>
+                </View>
+
+                <TextInput
+                  value={counterpartyDraft}
+                  onChangeText={setCounterpartyDraft}
+                  placeholder="Counterparty (e.g. Pipe, Stripe, Elena Vance)"
+                  placeholderTextColor={Colors.inkTertiary}
+                  style={styles.textInputFull}
+                />
+
+                <View style={styles.kvRow}>
+                  <TextInput
+                    value={amountDraft}
+                    onChangeText={setAmountDraft}
+                    placeholder="Amount USD"
+                    placeholderTextColor={Colors.inkTertiary}
+                    keyboardType="numeric"
+                    style={styles.textInput}
+                  />
+                  <TextInput
+                    value={dueDateDraft}
+                    onChangeText={setDueDateDraft}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={Colors.inkTertiary}
+                    style={styles.textInput}
+                  />
+                </View>
+
+                <TextInput
+                  value={criterionDraft}
+                  onChangeText={setCriterionDraft}
+                  placeholder="Deliverable & verification criterion…"
+                  placeholderTextColor={Colors.inkTertiary}
+                  style={styles.textInputFull}
+                />
 
                 <Pressable
-                  onPress={handleLogVerifiedFulfillment}
+                  onPress={handleCreateCommitment}
+                  disabled={creatingCommitment}
                   style={({ pressed }) => [styles.primaryBtnFull, pressed && styles.pressed]}
                 >
-                  <Plus color={Colors.ctaInk} size={15} strokeWidth={2.4} />
-                  <Text style={styles.primaryBtnText}>+ Log Verified Fulfillment</Text>
+                  {creatingCommitment ? (
+                    <ActivityIndicator size="small" color={Colors.ctaInk} />
+                  ) : (
+                    <Plus color={Colors.ctaInk} size={15} strokeWidth={2.4} />
+                  )}
+                  <Text style={styles.primaryBtnText}>
+                    {creatingCommitment ? 'Writing to SQLite…' : 'Create SHA-256 Commitment'}
+                  </Text>
                 </Pressable>
 
                 {passportFlash ? (
@@ -778,85 +1190,134 @@ export default function TwinHubScreen() {
                 ) : null}
               </View>
 
-              {/* 7-Field Cryptographic Record Passport */}
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <Text style={styles.eyebrow}>RECORD PASSPORT · 7 VERIFIED FIELDS</Text>
-                  <Text style={styles.hintText}>Nostr Dual-Signed</Text>
+              {/* Real Commitments Ledger Rows + Verify Actions */}
+              {passport ? (
+                <View style={styles.card}>
+                  <View style={styles.cardHeaderRow}>
+                    <Text style={styles.eyebrow}>
+                      COMMITMENTS LEDGER ({passport.commitments.length})
+                    </Text>
+                    <Text style={styles.hintText}>SQLite WAL</Text>
+                  </View>
+
+                  {passport.commitments.length === 0 ? (
+                    <Text style={styles.helperNote}>
+                      0 commitments on record. New accounts honestly start at Tier 0 ($5,000 base
+                      limit, $0 verified volume) until you log and verify your first commitment.
+                    </Text>
+                  ) : (
+                    passport.commitments.map(c => (
+                      <View key={c.commitment_id} style={styles.commitmentCard}>
+                        <View style={styles.cardHeaderRow}>
+                          <Text style={styles.commitmentTitle} numberOfLines={1}>
+                            {c.counterparty} · ${c.amount_usd.toLocaleString()}
+                          </Text>
+                          <View
+                            style={[
+                              styles.syncTag,
+                              c.status === 'fulfilled_on_time'
+                                ? styles.syncTagOn
+                                : c.status === 'defaulted' || c.status === 'disputed'
+                                  ? styles.syncTagErr
+                                  : styles.syncTagLocal,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.syncTagText,
+                                c.status === 'fulfilled_on_time' && styles.syncTagTextOn,
+                                (c.status === 'defaulted' || c.status === 'disputed') &&
+                                  styles.syncTagTextErr,
+                              ]}
+                            >
+                              {c.status.toUpperCase()}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={styles.commitmentCriterion}>{c.criterion}</Text>
+                        <Text style={styles.commitmentMeta}>
+                          Due {c.due_date} · SHA-256 #{c.digest_sha256.slice(0, 14)}
+                        </Text>
+
+                        {c.status === 'open' ? (
+                          <View style={styles.verifyActionsRow}>
+                            <Pressable
+                              onPress={() =>
+                                handleVerifyCommitment(c.commitment_id, 'fulfilled_on_time')
+                              }
+                              disabled={verifyingId === c.commitment_id}
+                              style={({ pressed }) => [
+                                styles.verifyPrimaryBtn,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={styles.verifyPrimaryText}>
+                                {verifyingId === c.commitment_id ? 'Verifying…' : 'Fulfilled On-Time'}
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={() =>
+                                handleVerifyCommitment(c.commitment_id, 'fulfilled_late')
+                              }
+                              disabled={verifyingId === c.commitment_id}
+                              style={({ pressed }) => [
+                                styles.verifyOutlineBtn,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={styles.verifyOutlineText}>Late</Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={() => handleVerifyCommitment(c.commitment_id, 'disputed')}
+                              disabled={verifyingId === c.commitment_id}
+                              style={({ pressed }) => [
+                                styles.verifyOutlineBtn,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={styles.verifyOutlineText}>Dispute</Text>
+                            </Pressable>
+                          </View>
+                        ) : null}
+                      </View>
+                    ))
+                  )}
                 </View>
-
-                <View style={styles.passportGrid}>
-                  <View style={styles.passportField}>
-                    <Text style={styles.passportFieldLabel}>FULFILLED VOLUME</Text>
-                    <Text style={styles.passportFieldValue}>
-                      ${passport.fulfilledVolumeUsd.toLocaleString()}
-                    </Text>
-                  </View>
-
-                  <View style={styles.passportField}>
-                    <Text style={styles.passportFieldLabel}>ON-TIME RATE</Text>
-                    <Text style={styles.passportFieldValue}>{onTimeRatePct}%</Text>
-                  </View>
-
-                  <View style={styles.passportField}>
-                    <Text style={styles.passportFieldLabel}>DISPUTE RATE</Text>
-                    <Text style={styles.passportFieldValue}>{disputeRatePct}%</Text>
-                  </View>
-
-                  <View style={styles.passportField}>
-                    <Text style={styles.passportFieldLabel}>CALIBRATION ERROR</Text>
-                    <Text style={styles.passportFieldValue}>
-                      ±{passport.calibrationErrorPct.toFixed(1)}%
-                    </Text>
-                  </View>
-
-                  <View style={[styles.passportField, styles.passportFieldImmutable]}>
-                    <Text style={styles.passportFieldLabel}>DEFAULT RECORD</Text>
-                    <Text style={styles.passportFieldValueLive}>
-                      {passport.defaultCount} · Immutable
-                    </Text>
-                  </View>
-
-                  <View style={styles.passportField}>
-                    <Text style={styles.passportFieldLabel}>COUNTERPARTY DIVERSITY</Text>
-                    <Text style={styles.passportFieldValue}>
-                      {passport.counterpartyCount} verified peers
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.dualSigBanner}>
-                  <ShieldCheck color={Colors.signalLive} size={15} strokeWidth={2.1} />
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={styles.passportFieldLabel}>DUAL SIGNATURE ATTESTATION</Text>
-                    <Text style={styles.dualSigText}>
-                      {passport.dualSignedCount}/{passport.fulfilledCount} fulfillments co-signed
-                      with counterparty Nostr keys (Epoch #{vaultIdentity.keyEpoch})
-                    </Text>
-                  </View>
-                </View>
-              </View>
+              ) : null}
             </View>
           ) : null}
 
-          {/* ==================== TAB 3: AUTHORIZATIONS ==================== */}
+          {/* ==================== TAB 3: REAL SQLITE AUTHORIZATIONS ==================== */}
           {section === 'authorizations' ? (
             <View style={styles.stack}>
-              {/* 5 Read-Only Behavioral Trace Switches */}
+              {permsError ? (
+                <View style={styles.errorBox}>
+                  <AlertCircle color={Colors.signalDanger} size={14} strokeWidth={2.2} />
+                  <Text style={styles.errorText}>{permsError}</Text>
+                </View>
+              ) : null}
+
+              {/* 5 Read-Only Data Scopes (SQLite /api/v1/twin/permissions) */}
               <View style={styles.card}>
                 <View style={styles.cardHeaderRow}>
                   <View style={styles.cardIconTitle}>
                     <SlidersHorizontal color={Colors.inkPrimary} size={15} strokeWidth={2} />
-                    <Text style={styles.cardTitle}>Read-Only Trace Sources</Text>
+                    <Text style={styles.cardTitle}>Read-Only Data Scopes</Text>
                   </View>
-                  <Text style={styles.hintText}>{activeTraceCount}/5 active</Text>
+                  <Text style={styles.hintText}>
+                    {permsLoading
+                      ? 'Loading…'
+                      : permsSaving
+                        ? 'Saving…'
+                        : `${activeScopeCount}/5 · SQLite`}
+                  </Text>
                 </View>
                 <Text style={styles.helperNote}>
-                  Strictly read-only behavioral signals that help {mind.twinName} learn your taste
-                  and long-horizon focus without modifying your source apps.
+                  Persisted directly in SQLite via GET/PUT /api/v1/twin/permissions.
+                  {permissions?.updated_at ? ` Last updated: ${permissions.updated_at.slice(0, 19)}` : ''}
                 </Text>
 
-                {READ_ONLY_TRACE_ITEMS.map(item => (
+                {READ_ONLY_SCOPE_META.map(item => (
                   <View key={item.key} style={styles.sourceRow}>
                     <View style={styles.sourceInfo}>
                       <View style={styles.sourceTitleLine}>
@@ -868,8 +1329,9 @@ export default function TwinHubScreen() {
                       <Text style={styles.sourceDesc}>{item.desc}</Text>
                     </View>
                     <Switch
-                      value={authz[item.key]}
-                      onValueChange={val => toggleAuthorization(item.key, val)}
+                      value={Boolean(activeScopes[item.key])}
+                      onValueChange={val => handleToggleScope(item.key, val)}
+                      disabled={permsLoading}
                       trackColor={{ false: Colors.inkMuted, true: Colors.signalLive }}
                       thumbColor="#FFFFFF"
                     />
@@ -877,28 +1339,29 @@ export default function TwinHubScreen() {
                 ))}
               </View>
 
-              {/* 4 Twin Action Authorizations */}
+              {/* 4 Twin Action Grants (SQLite /api/v1/twin/permissions) */}
               <View style={styles.card}>
                 <View style={styles.cardHeaderRow}>
                   <View style={styles.cardIconTitle}>
                     <ShieldCheck color={Colors.inkPrimary} size={16} strokeWidth={2} />
-                    <Text style={styles.cardTitle}>Twin Action Permissions</Text>
+                    <Text style={styles.cardTitle}>Twin Action Grants</Text>
                   </View>
                   <Text style={styles.hintText}>{activeActionCount}/4 enabled</Text>
                 </View>
                 <Text style={styles.helperNote}>
-                  Explicitly control what {mind.twinName} may execute autonomously on your behalf.
+                  Explicitly authorize what {mind.twinName} may execute autonomously.
                 </Text>
 
-                {TWIN_ACTION_ITEMS.map(item => (
+                {ACTION_GRANT_META.map(item => (
                   <View key={item.key} style={styles.sourceRow}>
                     <View style={styles.sourceInfo}>
                       <Text style={styles.sourceTitle}>{item.title}</Text>
                       <Text style={styles.sourceDesc}>{item.desc}</Text>
                     </View>
                     <Switch
-                      value={authz[item.key]}
-                      onValueChange={val => toggleAuthorization(item.key, val)}
+                      value={Boolean(activeActions[item.key])}
+                      onValueChange={val => handleToggleAction(item.key, val)}
+                      disabled={permsLoading}
                       trackColor={{ false: Colors.inkMuted, true: Colors.signalLive }}
                       thumbColor="#FFFFFF"
                     />
@@ -918,14 +1381,13 @@ export default function TwinHubScreen() {
                     <Text style={styles.cardTitle}>{mind.twinName} · Twin Training</Text>
                   </View>
                   <View style={styles.epochBadge}>
-                    <Text style={styles.epochText}>1:1 MEMORY</Text>
+                    <Text style={styles.epochText}>SQLITE MEMORY</Text>
                   </View>
                 </View>
 
                 <Text style={styles.helperNote}>
-                  Every voice roundtable automatically distills your spoken convictions and{' '}
-                  {mind.twinName}’s synthesis into durable training pairs—synced to{' '}
-                  /api/v1/twin/training and stored on-device.
+                  Real conclusions captured from live /api/v1/chat/turn exchanges—persisted in
+                  SQLite via /api/v1/twin/training and injected into future prompts.
                 </Text>
 
                 <View style={styles.statsRow}>
@@ -962,8 +1424,8 @@ export default function TwinHubScreen() {
                     <Sparkles color={Colors.inkTertiary} size={22} strokeWidth={1.8} />
                     <Text style={styles.emptyTrainingTitle}>No conclusions captured yet</Text>
                     <Text style={styles.emptyTrainingDesc}>
-                      Open any live voice roundtable from Broadcast or Directory and share your
-                      conviction—both Your Conclusion and Twin Conclusion appear here automatically.
+                      Open a live voice room and complete a real LLM turn—both Your Conclusion and
+                      the live model response appear here automatically.
                     </Text>
                   </View>
                 </View>
@@ -1185,16 +1647,22 @@ const styles = StyleSheet.create({
     letterSpacing: 0.7,
     color: Colors.inkPrimary,
   },
-  tierBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+  miniRefreshBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: Radii.pill,
-    backgroundColor: Colors.ctaBg,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
   },
-  tierBadgeText: {
-    fontSize: 10,
+  miniRefreshText: {
+    fontSize: 11,
     fontWeight: '700',
-    color: Colors.ctaInk,
+    color: Colors.inkPrimary,
   },
   kvRow: {
     flexDirection: 'row',
@@ -1229,6 +1697,12 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
     fontWeight: '600',
   },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+  },
   limitHeroBox: {
     flexDirection: 'row',
     alignItems: 'flex-end',
@@ -1240,7 +1714,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.borderActive,
   },
   limitHeroAmount: {
-    fontSize: 30,
+    fontSize: 28,
     fontWeight: '700',
     letterSpacing: -0.8,
     color: Colors.inkPrimary,
@@ -1297,8 +1771,8 @@ const styles = StyleSheet.create({
     color: Colors.ctaInk,
   },
   rulesList: {
-    gap: 7,
-    paddingTop: 4,
+    gap: 6,
+    paddingTop: 2,
   },
   ruleRow: {
     flexDirection: 'row',
@@ -1319,6 +1793,16 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.inkPrimary,
   },
+  ruleValLive: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  ruleValMuted: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+  },
   flashBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1334,6 +1818,23 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: Colors.inkPrimary,
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 11,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.signalDangerBg,
+    borderWidth: 1,
+    borderColor: Colors.signalDangerBorder,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '600',
+    color: Colors.signalDanger,
   },
   passportGrid: {
     flexDirection: 'row',
@@ -1381,9 +1882,66 @@ const styles = StyleSheet.create({
     borderColor: Colors.borderActive,
   },
   dualSigText: {
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 11.5,
     fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  commitmentCard: {
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+    gap: 6,
+  },
+  commitmentTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    flex: 1,
+  },
+  commitmentCriterion: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: Colors.inkSecondary,
+  },
+  commitmentMeta: {
+    fontSize: 11,
+    color: Colors.inkTertiary,
+    fontVariant: ['tabular-nums'],
+  },
+  verifyActionsRow: {
+    flexDirection: 'row',
+    gap: 7,
+    paddingTop: 4,
+  },
+  verifyPrimaryBtn: {
+    flex: 1,
+    height: 34,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    ...Shadows.buttonDark,
+  },
+  verifyPrimaryText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  verifyOutlineBtn: {
+    height: 34,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    ...Shadows.buttonLight,
+  },
+  verifyOutlineText: {
+    fontSize: 11.5,
+    fontWeight: '700',
     color: Colors.inkPrimary,
   },
   statsRow: {
@@ -1489,6 +2047,16 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
     fontSize: 13,
   },
+  textInputFull: {
+    height: 42,
+    paddingHorizontal: 12,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    color: Colors.inkPrimary,
+    fontSize: 13,
+  },
   smallPrimaryBtn: {
     height: 42,
     paddingHorizontal: 16,
@@ -1506,10 +2074,10 @@ const styles = StyleSheet.create({
   chipWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 7,
   },
   choiceChip: {
-    paddingHorizontal: 13,
+    paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgScreen,
@@ -1540,13 +2108,13 @@ const styles = StyleSheet.create({
     borderColor: Colors.signalLiveBorder,
   },
   healthBadgeOff: {
-    backgroundColor: Colors.bgScreen,
-    borderColor: Colors.borderSubtle,
+    backgroundColor: Colors.signalDangerBg,
+    borderColor: Colors.signalDangerBorder,
   },
   healthBadgeText: {
     fontSize: 9.5,
     fontWeight: '700',
-    color: Colors.inkSecondary,
+    color: Colors.signalDanger,
   },
   healthBadgeTextOn: {
     color: Colors.signalLive,
@@ -1665,6 +2233,10 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.bgScreen,
     borderColor: Colors.borderSubtle,
   },
+  syncTagErr: {
+    backgroundColor: Colors.signalDangerBg,
+    borderColor: Colors.signalDangerBorder,
+  },
   syncTagText: {
     fontSize: 9.5,
     fontWeight: '700',
@@ -1672,6 +2244,9 @@ const styles = StyleSheet.create({
   },
   syncTagTextOn: {
     color: Colors.signalLive,
+  },
+  syncTagTextErr: {
+    color: Colors.signalDanger,
   },
   trainingTopic: {
     fontSize: 15.5,

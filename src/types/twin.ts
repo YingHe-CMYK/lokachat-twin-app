@@ -6,6 +6,7 @@ export type DiscussionMode = 'unified' | 'legends' | 'builders';
 
 export interface AuthSession {
   userId: string;
+  accountId?: string;
   email: string;
   token?: string;
   verified: boolean;
@@ -16,6 +17,13 @@ export interface AuthSession {
 }
 
 export type InviteChannelKey = 'email' | 'x' | 'linkedin';
+
+export type EmailDeliveryStatus =
+  | 'sent_via_resend'
+  | 'sent_via_smtp'
+  | 'queued_provider_unconfigured'
+  | 'queued_provider_error'
+  | 'backend_offline';
 
 export interface InviteChannelScore {
   channel: InviteChannelKey;
@@ -33,7 +41,10 @@ export interface EmailInviteRecipient {
   email: string;
   role: string;
   organization: string;
-  status: 'sent' | 'queued_local' | 'joined';
+  status: 'sent' | 'queued' | 'joined' | 'failed';
+  delivery_status?: EmailDeliveryStatus | string;
+  follow_up_status?: string;
+  follow_up_cadence?: string;
   best_channel?: InviteChannelKey;
   dual_send_email_fallback?: boolean;
   channels?: InviteChannelScore[];
@@ -55,8 +66,139 @@ export interface EmailInviteReceipt {
   recipients: EmailInviteRecipient[];
   sentAt: number;
   inviteUrl: string;
-  source: 'api' | 'local';
+  deliveryStatus: EmailDeliveryStatus | string;
+  deliveryMode?: string;
+  source: 'api' | 'error';
   note?: string;
+  error?: string;
+}
+
+export type ByokProvider = 'auto' | 'openai' | 'openai_compatible' | 'anthropic' | 'gemini' | 'ollama';
+
+export interface ByokLlmConfig {
+  provider: ByokProvider;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
+export interface SystemIntegrationsStatus {
+  ok: boolean;
+  database: {
+    ok: boolean;
+    engine: string;
+    path: string;
+    journal_mode: string;
+  };
+  world_compiler: {
+    ok: boolean;
+    ontology_version: string;
+    backend: string;
+  };
+  llm: {
+    configured: boolean;
+    active_provider: string | null;
+    available_models: string[];
+    providers: {
+      openai: { configured: boolean; base_url: string; default_model: string };
+      anthropic: { configured: boolean; default_model: string };
+      gemini: { configured: boolean; default_model: string };
+      ollama: { configured: boolean; reachable: boolean; base_url: string; models: string[] };
+    };
+  };
+  email: {
+    configured: boolean;
+    provider: string | null;
+  };
+  tts: {
+    configured: boolean;
+    providers: string[];
+  };
+  nostr_relays: string[];
+  webrtc_signaling: {
+    ok: boolean;
+    mode: string;
+  };
+}
+
+export interface WorldModelSummary {
+  scenario_id: string;
+  query_id: string;
+  task_type: string;
+  targets: string[];
+  entity_count: number;
+  relation_count: number;
+  entities: string[];
+  omega_version: string;
+  state_snapshot_hash: string;
+  world_manifest_hash: string;
+}
+
+export type CommitmentStatus =
+  | 'open'
+  | 'fulfilled_on_time'
+  | 'fulfilled_late'
+  | 'disputed'
+  | 'defaulted';
+
+export type VerificationStatus = Exclude<CommitmentStatus, 'open'>;
+
+export interface PassportCommitment {
+  commitment_id: string;
+  account_id: string;
+  counterparty: string;
+  amount_usd: number;
+  criterion: string;
+  due_date: string;
+  status: CommitmentStatus;
+  predicted_prob: number;
+  prev_hash: string;
+  digest_sha256: string;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface TrustPassportData {
+  account_id: string;
+  tier: number;
+  credit_limit_usd: number;
+  single_tx_cap_usd: number;
+  base_credit_limit_usd: number;
+  verified_volume_usd: number;
+  total_commitments: number;
+  open_commitments: number;
+  fulfilled_count: number;
+  fulfilled_on_time_count: number;
+  fulfilled_late_count: number;
+  disputed_count: number;
+  defaulted_count: number;
+  on_time_streak: number;
+  unique_counterparties: number;
+  brier_score: number | null;
+  chain_head_hash: string;
+  commitments: PassportCommitment[];
+}
+
+export interface TwinPermissionsScopes {
+  calendar_readonly: boolean;
+  email_readonly: boolean;
+  notes_readonly: boolean;
+  github_readonly: boolean;
+  social_readonly: boolean;
+}
+
+export interface TwinPermissionsActions {
+  auto_find_peers: boolean;
+  auto_send_invites: boolean;
+  auto_join_rooms: boolean;
+  auto_sign_commitments: boolean;
+}
+
+export interface TwinPermissionsData {
+  account_id: string;
+  scopes: TwinPermissionsScopes;
+  actions: TwinPermissionsActions;
+  updated_at: string | null;
 }
 
 export interface TwinTrainingRecord {
