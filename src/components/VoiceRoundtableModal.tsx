@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import {
   AlertCircle,
   Brain,
@@ -23,6 +24,7 @@ import {
   ChevronUp,
   Cpu,
   ExternalLink,
+  KeyRound,
   Lock,
   Mail,
   Mic,
@@ -37,6 +39,7 @@ import {
 } from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../theme/tokens';
 import { getLegendById, LEGEND_PORTRAITS } from '../data/legends';
+import { hasDirectLlmConfigured } from '../services/directLlm';
 import { RoundtableTurn, useTwin } from '../store/TwinContext';
 import { EmailInviteRecipient } from '../types/twin';
 
@@ -229,6 +232,7 @@ function VoiceWaveformBars({ active }: { active: boolean }) {
 }
 
 export function VoiceRoundtableModal() {
+  const router = useRouter();
   const {
     activeCall,
     endActiveCall,
@@ -237,6 +241,8 @@ export function VoiceRoundtableModal() {
     resendRoomEmailInvites,
     confirmInviteJoinAndRing,
     vaultIdentity,
+    byokConfig,
+    integrations,
     mind,
   } = useTwin();
 
@@ -525,11 +531,18 @@ export function VoiceRoundtableModal() {
     await endActiveCall();
   };
 
+  const handleOpenApiKeySetup = async () => {
+    stopSpeechAndTimers();
+    await endActiveCall();
+    router.push('/(tabs)/brain');
+  };
+
+  const hasLiveLlmReady =
+    hasDirectLlmConfigured(byokConfig) || Boolean(integrations?.llm?.configured);
+
   const builderParticipants = activeCall.participants.filter(p => p.kind === 'builder');
   const hasBuilderOutreach =
-    builderParticipants.length > 0 ||
-    activeCall.invitingEmail ||
-    Boolean(activeCall.emailInviteReceipt);
+    activeCall.invitingEmail || Boolean(activeCall.emailInviteReceipt);
   const inviteNames = activeCall.emailInviteReceipt
     ? activeCall.emailInviteReceipt.recipients.map(r => r.name)
     : builderParticipants.map(p => p.name);
@@ -1064,14 +1077,16 @@ export function VoiceRoundtableModal() {
                 <VoiceWaveformBars active={Boolean(activeSpeakerId) && !speakerMuted} />
                 <Text style={styles.floorText} numberOfLines={1}>
                   {activeCall.awaitingReply
-                    ? 'Querying live LLM gateway (/api/v1/chat/turn)…'
+                    ? 'Querying live LLM…'
                     : listeningVoice
                       ? 'Listening to your voice… speak now'
                       : activeSpeakerLabel
                         ? `${activeSpeakerLabel} is speaking · Interject anytime`
                         : activeCall.worldManifestHash
-                          ? `W(q,t) compiled · Ask or speak for a live LLM turn`
-                          : 'Room ready · Speak or type to run a live LLM turn'}
+                          ? 'W(q,t) compiled · Ask or speak for a live LLM turn'
+                          : hasLiveLlmReady
+                            ? 'Standalone Direct API ready · Ask or speak anytime'
+                            : 'Connect an LLM API key in Twin Hub to start talking'}
                 </Text>
               </View>
             </View>
@@ -1088,13 +1103,26 @@ export function VoiceRoundtableModal() {
                 <View style={styles.emptyRoomCard}>
                   <Cpu color={Colors.inkSecondary} size={18} strokeWidth={1.8} />
                   <Text style={styles.emptyRoomTitle}>
-                    Live Room Compiled · Ready for First Turn
+                    {hasLiveLlmReady
+                      ? 'Live Room Ready · Speak or Ask Below'
+                      : 'Connect an API Key to Activate Live Voices'}
                   </Text>
                   <Text style={styles.emptyRoomDesc}>
                     {activeCall.worldManifestHash
-                      ? `Scenario World Model W(q,t) manifest #${activeCall.worldManifestHash.slice(0, 12)} persisted in SQLite. Tap a prompt below or speak to invoke the live LLM gateway.`
-                      : 'Speak or type a message below to run a live grounded turn via /api/v1/chat/turn.'}
+                      ? `Scenario World Model W(q,t) manifest #${activeCall.worldManifestHash.slice(0, 12)} persisted in SQLite. Tap a prompt below or speak to invoke the live LLM.`
+                      : hasLiveLlmReady
+                        ? `Running standalone directly via ${byokConfig.provider} (${byokConfig.model || 'default'}). Tap a prompt below or speak to start the live voice roundtable.`
+                        : 'Works 100% standalone with your own OpenAI, OpenRouter, DeepSeek, Anthropic, Gemini, or Ollama API key. Zero scripted replies.'}
                   </Text>
+                  {!hasLiveLlmReady ? (
+                    <Pressable
+                      onPress={handleOpenApiKeySetup}
+                      style={({ pressed }) => [styles.connectKeyBtn, pressed && styles.pressed]}
+                    >
+                      <KeyRound color={Colors.ctaInk} size={13} strokeWidth={2.2} />
+                      <Text style={styles.retryLlmBtnText}>Connect API Key</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
 
@@ -1162,11 +1190,18 @@ export function VoiceRoundtableModal() {
                   </Text>
                   <View style={styles.llmErrorActions}>
                     <Pressable
-                      onPress={() => retryLastRoundtableTurn()}
+                      onPress={handleOpenApiKeySetup}
                       style={({ pressed }) => [styles.retryLlmBtn, pressed && styles.pressed]}
                     >
-                      <RefreshCw color={Colors.ctaInk} size={12} strokeWidth={2.2} />
-                      <Text style={styles.retryLlmBtnText}>Retry</Text>
+                      <KeyRound color={Colors.ctaInk} size={12} strokeWidth={2.2} />
+                      <Text style={styles.retryLlmBtnText}>Connect API Key</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => retryLastRoundtableTurn()}
+                      style={({ pressed }) => [styles.retryOutlineBtn, pressed && styles.pressed]}
+                    >
+                      <RefreshCw color={Colors.inkPrimary} size={12} strokeWidth={2.2} />
+                      <Text style={styles.retryOutlineBtnText}>Retry</Text>
                     </Pressable>
                   </View>
                 </View>
@@ -2144,5 +2179,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     ...Shadows.buttonDark,
+  },
+  connectKeyBtn: {
+    marginTop: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  retryOutlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
+  },
+  retryOutlineBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
   },
 });

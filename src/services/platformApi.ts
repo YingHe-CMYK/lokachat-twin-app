@@ -5,6 +5,14 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { PEOPLE_CORPUS } from '../data/peopleCorpus';
 import { scorePeopleSearch } from '../engine/scoringEngine';
+import { sha256Hex } from '../utils/sha256';
+import {
+  callDirectLlm,
+  DIRECT_LLM_PRESETS,
+  DirectHistoryMessage,
+  DirectTrainingMemory,
+  hasDirectLlmConfigured,
+} from './directLlm';
 import {
   AuthSession,
   ByokLlmConfig,
@@ -34,6 +42,12 @@ export type { EmailInviteRecord, InviteChannelKey, InviteChannelScore };
 
 export const DEFAULT_PLATFORM_API_URL = 'http://127.0.0.1:8000';
 const API_URL_STORAGE_KEY = '@lokachat/platform-api-url-v1';
+const STANDALONE_PASSPORT_STORAGE_KEY = '@lokachat/standalone-passport-v1';
+const STANDALONE_PERMISSIONS_STORAGE_KEY = '@lokachat/standalone-permissions-v1';
+
+const GENESIS_HASH = '0'.repeat(64);
+const BASE_UNVERIFIED_CREDIT_LIMIT_USD = 5000.0;
+const TIER_1_CREDIT_LIMIT_USD = 15000.0;
 
 let cachedApiBaseUrl = DEFAULT_PLATFORM_API_URL;
 let cachedSessionToken = '';
@@ -49,7 +63,7 @@ export function getSessionBearerToken(): string {
 
 export function normalizeApiUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!trimmed) return DEFAULT_PLATFORM_API_URL;
+  if (!trimmed) return '';
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   return `http://${trimmed}`;
 }
@@ -57,7 +71,7 @@ export function normalizeApiUrl(raw: string): string {
 export async function loadApiBaseUrl(): Promise<string> {
   try {
     const saved = await AsyncStorage.getItem(API_URL_STORAGE_KEY);
-    if (saved && saved.trim()) {
+    if (saved !== null) {
       cachedApiBaseUrl = normalizeApiUrl(saved);
     }
   } catch {
@@ -70,7 +84,11 @@ export function getCachedApiBaseUrl(): string {
   return cachedApiBaseUrl;
 }
 
-export async function saveApiBaseUrl(rawUrl: string): Promise<string> {
+export function getServerBaseUrl(): string {
+  return cachedApiBaseUrl;
+}
+
+export async function setServerBaseUrl(rawUrl: string): Promise<string> {
   const normalized = normalizeApiUrl(rawUrl);
   cachedApiBaseUrl = normalized;
   try {
@@ -79,6 +97,10 @@ export async function saveApiBaseUrl(rawUrl: string): Promise<string> {
     // ignore storage write error
   }
   return normalized;
+}
+
+export async function saveApiBaseUrl(rawUrl: string): Promise<string> {
+  return setServerBaseUrl(rawUrl);
 }
 
 export interface PlatformHealthResult {
@@ -155,6 +177,15 @@ async function fetchJsonWithTimeout<T>(
 ): Promise<{ ok: boolean; status: number; data: T | null; latencyMs: number; error?: string }> {
   const start = Date.now();
   const base = cachedApiBaseUrl.replace(/\/+$/, '');
+  if (!base) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      latencyMs: 0,
+      error: 'Standalone mode (no Loka server URL configured)',
+    };
+  }
   const url = `${base}${path.startsWith('/') ? path : `/${path}`}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -202,8 +233,16 @@ async function fetchJsonWithTimeout<T>(
 }
 
 export async function checkPlatformHealth(overrideUrl?: string): Promise<PlatformHealthResult> {
-  if (overrideUrl) {
+  if (overrideUrl !== undefined) {
     cachedApiBaseUrl = normalizeApiUrl(overrideUrl);
+  }
+  if (!cachedApiBaseUrl) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      baseUrl: '',
+      statusText: 'Standalone Mode (Direct API · No server URL)',
+    };
   }
   const res = await fetchJsonWithTimeout<Record<string, unknown>>('/health', { method: 'GET' }, 3000);
   if (res.ok && res.data) {
@@ -227,7 +266,7 @@ export async function checkPlatformHealth(overrideUrl?: string): Promise<Platfor
     ok: false,
     latencyMs: res.latencyMs,
     baseUrl: cachedApiBaseUrl,
-    statusText: `Local fallback (${res.error || 'backend offline'})`,
+    statusText: `Standalone (${res.error || 'backend offline'})`,
   };
 }
 
@@ -612,7 +651,7 @@ export interface VerifyAuthCodeResult {
 export interface SaveTwinNameResult {
   ok: boolean;
   twinName: string;
-  source: 'api' | 'error';
+  source: 'api' | 'standalone' | 'error';
   message: string;
 }
 
@@ -790,8 +829,20 @@ export async function saveTwinNameRemote(input: {
   userId?: string;
   token?: string;
   nostrPubkey?: string;
+  standalone?: boolean;
 }): Promise<SaveTwinNameResult> {
   const cleanName = input.twinName.trim().slice(0, 24) || 'Nora';
+
+  // Pure standalone mode (Local Nostr Identity, no backend required)
+  if (input.standalone || !cachedApiBaseUrl) {
+    return {
+      ok: true,
+      twinName: cleanName,
+      source: 'standalone',
+      message: `${cleanName} saved locally to your on-device Nostr identity (Standalone).`,
+    };
+  }
+
   const headers: Record<string, string> = {};
   if (input.token && !input.token.startsWith('local_tok_')) {
     headers.Authorization = `Bearer ${input.token}`;
@@ -810,7 +861,7 @@ export async function saveTwinNameRemote(input: {
         nostr_pubkey: input.nostrPubkey || undefined,
       }),
     },
-    5000,
+    4500,
   );
 
   if (res.ok) {
@@ -822,11 +873,21 @@ export async function saveTwinNameRemote(input: {
     };
   }
 
+  // If backend is simply offline/unreachable, persist honestly in Standalone mode
+  if (res.status === 0) {
+    return {
+      ok: true,
+      twinName: cleanName,
+      source: 'standalone',
+      message: `${cleanName} saved on-device (Standalone · backend offline).`,
+    };
+  }
+
   return {
     ok: false,
     twinName: cleanName,
     source: 'error',
-    message: `Failed to save twin name to backend (${res.error || 'offline'}).`,
+    message: `Failed to save twin name to backend (${res.error || `HTTP ${res.status}`}).`,
   };
 }
 
@@ -1110,6 +1171,7 @@ export interface SendChatTurnResult {
   provider?: string;
   model?: string;
   latencyMs?: number;
+  route?: 'backend' | 'direct';
 }
 
 export async function sendChatTurnRemote(input: {
@@ -1119,103 +1181,375 @@ export async function sendChatTurnRemote(input: {
   speakerName: string;
   speakerRole?: string;
   speakerBio?: string;
+  twinName?: string;
   topic: string;
   userMessage: string;
   userName?: string;
   nostrEventId?: string;
   byok?: Partial<ByokLlmConfig>;
+  history?: DirectHistoryMessage[];
+  trainingMemories?: DirectTrainingMemory[];
 }): Promise<SendChatTurnResult> {
   const byok = input.byok;
-  const providerVal =
+  const directReady = hasDirectLlmConfigured(byok);
+
+  // Map mobile-only presets (openrouter / deepseek) to openai_compatible when forwarding to Loka backend
+  let backendProvider: string | undefined =
     byok?.provider && byok.provider !== 'auto' ? byok.provider : undefined;
+  let backendBaseUrl = byok?.baseUrl?.trim() || undefined;
+  let backendModel = byok?.model?.trim() || undefined;
+  if (backendProvider === 'openrouter' || backendProvider === 'deepseek') {
+    const preset = DIRECT_LLM_PRESETS[backendProvider];
+    backendProvider = 'openai_compatible';
+    if (!backendBaseUrl) backendBaseUrl = preset.baseUrl;
+    if (!backendModel) backendModel = preset.defaultModel;
+  }
 
-  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
-    '/api/v1/chat/turn',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        room_id: input.roomId,
-        account_id: input.accountId || 'me',
-        speaker_key: input.speakerKey || '',
-        speaker_name: input.speakerName,
-        speaker_role: input.speakerRole || '',
-        speaker_bio: input.speakerBio || '',
-        topic: input.topic,
-        user_message: input.userMessage,
-        user_name: input.userName || 'You',
-        nostr_event_id: input.nostrEventId || '',
-        provider: providerVal,
-        api_key: byok?.apiKey?.trim() || undefined,
-        base_url: byok?.baseUrl?.trim() || undefined,
-        model: byok?.model?.trim() || undefined,
-      }),
-    },
-    45000,
-  );
+  // 1. If a Loka Server URL is configured, try POST /api/v1/chat/turn first
+  if (cachedApiBaseUrl) {
+    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+      '/api/v1/chat/turn',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          room_id: input.roomId,
+          account_id: input.accountId || 'me',
+          speaker_key: input.speakerKey || '',
+          speaker_name: input.speakerName,
+          speaker_role: input.speakerRole || '',
+          speaker_bio: input.speakerBio || '',
+          topic: input.topic,
+          user_message: input.userMessage,
+          user_name: input.userName || 'You',
+          nostr_event_id: input.nostrEventId || '',
+          provider: backendProvider,
+          api_key: byok?.apiKey?.trim() || undefined,
+          base_url: backendBaseUrl,
+          model: backendModel,
+        }),
+      },
+      45000,
+    );
 
-  if (res.ok && res.data) {
-    const replyMsg = (res.data.reply_message as Record<string, unknown> | undefined) || {};
-    const replyText = String(replyMsg.content ?? '').trim();
+    if (res.ok && res.data) {
+      const replyMsg = (res.data.reply_message as Record<string, unknown> | undefined) || {};
+      const replyText = String(replyMsg.content ?? '').trim();
+      return {
+        ok: true,
+        replyText,
+        replyMessageId: typeof replyMsg.message_id === 'string' ? replyMsg.message_id : undefined,
+        speakerName: String(replyMsg.sender_name ?? input.speakerName),
+        provider: typeof res.data.provider === 'string' ? res.data.provider : undefined,
+        model: typeof res.data.model === 'string' ? res.data.model : undefined,
+        latencyMs: typeof res.data.latency_ms === 'number' ? res.data.latency_ms : res.latencyMs,
+        route: 'backend',
+      };
+    }
+
+    // If backend failed with upstream error (502) and user didn't want direct fallback, surface it
+    // If backend is unreachable (status 0) or returned 503 LLM_NOT_CONFIGURED and direct BYOK is configured -> fall through to real direct LLM!
+    const shouldTryDirect =
+      directReady && (res.status === 0 || res.status === 503 || res.status === 400 || res.status === 422);
+
+    if (!shouldTryDirect) {
+      const errCode =
+        res.data && typeof res.data.code === 'string'
+          ? res.data.code
+          : res.status === 503
+            ? 'LLM_NOT_CONFIGURED'
+            : res.status === 502
+              ? 'LLM_UPSTREAM_ERROR'
+              : 'LLM_NOT_CONFIGURED';
+
+      const errDetail =
+        res.data && typeof res.data.detail === 'string'
+          ? res.data.detail
+          : errCode === 'LLM_NOT_CONFIGURED'
+            ? 'No live LLM connected — configure your API key in Twin Hub (OpenAI, OpenRouter, DeepSeek, Anthropic, Gemini, or Ollama) to run standalone.'
+            : res.error || `Backend unreachable at ${cachedApiBaseUrl}.`;
+
+      return {
+        ok: false,
+        code: errCode,
+        detail: errDetail,
+        provider: res.data && typeof res.data.provider === 'string' ? res.data.provider : undefined,
+        model: res.data && typeof res.data.model === 'string' ? res.data.model : undefined,
+      };
+    }
+  }
+
+  // 2. Standalone Direct LLM Call (real native fetch to OpenAI / OpenRouter / DeepSeek / Anthropic / Gemini / Ollama)
+  if (directReady) {
+    const directRes = await callDirectLlm({
+      byok,
+      speakerKey: input.speakerKey,
+      speakerName: input.speakerName,
+      speakerRole: input.speakerRole,
+      speakerBio: input.speakerBio,
+      twinName: input.twinName,
+      topic: input.topic,
+      userName: input.userName,
+      userMessage: input.userMessage,
+      history: input.history,
+      trainingMemories: input.trainingMemories,
+    });
+
+    if (directRes.ok && directRes.replyText) {
+      return {
+        ok: true,
+        replyText: directRes.replyText,
+        replyMessageId: `direct_${Date.now().toString(36)}`,
+        speakerName: input.speakerName,
+        provider: directRes.provider,
+        model: directRes.model,
+        latencyMs: directRes.latencyMs,
+        route: 'direct',
+      };
+    }
+
     return {
-      ok: true,
-      replyText,
-      replyMessageId: typeof replyMsg.message_id === 'string' ? replyMsg.message_id : undefined,
-      speakerName: String(replyMsg.sender_name ?? input.speakerName),
-      provider: typeof res.data.provider === 'string' ? res.data.provider : undefined,
-      model: typeof res.data.model === 'string' ? res.data.model : undefined,
-      latencyMs: typeof res.data.latency_ms === 'number' ? res.data.latency_ms : res.latencyMs,
+      ok: false,
+      code: directRes.code || 'LLM_UPSTREAM_ERROR',
+      detail: directRes.detail || 'Direct LLM call failed.',
+      provider: directRes.provider,
+      model: directRes.model,
+      latencyMs: directRes.latencyMs,
     };
   }
 
-  const errCode =
-    res.data && typeof res.data.code === 'string'
-      ? res.data.code
-      : res.status === 503
-        ? 'LLM_NOT_CONFIGURED'
-        : res.status === 502
-          ? 'LLM_UPSTREAM_ERROR'
-          : 'BACKEND_UNREACHABLE';
-
-  const errDetail =
-    res.data && typeof res.data.detail === 'string'
-      ? res.data.detail
-      : res.error ||
-        (errCode === 'LLM_NOT_CONFIGURED'
-          ? 'No live LLM connected — configure API key in Twin Hub or start Ollama.'
-          : `Backend unreachable at ${cachedApiBaseUrl}.`);
-
+  // 3. Neither backend LLM nor direct API key configured — strictly honest error, zero fabricated replies
   return {
     ok: false,
-    code: errCode,
-    detail: errDetail,
-    provider: res.data && typeof res.data.provider === 'string' ? res.data.provider : undefined,
-    model: res.data && typeof res.data.model === 'string' ? res.data.model : undefined,
+    code: 'LLM_NOT_CONFIGURED',
+    detail:
+      'No live LLM connected — add your API key in Twin Hub (OpenAI, OpenRouter, DeepSeek, Anthropic, Gemini, or Ollama) to run standalone.',
   };
+}
+
+/* ==================== Standalone Local Persistence (Strictly Starts at 0 · Zero Fake Seeds) ==================== */
+
+const DEFAULT_STANDALONE_SCOPES: TwinPermissionsScopes = {
+  calendar_readonly: false,
+  email_readonly: false,
+  notes_readonly: false,
+  github_readonly: false,
+  social_readonly: false,
+};
+
+const DEFAULT_STANDALONE_ACTIONS: TwinPermissionsActions = {
+  auto_find_peers: false,
+  auto_send_invites: false,
+  auto_join_rooms: false,
+  auto_sign_commitments: false,
+};
+
+async function loadStandalonePermissions(accountId: string): Promise<TwinPermissionsData> {
+  try {
+    const raw = await AsyncStorage.getItem(STANDALONE_PERMISSIONS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<TwinPermissionsData>;
+      return {
+        account_id: parsed.account_id || accountId,
+        scopes: { ...DEFAULT_STANDALONE_SCOPES, ...(parsed.scopes || {}) },
+        actions: { ...DEFAULT_STANDALONE_ACTIONS, ...(parsed.actions || {}) },
+        updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : null,
+      };
+    }
+  } catch {
+    // ignore corrupted local permissions
+  }
+  return {
+    account_id: accountId,
+    scopes: { ...DEFAULT_STANDALONE_SCOPES },
+    actions: { ...DEFAULT_STANDALONE_ACTIONS },
+    updated_at: null,
+  };
+}
+
+function computeCommitmentDigestLocal(c: {
+  commitment_id: string;
+  account_id: string;
+  counterparty: string;
+  amount_usd: number;
+  criterion: string;
+  due_date: string;
+  status: string;
+  predicted_prob: number;
+  prev_hash: string;
+  created_at: string;
+  resolved_at: string | null;
+}): string {
+  const canonical = JSON.stringify({
+    account_id: c.account_id,
+    amount_usd: Math.round(c.amount_usd * 100) / 100,
+    commitment_id: c.commitment_id,
+    counterparty: c.counterparty,
+    created_at: c.created_at,
+    criterion: c.criterion,
+    due_date: c.due_date,
+    predicted_prob: Math.round(c.predicted_prob * 1e6) / 1e6,
+    prev_hash: c.prev_hash,
+    resolved_at: c.resolved_at,
+    status: c.status,
+  });
+  return sha256Hex(canonical);
+}
+
+function computeStandalonePassportState(
+  accountId: string,
+  commitments: PassportCommitment[],
+): TrustPassportData {
+  let fulfilledCount = 0;
+  let fulfilledOnTimeCount = 0;
+  let fulfilledLateCount = 0;
+  let disputedCount = 0;
+  let defaultedCount = 0;
+  let openCount = 0;
+  let verifiedVolumeUsd = 0;
+  const verifiedCounterparties = new Set<string>();
+  const brierTerms: number[] = [];
+
+  let tier = 0;
+  let onTimeStreak = 0;
+  let unlockedTier1 = false;
+
+  for (const row of commitments) {
+    if (row.status === 'open') {
+      openCount += 1;
+    } else if (row.status === 'fulfilled_on_time') {
+      fulfilledCount += 1;
+      fulfilledOnTimeCount += 1;
+      verifiedVolumeUsd += row.amount_usd;
+      verifiedCounterparties.add(row.counterparty.trim().toLowerCase());
+    } else if (row.status === 'fulfilled_late') {
+      fulfilledCount += 1;
+      fulfilledLateCount += 1;
+      verifiedVolumeUsd += row.amount_usd;
+      verifiedCounterparties.add(row.counterparty.trim().toLowerCase());
+    } else if (row.status === 'disputed') {
+      disputedCount += 1;
+    } else if (row.status === 'defaulted') {
+      defaultedCount += 1;
+    }
+  }
+
+  const resolvedRows = commitments
+    .filter(c => c.status !== 'open')
+    .sort((a, b) => (a.resolved_at || '').localeCompare(b.resolved_at || ''));
+
+  for (const row of resolvedRows) {
+    const prob = row.predicted_prob;
+    if (row.status === 'fulfilled_on_time') {
+      brierTerms.push((prob - 1.0) ** 2);
+      if (!unlockedTier1) {
+        tier = 1;
+        unlockedTier1 = true;
+      }
+      onTimeStreak += 1;
+      if (onTimeStreak % 5 === 0) {
+        tier += 1;
+      }
+    } else if (row.status === 'fulfilled_late') {
+      brierTerms.push((prob - 0.7) ** 2);
+      if (!unlockedTier1) {
+        tier = 1;
+        unlockedTier1 = true;
+      }
+      onTimeStreak = 0;
+    } else if (row.status === 'disputed') {
+      brierTerms.push((prob - 0.25) ** 2);
+      onTimeStreak = 0;
+    } else if (row.status === 'defaulted') {
+      brierTerms.push((prob - 0.0) ** 2);
+      onTimeStreak = 0;
+      tier = Math.max(0, tier - 2);
+    }
+  }
+
+  const creditLimitUsd =
+    tier === 0 ? BASE_UNVERIFIED_CREDIT_LIMIT_USD : TIER_1_CREDIT_LIMIT_USD * 2 ** (tier - 1);
+  const singleTxCapUsd = Math.round(Math.min(creditLimitUsd, verifiedVolumeUsd * 0.3) * 100) / 100;
+  const brierScore =
+    brierTerms.length > 0
+      ? Math.round((brierTerms.reduce((acc, v) => acc + v, 0) / brierTerms.length) * 10000) / 10000
+      : null;
+  const chainHeadHash =
+    commitments.length > 0 ? commitments[commitments.length - 1].digest_sha256 : GENESIS_HASH;
+
+  return {
+    account_id: accountId,
+    tier,
+    credit_limit_usd: Math.round(creditLimitUsd * 100) / 100,
+    single_tx_cap_usd: singleTxCapUsd,
+    base_credit_limit_usd: BASE_UNVERIFIED_CREDIT_LIMIT_USD,
+    verified_volume_usd: Math.round(verifiedVolumeUsd * 100) / 100,
+    total_commitments: commitments.length,
+    open_commitments: openCount,
+    fulfilled_count: fulfilledCount,
+    fulfilled_on_time_count: fulfilledOnTimeCount,
+    fulfilled_late_count: fulfilledLateCount,
+    disputed_count: disputedCount,
+    defaulted_count: defaultedCount,
+    on_time_streak: onTimeStreak,
+    unique_counterparties: verifiedCounterparties.size,
+    brier_score: brierScore,
+    chain_head_hash: chainHeadHash,
+    commitments,
+  };
+}
+
+async function loadStandaloneCommitments(): Promise<PassportCommitment[]> {
+  try {
+    const raw = await AsyncStorage.getItem(STANDALONE_PASSPORT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as PassportCommitment[];
+    }
+  } catch {
+    // ignore corrupted local ledger
+  }
+  return [];
+}
+
+async function saveStandaloneCommitments(commitments: PassportCommitment[]): Promise<void> {
+  try {
+    await AsyncStorage.setItem(STANDALONE_PASSPORT_STORAGE_KEY, JSON.stringify(commitments));
+  } catch {
+    // ignore storage write error
+  }
 }
 
 export async function fetchTwinPermissionsRemote(accountId?: string): Promise<{
   ok: boolean;
   data: TwinPermissionsData | null;
+  source?: 'api' | 'standalone';
   error?: string;
 }> {
-  const qs = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
-  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
-    `/api/v1/twin/permissions${qs}`,
-    { method: 'GET' },
-    4000,
-  );
-  if (res.ok && res.data) {
-    return {
-      ok: true,
-      data: {
-        account_id: String(res.data.account_id ?? accountId ?? 'me'),
-        scopes: res.data.scopes as TwinPermissionsScopes,
-        actions: res.data.actions as TwinPermissionsActions,
-        updated_at: typeof res.data.updated_at === 'string' ? res.data.updated_at : null,
-      },
-    };
+  const resolvedAccount = accountId || 'me';
+  if (cachedApiBaseUrl) {
+    const qs = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
+    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `/api/v1/twin/permissions${qs}`,
+      { method: 'GET' },
+      3500,
+    );
+    if (res.ok && res.data) {
+      return {
+        ok: true,
+        source: 'api',
+        data: {
+          account_id: String(res.data.account_id ?? resolvedAccount),
+          scopes: res.data.scopes as TwinPermissionsScopes,
+          actions: res.data.actions as TwinPermissionsActions,
+          updated_at: typeof res.data.updated_at === 'string' ? res.data.updated_at : null,
+        },
+      };
+    }
   }
-  return { ok: false, data: null, error: res.error || 'Failed to load permissions from SQLite' };
+
+  // Standalone real on-device persistence (all false by default)
+  const localData = await loadStandalonePermissions(resolvedAccount);
+  return { ok: true, source: 'standalone', data: localData };
 }
 
 export async function saveTwinPermissionsRemote(input: {
@@ -1225,49 +1559,75 @@ export async function saveTwinPermissionsRemote(input: {
 }): Promise<{
   ok: boolean;
   data: TwinPermissionsData | null;
+  source?: 'api' | 'standalone';
   error?: string;
 }> {
-  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
-    '/api/v1/twin/permissions',
-    {
-      method: 'PUT',
-      body: JSON.stringify({
-        account_id: input.accountId || undefined,
-        scopes: input.scopes || {},
-        actions: input.actions || {},
-      }),
-    },
-    4500,
-  );
-  if (res.ok && res.data) {
-    return {
-      ok: true,
-      data: {
-        account_id: String(res.data.account_id ?? input.accountId ?? 'me'),
-        scopes: res.data.scopes as TwinPermissionsScopes,
-        actions: res.data.actions as TwinPermissionsActions,
-        updated_at: typeof res.data.updated_at === 'string' ? res.data.updated_at : null,
+  const resolvedAccount = input.accountId || 'me';
+  if (cachedApiBaseUrl) {
+    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+      '/api/v1/twin/permissions',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          account_id: input.accountId || undefined,
+          scopes: input.scopes || {},
+          actions: input.actions || {},
+        }),
       },
-    };
+      4000,
+    );
+    if (res.ok && res.data) {
+      return {
+        ok: true,
+        source: 'api',
+        data: {
+          account_id: String(res.data.account_id ?? resolvedAccount),
+          scopes: res.data.scopes as TwinPermissionsScopes,
+          actions: res.data.actions as TwinPermissionsActions,
+          updated_at: typeof res.data.updated_at === 'string' ? res.data.updated_at : null,
+        },
+      };
+    }
   }
-  return { ok: false, data: null, error: res.error || 'Failed to save permissions to SQLite' };
+
+  // Standalone real on-device persistence
+  const existing = await loadStandalonePermissions(resolvedAccount);
+  const next: TwinPermissionsData = {
+    account_id: resolvedAccount,
+    scopes: { ...existing.scopes, ...(input.scopes || {}) },
+    actions: { ...existing.actions, ...(input.actions || {}) },
+    updated_at: new Date().toISOString(),
+  };
+  await AsyncStorage.setItem(STANDALONE_PERMISSIONS_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+  return { ok: true, source: 'standalone', data: next };
 }
 
 export async function fetchPassportRemote(accountId?: string): Promise<{
   ok: boolean;
   passport: TrustPassportData | null;
+  source?: 'api' | 'standalone';
   error?: string;
 }> {
-  const qs = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
-  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
-    `/api/v1/passport/me${qs}`,
-    { method: 'GET' },
-    4000,
-  );
-  if (res.ok && res.data && res.data.passport) {
-    return { ok: true, passport: res.data.passport as TrustPassportData };
+  const resolvedAccount = accountId || 'me';
+  if (cachedApiBaseUrl) {
+    const qs = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
+    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `/api/v1/passport/me${qs}`,
+      { method: 'GET' },
+      3500,
+    );
+    if (res.ok && res.data && res.data.passport) {
+      return { ok: true, source: 'api', passport: res.data.passport as TrustPassportData };
+    }
   }
-  return { ok: false, passport: null, error: res.error || 'Failed to load Trust Passport ledger' };
+
+  // Standalone real local ledger (strictly starts at 0 commitments, $0 volume, Tier 0, $5,000 baseline)
+  const commitments = await loadStandaloneCommitments();
+  return {
+    ok: true,
+    source: 'standalone',
+    passport: computeStandalonePassportState(resolvedAccount, commitments),
+  };
 }
 
 export async function createCommitmentRemote(input: {
@@ -1281,67 +1641,126 @@ export async function createCommitmentRemote(input: {
   ok: boolean;
   commitment: PassportCommitment | null;
   passport: TrustPassportData | null;
+  source?: 'api' | 'standalone';
   error?: string;
 }> {
-  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
-    '/api/v1/passport/commitments',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        account_id: input.accountId || undefined,
-        counterparty: input.counterparty.trim(),
-        amount_usd: input.amountUsd,
-        criterion: input.criterion.trim(),
-        due_date: input.dueDate.trim(),
-        predicted_prob: input.predictedProb ?? 0.85,
-      }),
-    },
-    5000,
-  );
-  if (res.ok && res.data) {
-    return {
-      ok: true,
-      commitment: (res.data.commitment as PassportCommitment) || null,
-      passport: (res.data.passport as TrustPassportData) || null,
-    };
+  const resolvedAccount = input.accountId || 'me';
+  if (cachedApiBaseUrl) {
+    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+      '/api/v1/passport/commitments',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          account_id: input.accountId || undefined,
+          counterparty: input.counterparty.trim(),
+          amount_usd: input.amountUsd,
+          criterion: input.criterion.trim(),
+          due_date: input.dueDate.trim(),
+          predicted_prob: input.predictedProb ?? 0.85,
+        }),
+      },
+      4500,
+    );
+    if (res.ok && res.data) {
+      return {
+        ok: true,
+        source: 'api',
+        commitment: (res.data.commitment as PassportCommitment) || null,
+        passport: (res.data.passport as TrustPassportData) || null,
+      };
+    }
   }
+
+  // Standalone real local SHA-256 chain append
+  const existing = await loadStandaloneCommitments();
+  const prevHash = existing.length > 0 ? existing[existing.length - 1].digest_sha256 : GENESIS_HASH;
+  const createdAt = new Date().toISOString();
+  const commitmentId = `cmt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const predictedProb = input.predictedProb ?? 0.85;
+  const baseRow = {
+    commitment_id: commitmentId,
+    account_id: resolvedAccount,
+    counterparty: input.counterparty.trim(),
+    amount_usd: Math.round(input.amountUsd * 100) / 100,
+    criterion: input.criterion.trim(),
+    due_date: input.dueDate.trim(),
+    status: 'open' as const,
+    predicted_prob: predictedProb,
+    prev_hash: prevHash,
+    created_at: createdAt,
+    resolved_at: null,
+  };
+  const digest = computeCommitmentDigestLocal(baseRow);
+  const commitment: PassportCommitment = { ...baseRow, digest_sha256: digest };
+  const next = [...existing, commitment];
+  await saveStandaloneCommitments(next);
   return {
-    ok: false,
-    commitment: null,
-    passport: null,
-    error: res.error || 'Failed to create commitment in SQLite ledger',
+    ok: true,
+    source: 'standalone',
+    commitment,
+    passport: computeStandalonePassportState(resolvedAccount, next),
   };
 }
 
 export async function verifyCommitmentRemote(
   commitmentId: string,
   status: VerificationStatus,
+  accountId = 'me',
 ): Promise<{
   ok: boolean;
   commitment: PassportCommitment | null;
   passport: TrustPassportData | null;
+  source?: 'api' | 'standalone';
   error?: string;
 }> {
-  const res = await fetchJsonWithTimeout<Record<string, unknown>>(
-    `/api/v1/passport/commitments/${encodeURIComponent(commitmentId)}/verify`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ status }),
-    },
-    5000,
-  );
-  if (res.ok && res.data) {
+  if (cachedApiBaseUrl) {
+    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `/api/v1/passport/commitments/${encodeURIComponent(commitmentId)}/verify`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      },
+      4500,
+    );
+    if (res.ok && res.data) {
+      return {
+        ok: true,
+        source: 'api',
+        commitment: (res.data.commitment as PassportCommitment) || null,
+        passport: (res.data.passport as TrustPassportData) || null,
+      };
+    }
+  }
+
+  // Standalone real local verification & SHA-256 re-hash
+  const existing = await loadStandaloneCommitments();
+  const idx = existing.findIndex(c => c.commitment_id === commitmentId);
+  if (idx === -1) {
     return {
-      ok: true,
-      commitment: (res.data.commitment as PassportCommitment) || null,
-      passport: (res.data.passport as TrustPassportData) || null,
+      ok: false,
+      commitment: null,
+      passport: null,
+      error: 'Commitment not found in local ledger.',
     };
   }
+  const target = existing[idx];
+  const resolvedAt = new Date().toISOString();
+  const updatedBase = {
+    ...target,
+    status,
+    resolved_at: resolvedAt,
+  };
+  const updated: PassportCommitment = {
+    ...updatedBase,
+    digest_sha256: computeCommitmentDigestLocal(updatedBase),
+  };
+  const next = existing.map((c, i) => (i === idx ? updated : c));
+  await saveStandaloneCommitments(next);
   return {
-    ok: false,
-    commitment: null,
-    passport: null,
-    error: res.error || 'Failed to verify commitment in SQLite ledger',
+    ok: true,
+    source: 'standalone',
+    commitment: updated,
+    passport: computeStandalonePassportState(target.account_id || accountId, next),
   };
 }
 

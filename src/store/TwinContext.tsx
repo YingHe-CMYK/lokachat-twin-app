@@ -364,6 +364,7 @@ interface TwinContextValue {
   authSession: AuthSession | null;
   requestEmailCode: (email: string) => Promise<SendAuthCodeResult>;
   verifyEmailSession: (email: string, code: string) => Promise<VerifyAuthCodeResult>;
+  startStandaloneSession: (optionalEmail?: string) => Promise<AuthSession>;
   saveTwinName: (twinName: string) => Promise<SaveTwinNameResult>;
   signOutAndResetSetup: () => Promise<void>;
   // Dual Discussion Mode
@@ -475,6 +476,8 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
   mindRef.current = mind;
   const byokConfigRef = useRef<ByokLlmConfig>(byokConfig);
   byokConfigRef.current = byokConfig;
+  const twinTrainingRef = useRef<TwinTrainingRecord[]>(twinTraining);
+  twinTrainingRef.current = twinTraining;
 
   // Platform API state
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(DEFAULT_PLATFORM_API_URL);
@@ -776,33 +779,57 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     [persistMind],
   );
 
+  const startStandaloneSession = useCallback(async (optionalEmail?: string): Promise<AuthSession> => {
+    const cleanEmail = (optionalEmail || '').trim().toLowerCase();
+    const npub = vaultIdentityRef.current.npub || `npub_local_${Date.now().toString(36)}`;
+    const accountId = npub.slice(0, 26);
+    const session: AuthSession = {
+      userId: accountId,
+      accountId,
+      email: cleanEmail,
+      verified: true,
+      twinName: mindRef.current.twinName || '',
+      twinNamed: false,
+      signedInAt: Date.now(),
+      source: 'standalone',
+    };
+    setSessionBearerToken(null);
+    authSessionRef.current = session;
+    setAuthSession(session);
+    await AsyncStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session)).catch(() => {});
+    return session;
+  }, []);
+
   const saveTwinName = useCallback(
     async (rawTwinName: string) => {
       const cleanName = rawTwinName.trim().slice(0, 24) || 'Nora';
       const currentSession = authSessionRef.current;
       const email = currentSession?.email || '';
+      const isStandalone = currentSession?.source === 'standalone';
       const res = await saveTwinNameRemote({
         email,
         twinName: cleanName,
         userId: currentSession?.accountId || currentSession?.userId,
         token: currentSession?.token,
         nostrPubkey: vaultIdentityRef.current.npub,
+        standalone: isStandalone,
       });
 
       if (!res.ok) {
         return res;
       }
 
+      const npubId = vaultIdentityRef.current.npub.slice(0, 26);
       const updatedSession: AuthSession = {
-        userId: currentSession?.userId || `usr_${Date.now().toString(36)}`,
-        accountId: currentSession?.accountId || currentSession?.userId,
+        userId: currentSession?.userId || npubId || `usr_${Date.now().toString(36)}`,
+        accountId: currentSession?.accountId || currentSession?.userId || npubId,
         email,
         token: currentSession?.token,
         verified: true,
         twinName: res.twinName,
         twinNamed: true,
         signedInAt: currentSession?.signedInAt || Date.now(),
-        source: 'api',
+        source: res.source === 'standalone' ? 'standalone' : 'api',
       };
       authSessionRef.current = updatedSession;
       setAuthSession(updatedSession);
@@ -820,7 +847,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
           lastSimilarityGain: `1:1 Twin "${res.twinName}" calibrated · ${similarityPct}%`,
           cognitivePair: buildCognitivePair(res.twinName, prev.role, prev.currentGoal, prev.bias, prev.tone),
           remembered: [
-            `Named 1:1 Twin: ${res.twinName} (${email})`,
+            `Named 1:1 Twin: ${res.twinName}${email ? ` (${email})` : ' (Standalone Nostr)'}`,
             ...prev.remembered.filter(l => !l.startsWith('Named 1:1 Twin:')),
           ].slice(0, 6),
         };
@@ -1039,9 +1066,9 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
               : buildersBackup;
 
       const builderInviteTargets = activeParticipants.filter(p => p.kind === 'builder');
-      const shouldAutoInvite = builderInviteTargets.length > 0;
 
-      // Compile real Scenario World Model W(q, t) in SQLite via POST /api/v1/rooms
+      // Compile real Scenario World Model W(q, t) in SQLite via POST /api/v1/rooms when server is reachable;
+      // in standalone mode (no server), room still opens cleanly with zero blocking errors.
       const roomRes = await createRoomRemote({
         accountId: authSessionRef.current?.accountId || authSessionRef.current?.userId || 'me',
         topic: params.topic,
@@ -1060,6 +1087,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
       });
 
       const resolvedRoomId = roomRes.roomId || params.roomId;
+      const shouldAutoInvite = builderInviteTargets.length > 0 && roomRes.ok;
 
       const defaultQuestions = params.suggestedQuestions?.length
         ? params.suggestedQuestions
@@ -1293,6 +1321,18 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
           : prev,
       );
 
+      const historyForLlm = current.turns.slice(-12).map(t => ({
+        role: (t.sender === 'you' ? 'user' : 'assistant') as 'user' | 'assistant',
+        speakerName: t.senderName,
+        content: t.text,
+      }));
+
+      const trainingForLlm = twinTrainingRef.current.slice(0, 6).map(tr => ({
+        topic: tr.topic,
+        yourConclusion: tr.yourConclusion,
+        twinConclusion: tr.twinConclusion,
+      }));
+
       const res = await sendChatTurnRemote({
         roomId: current.roomId,
         accountId: authSessionRef.current?.accountId || authSessionRef.current?.userId || 'me',
@@ -1300,6 +1340,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         speakerName: responder.name,
         speakerRole: responder.role,
         speakerBio,
+        twinName: mindRef.current.twinName || 'Nora',
         topic: current.topic,
         userMessage: userText,
         userName: authSessionRef.current?.email
@@ -1307,6 +1348,8 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
           : 'You',
         nostrEventId,
         byok: byokConfigRef.current,
+        history: historyForLlm,
+        trainingMemories: trainingForLlm,
       });
 
       if (!activeCallRef.current || activeCallRef.current.roomId !== current.roomId) return;
@@ -1904,6 +1947,7 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         authSession,
         requestEmailCode,
         verifyEmailSession,
+        startStandaloneSession,
         saveTwinName,
         signOutAndResetSetup,
         discussionMode,

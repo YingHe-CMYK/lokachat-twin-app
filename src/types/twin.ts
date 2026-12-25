@@ -13,7 +13,7 @@ export interface AuthSession {
   twinName: string;
   twinNamed: boolean;
   signedInAt: number;
-  source: 'api' | 'local';
+  source: 'api' | 'standalone' | 'local';
 }
 
 export type InviteChannelKey = 'email' | 'x' | 'linkedin';
@@ -73,7 +73,15 @@ export interface EmailInviteReceipt {
   error?: string;
 }
 
-export type ByokProvider = 'auto' | 'openai' | 'openai_compatible' | 'anthropic' | 'gemini' | 'ollama';
+export type ByokProvider =
+  | 'auto'
+  | 'openai'
+  | 'openrouter'
+  | 'deepseek'
+  | 'anthropic'
+  | 'gemini'
+  | 'ollama'
+  | 'openai_compatible';
 
 export interface ByokLlmConfig {
   provider: ByokProvider;

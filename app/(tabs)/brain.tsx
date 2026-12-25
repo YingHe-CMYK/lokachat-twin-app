@@ -40,6 +40,11 @@ import {
   verifyCommitmentRemote,
 } from '../../src/services/platformApi';
 import {
+  DIRECT_LLM_PRESETS,
+  hasDirectLlmConfigured,
+  testDirectLlmConnection,
+} from '../../src/services/directLlm';
+import {
   ByokProvider,
   TrustPassportData,
   TwinPermissionsActions,
@@ -52,9 +57,10 @@ import {
 
 type HubSection = 'profile' | 'passport' | 'authorizations' | 'training';
 
-const BYOK_PROVIDERS: { id: ByokProvider; label: string }[] = [
-  { id: 'auto', label: 'Auto' },
+const BYOK_PROVIDERS: { id: Exclude<ByokProvider, 'auto'>; label: string }[] = [
   { id: 'openai', label: 'OpenAI' },
+  { id: 'openrouter', label: 'OpenRouter' },
+  { id: 'deepseek', label: 'DeepSeek' },
   { id: 'anthropic', label: 'Anthropic' },
   { id: 'gemini', label: 'Gemini' },
   { id: 'ollama', label: 'Ollama' },
@@ -195,14 +201,19 @@ export default function TwinHubScreen() {
   const [sealingNote, setSealingNote] = useState(false);
 
   // BYOK LLM draft state
-  const [byokProvider, setByokProvider] = useState<ByokProvider>(byokConfig.provider);
+  const [byokProvider, setByokProvider] = useState<ByokProvider>(
+    byokConfig.provider === 'auto' ? 'openai' : byokConfig.provider,
+  );
   const [byokApiKey, setByokApiKey] = useState(byokConfig.apiKey);
   const [byokModel, setByokModel] = useState(byokConfig.model);
   const [byokBaseUrl, setByokBaseUrl] = useState(byokConfig.baseUrl);
   const [byokSavedNote, setByokSavedNote] = useState('');
+  const [testingByok, setTestingByok] = useState(false);
+  const [byokTestResult, setByokTestResult] = useState<{ ok: boolean; detail: string } | null>(null);
 
-  // Real SQLite Trust Passport state (zero fabricated defaults)
+  // Real Trust Passport state (SQLite when server online, on-device standalone ledger when offline — zero fabricated defaults)
   const [passport, setPassport] = useState<TrustPassportData | null>(null);
+  const [passportSource, setPassportSource] = useState<'api' | 'standalone'>('standalone');
   const [passportLoading, setPassportLoading] = useState(true);
   const [passportError, setPassportError] = useState('');
   const [counterpartyDraft, setCounterpartyDraft] = useState('');
@@ -213,8 +224,9 @@ export default function TwinHubScreen() {
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [passportFlash, setPassportFlash] = useState('');
 
-  // Real SQLite Twin Permissions state
+  // Real Twin Permissions state (SQLite or on-device standalone persistence)
   const [permissions, setPermissions] = useState<TwinPermissionsData | null>(null);
+  const [permsSource, setPermsSource] = useState<'api' | 'standalone'>('standalone');
   const [permsLoading, setPermsLoading] = useState(true);
   const [permsSaving, setPermsSaving] = useState(false);
   const [permsError, setPermsError] = useState('');
@@ -228,7 +240,7 @@ export default function TwinHubScreen() {
   }, [apiBaseUrl]);
 
   useEffect(() => {
-    setByokProvider(byokConfig.provider);
+    setByokProvider(byokConfig.provider === 'auto' ? 'openai' : byokConfig.provider);
     setByokApiKey(byokConfig.apiKey);
     setByokModel(byokConfig.model);
     setByokBaseUrl(byokConfig.baseUrl);
@@ -241,9 +253,10 @@ export default function TwinHubScreen() {
       const res = await fetchPassportRemote(accountId);
       if (res.ok && res.passport) {
         setPassport(res.passport);
+        setPassportSource(res.source || 'standalone');
       } else {
         setPassport(null);
-        setPassportError(res.error || 'Cannot load Trust Passport from backend SQLite ledger.');
+        setPassportError(res.error || 'Cannot load Trust Passport ledger.');
       }
     } finally {
       setPassportLoading(false);
@@ -257,9 +270,10 @@ export default function TwinHubScreen() {
       const res = await fetchTwinPermissionsRemote(accountId);
       if (res.ok && res.data) {
         setPermissions(res.data);
+        setPermsSource(res.source || 'standalone');
       } else {
         setPermissions(null);
-        setPermsError(res.error || 'Cannot load Twin permissions from backend SQLite.');
+        setPermsError(res.error || 'Cannot load Twin permissions.');
       }
     } finally {
       setPermsLoading(false);
@@ -287,29 +301,73 @@ export default function TwinHubScreen() {
     setTimeout(() => setNameSavedNote(''), 2000);
   };
 
-  const handleSaveByok = () => {
+  const handleSelectByokPreset = (presetId: Exclude<ByokProvider, 'auto'>) => {
     tapHaptic();
-    updateByokConfig({
+    const preset = DIRECT_LLM_PRESETS[presetId];
+    const allDefaultModels = new Set(Object.values(DIRECT_LLM_PRESETS).map(p => p.defaultModel));
+    const allDefaultBases = new Set(Object.values(DIRECT_LLM_PRESETS).map(p => p.baseUrl));
+    setByokProvider(presetId);
+    if (!byokModel.trim() || allDefaultModels.has(byokModel.trim())) {
+      setByokModel(preset.defaultModel);
+    }
+    if (!byokBaseUrl.trim() || allDefaultBases.has(byokBaseUrl.trim())) {
+      setByokBaseUrl(preset.baseUrl);
+    }
+    setByokTestResult(null);
+  };
+
+  const handleTestAndSaveByok = async () => {
+    tapHaptic();
+    const nextConfig = {
       provider: byokProvider,
       apiKey: byokApiKey.trim(),
       model: byokModel.trim(),
       baseUrl: byokBaseUrl.trim(),
-    });
-    setByokSavedNote('Saved for live /api/v1/chat/turn');
-    setTimeout(() => setByokSavedNote(''), 2400);
+    };
+    updateByokConfig(nextConfig);
+    setTestingByok(true);
+    setByokTestResult(null);
+    setByokSavedNote('');
+    try {
+      const probe = await testDirectLlmConnection(nextConfig);
+      setByokTestResult({ ok: probe.ok, detail: probe.detail });
+      if (probe.ok) {
+        setByokSavedNote(`Verified · ${probe.latencyMs}ms`);
+        setTimeout(() => setByokSavedNote(''), 3200);
+      }
+    } finally {
+      setTestingByok(false);
+    }
   };
 
   const handleSaveAndTestApi = async () => {
     setTestingApi(true);
     try {
       const health = await updateApiBaseUrl(platformUrlDraft);
-      if (health.ok) {
-        await Promise.all([
-          refreshIntegrations(),
-          loadPassportFromSqlite(),
-          loadPermissionsFromSqlite(),
-        ]);
+      await Promise.all([
+        refreshIntegrations(),
+        loadPassportFromSqlite(),
+        loadPermissionsFromSqlite(),
+      ]);
+      if (!health.ok) {
+        // Standalone mode active cleanly
       }
+    } finally {
+      setTestingApi(false);
+    }
+  };
+
+  const handleClearServerUrl = async () => {
+    tapHaptic();
+    setPlatformUrlDraft('');
+    setTestingApi(true);
+    try {
+      await updateApiBaseUrl('');
+      await Promise.all([
+        refreshIntegrations(),
+        loadPassportFromSqlite(),
+        loadPermissionsFromSqlite(),
+      ]);
     } finally {
       setTestingApi(false);
     }
@@ -389,7 +447,7 @@ export default function TwinHubScreen() {
     setVerifyingId(commitmentId);
     setPassportError('');
     try {
-      const res = await verifyCommitmentRemote(commitmentId, status);
+      const res = await verifyCommitmentRemote(commitmentId, status, accountId);
       if (res.ok && res.passport) {
         setPassport(res.passport);
         setPassportFlash(
@@ -507,7 +565,8 @@ export default function TwinHubScreen() {
           <View>
             <Text style={styles.title}>{mind.twinName || 'Nora'} · Twin Hub</Text>
             <Text style={styles.subtitle}>
-              1:1 AI Twin · Epoch #{vaultIdentity.keyEpoch} · {apiOnline ? 'SQLite Live' : 'Offline'}
+              1:1 AI Twin · Epoch #{vaultIdentity.keyEpoch} ·{' '}
+              {apiOnline ? 'Loka Server Live' : 'Standalone Direct Mode'}
             </Text>
           </View>
           <View style={styles.simPill}>
@@ -570,7 +629,9 @@ export default function TwinHubScreen() {
                   </Text>
                   <Text style={styles.overviewLabel}>Entrusted Limit</Text>
                   <Text style={styles.overviewMeta}>
-                    {passport ? `Tier ${passport.tier} · ${passport.fulfilled_count} done` : 'SQLite'}
+                    {passport
+                      ? `Tier ${passport.tier} · ${passport.fulfilled_count} done`
+                      : 'Loading'}
                   </Text>
                 </Pressable>
 
@@ -583,7 +644,7 @@ export default function TwinHubScreen() {
                   </Text>
                   <Text style={styles.overviewLabel}>Authorizations</Text>
                   <Text style={styles.overviewMeta}>
-                    {permissions ? `${activeScopeCount} scope · ${activeActionCount} act` : 'SQLite'}
+                    {permissions ? `${activeScopeCount} scope · ${activeActionCount} act` : 'Loading'}
                   </Text>
                 </Pressable>
 
@@ -664,7 +725,138 @@ export default function TwinHubScreen() {
                 </View>
               </View>
 
-              {/* Live System Integrations Probe (GET /api/v1/system/integrations) */}
+              {/* Standalone Direct BYOK LLM Configuration (Works without any backend server!) */}
+              <View style={styles.card}>
+                <View style={styles.cardHeaderRow}>
+                  <View style={styles.cardIconTitle}>
+                    <Cpu color={Colors.inkPrimary} size={16} strokeWidth={2} />
+                    <Text style={styles.cardTitle}>BYOK Live LLM API</Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.healthBadge,
+                      hasDirectLlmConfigured(byokConfig) ? styles.healthBadgeOn : styles.healthBadgeOff,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.healthBadgeText,
+                        hasDirectLlmConfigured(byokConfig) && styles.healthBadgeTextOn,
+                      ]}
+                    >
+                      {hasDirectLlmConfigured(byokConfig) ? 'DIRECT READY' : 'NOT SET'}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.helperNote}>
+                  Runs standalone directly from this device via native HTTPS (no Loka server
+                  required). Pick a provider, paste your API key, and tap Test &amp; Save.
+                </Text>
+
+                <Text style={styles.fieldLabel}>PROVIDER PRESET</Text>
+                <View style={styles.chipWrap}>
+                  {BYOK_PROVIDERS.map(p => {
+                    const active = byokProvider === p.id;
+                    return (
+                      <Pressable
+                        key={p.id}
+                        onPress={() => handleSelectByokPreset(p.id)}
+                        style={[styles.choiceChip, active && styles.choiceChipActive]}
+                      >
+                        <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
+                          {p.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <Text style={styles.fieldLabel}>API KEY (STORED ON-DEVICE ONLY)</Text>
+                <TextInput
+                  value={byokApiKey}
+                  onChangeText={val => {
+                    setByokApiKey(val);
+                    setByokTestResult(null);
+                  }}
+                  placeholder={
+                    byokProvider !== 'auto'
+                      ? DIRECT_LLM_PRESETS[byokProvider].keyPlaceholder
+                      : 'sk-… / sk-or-… / sk-ant-… / AIza…'
+                  }
+                  placeholderTextColor={Colors.inkTertiary}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.textInputFull}
+                />
+
+                <Text style={styles.fieldLabel}>MODEL</Text>
+                <TextInput
+                  value={byokModel}
+                  onChangeText={setByokModel}
+                  placeholder={
+                    byokProvider !== 'auto'
+                      ? DIRECT_LLM_PRESETS[byokProvider].defaultModel
+                      : 'gpt-4o-mini'
+                  }
+                  placeholderTextColor={Colors.inkTertiary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.textInputFull}
+                />
+
+                <Text style={styles.fieldLabel}>BASE URL</Text>
+                <TextInput
+                  value={byokBaseUrl}
+                  onChangeText={setByokBaseUrl}
+                  placeholder={
+                    byokProvider !== 'auto'
+                      ? DIRECT_LLM_PRESETS[byokProvider].baseUrl
+                      : 'https://api.openai.com/v1'
+                  }
+                  placeholderTextColor={Colors.inkTertiary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.textInputFull}
+                />
+
+                <Pressable
+                  onPress={handleTestAndSaveByok}
+                  disabled={testingByok}
+                  style={({ pressed }) => [styles.primaryBtnFull, pressed && styles.pressed]}
+                >
+                  {testingByok ? (
+                    <ActivityIndicator size="small" color={Colors.ctaInk} />
+                  ) : (
+                    <CheckCircle2 color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                  )}
+                  <Text style={styles.primaryBtnText}>
+                    {testingByok
+                      ? 'Testing Live Connection…'
+                      : byokSavedNote || 'Test & Save API Key'}
+                  </Text>
+                </Pressable>
+
+                {byokTestResult ? (
+                  <View
+                    style={byokTestResult.ok ? styles.flashBox : styles.errorBox}
+                  >
+                    {byokTestResult.ok ? (
+                      <CheckCircle2 color={Colors.signalLive} size={14} strokeWidth={2.2} />
+                    ) : (
+                      <AlertCircle color={Colors.signalDanger} size={14} strokeWidth={2.2} />
+                    )}
+                    <Text
+                      style={byokTestResult.ok ? styles.flashText : styles.errorText}
+                    >
+                      {byokTestResult.detail}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              {/* Live System Integrations Probe (Standalone-aware) */}
               <View style={styles.card}>
                 <View style={styles.cardHeaderRow}>
                   <View style={styles.cardIconTitle}>
@@ -673,7 +865,7 @@ export default function TwinHubScreen() {
                       size={15}
                       strokeWidth={2}
                     />
-                    <Text style={styles.cardTitle}>Live System Integrations</Text>
+                    <Text style={styles.cardTitle}>Runtime &amp; Integrations</Text>
                   </View>
                   <Pressable
                     onPress={handleRefreshIntegrations}
@@ -689,10 +881,8 @@ export default function TwinHubScreen() {
                 {integrations ? (
                   <View style={styles.rulesList}>
                     <View style={styles.ruleRow}>
-                      <Text style={styles.ruleKey}>Database</Text>
-                      <Text style={styles.ruleValLive}>
-                        {integrations.database.engine} ({integrations.database.journal_mode})
-                      </Text>
+                      <Text style={styles.ruleKey}>Runtime Mode</Text>
+                      <Text style={styles.ruleValLive}>Loka Server ({integrations.database.engine})</Text>
                     </View>
                     <View style={styles.ruleRow}>
                       <Text style={styles.ruleKey}>World Compiler W(q,t)</Text>
@@ -701,18 +891,18 @@ export default function TwinHubScreen() {
                       </Text>
                     </View>
                     <View style={styles.ruleRow}>
-                      <Text style={styles.ruleKey}>Live LLM Gateway</Text>
+                      <Text style={styles.ruleKey}>Live LLM</Text>
                       <Text
                         style={
-                          integrations.llm.configured || Boolean(byokConfig.apiKey.trim())
+                          integrations.llm.configured || hasDirectLlmConfigured(byokConfig)
                             ? styles.ruleValLive
                             : styles.ruleValMuted
                         }
                       >
                         {integrations.llm.configured
                           ? `${integrations.llm.active_provider} (${integrations.llm.available_models[0] || 'ready'})`
-                          : byokConfig.apiKey.trim()
-                            ? `BYOK (${byokConfig.provider})`
+                          : hasDirectLlmConfigured(byokConfig)
+                            ? `Direct BYOK (${byokConfig.provider})`
                             : 'Not configured'}
                       </Text>
                     </View>
@@ -728,105 +918,37 @@ export default function TwinHubScreen() {
                           : 'Not configured (dev/queued)'}
                       </Text>
                     </View>
-                    <View style={styles.ruleRow}>
-                      <Text style={styles.ruleKey}>WebRTC Signaling</Text>
-                      <Text style={styles.ruleValLive}>{integrations.webrtc_signaling.mode}</Text>
-                    </View>
-                    <View style={styles.ruleRow}>
-                      <Text style={styles.ruleKey}>Nostr Relays</Text>
-                      <Text style={styles.ruleVal} numberOfLines={1}>
-                        {integrations.nostr_relays.length} active
-                      </Text>
-                    </View>
                   </View>
                 ) : (
-                  <View style={styles.errorBox}>
-                    <AlertCircle color={Colors.signalDanger} size={14} strokeWidth={2.2} />
-                    <Text style={styles.errorText}>
-                      Cannot reach {apiBaseUrl}/api/v1/system/integrations
-                    </Text>
+                  <View style={styles.rulesList}>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>Runtime Mode</Text>
+                      <Text style={styles.ruleValLive}>Standalone (On-Device Direct API)</Text>
+                    </View>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>Direct LLM API</Text>
+                      <Text
+                        style={
+                          hasDirectLlmConfigured(byokConfig)
+                            ? styles.ruleValLive
+                            : styles.ruleValMuted
+                        }
+                      >
+                        {hasDirectLlmConfigured(byokConfig)
+                          ? `${byokConfig.provider} · ${byokConfig.model || 'default'}`
+                          : 'Enter API key above'}
+                      </Text>
+                    </View>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>Ledger &amp; Permissions</Text>
+                      <Text style={styles.ruleValLive}>Local AsyncStorage (SHA-256)</Text>
+                    </View>
+                    <View style={styles.ruleRow}>
+                      <Text style={styles.ruleKey}>Nostr E2EE Vault</Text>
+                      <Text style={styles.ruleValLive}>Active · Epoch #{vaultIdentity.keyEpoch}</Text>
+                    </View>
                   </View>
                 )}
-              </View>
-
-              {/* Mobile BYOK LLM Configuration (Forwarded to POST /api/v1/chat/turn) */}
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <View style={styles.cardIconTitle}>
-                    <Cpu color={Colors.inkPrimary} size={16} strokeWidth={2} />
-                    <Text style={styles.cardTitle}>BYOK Live LLM Config</Text>
-                  </View>
-                  <View style={styles.epochBadge}>
-                    <Text style={styles.epochText}>EPHEMERAL</Text>
-                  </View>
-                </View>
-
-                <Text style={styles.helperNote}>
-                  Forwarded per turn to POST /api/v1/chat/turn (never logged or stored on server).
-                  Leave blank to use backend env keys or local Ollama.
-                </Text>
-
-                <Text style={styles.fieldLabel}>PROVIDER</Text>
-                <View style={styles.chipWrap}>
-                  {BYOK_PROVIDERS.map(p => {
-                    const active = byokProvider === p.id;
-                    return (
-                      <Pressable
-                        key={p.id}
-                        onPress={() => setByokProvider(p.id)}
-                        style={[styles.choiceChip, active && styles.choiceChipActive]}
-                      >
-                        <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
-                          {p.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-
-                <Text style={styles.fieldLabel}>API KEY (STORED ON-DEVICE ONLY)</Text>
-                <TextInput
-                  value={byokApiKey}
-                  onChangeText={setByokApiKey}
-                  placeholder="sk-… / sk-ant-… / AIza… (empty for Ollama)"
-                  placeholderTextColor={Colors.inkTertiary}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={styles.textInputFull}
-                />
-
-                <Text style={styles.fieldLabel}>MODEL (OPTIONAL)</Text>
-                <TextInput
-                  value={byokModel}
-                  onChangeText={setByokModel}
-                  placeholder="gpt-4o-mini / claude-3-5-sonnet-latest / gemini-2.5-flash"
-                  placeholderTextColor={Colors.inkTertiary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={styles.textInputFull}
-                />
-
-                <Text style={styles.fieldLabel}>CUSTOM BASE URL (OPTIONAL)</Text>
-                <TextInput
-                  value={byokBaseUrl}
-                  onChangeText={setByokBaseUrl}
-                  placeholder="http://127.0.0.1:11434 or https://api.openai.com/v1"
-                  placeholderTextColor={Colors.inkTertiary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={styles.textInputFull}
-                />
-
-                <Pressable
-                  onPress={handleSaveByok}
-                  style={({ pressed }) => [styles.primaryBtnFull, pressed && styles.pressed]}
-                >
-                  <CheckCircle2 color={Colors.ctaInk} size={15} strokeWidth={2.2} />
-                  <Text style={styles.primaryBtnText}>
-                    {byokSavedNote || 'Save BYOK LLM Settings'}
-                  </Text>
-                </Pressable>
               </View>
 
               {/* Account Email, User ID & Sovereign Nostr Public Key */}
@@ -888,10 +1010,10 @@ export default function TwinHubScreen() {
                 </View>
               </View>
 
-              {/* Backend Base URL & Sign Out */}
+              {/* Optional Loka Server URL & Sign Out */}
               <View style={styles.card}>
                 <View style={styles.cardHeaderRow}>
-                  <Text style={styles.eyebrow}>PLATFORM BACKEND ENDPOINT</Text>
+                  <Text style={styles.eyebrow}>LOKA SERVER URL (OPTIONAL)</Text>
                   <View
                     style={[
                       styles.healthBadge,
@@ -904,16 +1026,21 @@ export default function TwinHubScreen() {
                         apiOnline && styles.healthBadgeTextOn,
                       ]}
                     >
-                      {apiOnline ? 'ONLINE' : 'OFFLINE'}
+                      {apiOnline ? 'SYNCED' : 'STANDALONE'}
                     </Text>
                   </View>
                 </View>
+
+                <Text style={styles.helperNote}>
+                  Leave empty to run 100% standalone. Connect a Loka Server to sync SQLite WAL
+                  ledgers and compile server-side W(q,t) manifests.
+                </Text>
 
                 <View style={styles.inlineInputRow}>
                   <TextInput
                     value={platformUrlDraft}
                     onChangeText={setPlatformUrlDraft}
-                    placeholder="http://127.0.0.1:8000"
+                    placeholder="Optional: http://127.0.0.1:8000"
                     placeholderTextColor={Colors.inkTertiary}
                     style={styles.textInput}
                     autoCapitalize="none"
@@ -926,14 +1053,24 @@ export default function TwinHubScreen() {
                     {testingApi ? (
                       <ActivityIndicator size="small" color={Colors.ctaInk} />
                     ) : (
-                      <Text style={styles.smallPrimaryText}>Ping</Text>
+                      <Text style={styles.smallPrimaryText}>Save</Text>
                     )}
                   </Pressable>
                 </View>
 
+                {platformUrlDraft.trim() ? (
+                  <Pressable
+                    onPress={handleClearServerUrl}
+                    style={({ pressed }) => [styles.outlineBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.outlineBtnText}>Clear URL · Pure Standalone Mode</Text>
+                  </Pressable>
+                ) : null}
+
                 {apiHealth ? (
                   <Text style={styles.helperNote}>
-                    {apiHealth.baseUrl} · {apiHealth.statusText}
+                    {apiHealth.baseUrl ? `${apiHealth.baseUrl} · ` : ''}
+                    {apiHealth.statusText}
                   </Text>
                 ) : null}
 
@@ -1068,7 +1205,10 @@ export default function TwinHubScreen() {
               {passport ? (
                 <View style={styles.card}>
                   <View style={styles.cardHeaderRow}>
-                    <Text style={styles.eyebrow}>RECORD PASSPORT · SQLITE VERIFIED</Text>
+                    <Text style={styles.eyebrow}>
+                      RECORD PASSPORT ·{' '}
+                      {passportSource === 'api' ? 'SQLITE VERIFIED' : 'ON-DEVICE LEDGER'}
+                    </Text>
                     <Text style={styles.hintText}>
                       #{passport.chain_head_hash.slice(0, 10)}
                     </Text>
@@ -1130,7 +1270,9 @@ export default function TwinHubScreen() {
               <View style={styles.card}>
                 <View style={styles.cardHeaderRow}>
                   <Text style={styles.eyebrow}>NEW VERIFIABLE COMMITMENT</Text>
-                  <Text style={styles.hintText}>POST /api/v1/passport/commitments</Text>
+                  <Text style={styles.hintText}>
+                    {passportSource === 'api' ? 'SQLite WAL' : 'On-Device SHA-256'}
+                  </Text>
                 </View>
 
                 <TextInput
@@ -1309,11 +1451,13 @@ export default function TwinHubScreen() {
                       ? 'Loading…'
                       : permsSaving
                         ? 'Saving…'
-                        : `${activeScopeCount}/5 · SQLite`}
+                        : `${activeScopeCount}/5 · ${permsSource === 'api' ? 'SQLite' : 'On-Device'}`}
                   </Text>
                 </View>
                 <Text style={styles.helperNote}>
-                  Persisted directly in SQLite via GET/PUT /api/v1/twin/permissions.
+                  {permsSource === 'api'
+                    ? 'Persisted directly in SQLite via GET/PUT /api/v1/twin/permissions.'
+                    : 'Persisted locally on-device (Standalone). Auto-syncs when a Loka Server URL is connected.'}
                   {permissions?.updated_at ? ` Last updated: ${permissions.updated_at.slice(0, 19)}` : ''}
                 </Text>
 

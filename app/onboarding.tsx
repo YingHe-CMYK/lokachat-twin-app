@@ -43,6 +43,7 @@ export default function OnboardingScreen() {
     vaultIdentity,
     requestEmailCode,
     verifyEmailSession,
+    startStandaloneSession,
     saveTwinName,
   } = useTwin();
 
@@ -74,7 +75,13 @@ export default function OnboardingScreen() {
   }, [authSession?.email, authSession?.twinNamed, authSession?.verified]);
 
   const displayName = twinName.trim() || 'Nora';
-  const displayEmail = (authSession?.email || email || 'founder@loka.chat').trim().toLowerCase();
+  const isStandaloneSession = authSession?.source === 'standalone';
+  const displayEmail = (authSession?.email || email || '').trim().toLowerCase();
+  const nameplateSubtitle = isStandaloneSession
+    ? `Local Nostr Identity · Standalone (${vaultIdentity.npub.slice(0, 14)}…)`
+    : displayEmail
+      ? `Paired with ${displayEmail}`
+      : 'Local Nostr Identity · Standalone';
 
   const tapHaptic = () => {
     if (Platform.OS !== 'web') {
@@ -141,6 +148,14 @@ export default function OnboardingScreen() {
     }
   };
 
+  const handleStartStandalone = async () => {
+    setErrorMsg('');
+    setStep2Error('');
+    tapHaptic();
+    await startStandaloneSession(email);
+    setStep(2);
+  };
+
   const handleSaveTwin = async () => {
     if (savingTwin) return;
     setStep2Error('');
@@ -168,7 +183,7 @@ export default function OnboardingScreen() {
             <View style={styles.statusChip}>
               <View style={[styles.liveDot, !apiOnline && styles.liveDotMuted]} />
               <Text style={styles.statusChipText}>
-                {apiOnline ? 'API Live' : 'Backend Offline'}
+                {apiOnline ? 'API Live' : 'Standalone Ready'}
               </Text>
             </View>
           </View>
@@ -344,6 +359,30 @@ export default function OnboardingScreen() {
                       <Text style={styles.errorText}>{errorMsg}</Text>
                     </View>
                   ) : null}
+
+                  {/* Zero-Block Standalone Entry (Local Nostr Identity — never fabricates OTP) */}
+                  <View style={styles.standaloneBlock}>
+                    <View style={styles.orRow}>
+                      <View style={styles.orLine} />
+                      <Text style={styles.orLabel}>OR RUN WITHOUT SERVER</Text>
+                      <View style={styles.orLine} />
+                    </View>
+
+                    <Pressable
+                      onPress={handleStartStandalone}
+                      style={({ pressed }) => [styles.ceramicBtn, pressed && styles.btnPressed]}
+                    >
+                      <ShieldCheck color={Colors.inkPrimary} size={15} strokeWidth={2.1} />
+                      <Text style={styles.ceramicBtnText}>
+                        Start Standalone (Local Nostr Identity)
+                      </Text>
+                    </Pressable>
+
+                    <Text style={styles.standaloneHint}>
+                      Generates your on-device Nostr keypair immediately. Connect your own LLM API
+                      key (OpenAI, OpenRouter, DeepSeek, Anthropic, Gemini, or Ollama) in Twin Hub.
+                    </Text>
+                  </View>
                 </View>
 
                 {/* Sovereign Key Footnote */}
@@ -352,11 +391,6 @@ export default function OnboardingScreen() {
                   <Text style={styles.securityNoteText}>
                     E2EE Identity ready · Epoch #{vaultIdentity.keyEpoch} · {vaultIdentity.cipherName}
                   </Text>
-                  {step2Error ? (
-                    <View style={styles.errorBox}>
-                      <Text style={styles.errorText}>{step2Error}</Text>
-                    </View>
-                  ) : null}
                 </View>
               </View>
             ) : null}
@@ -393,7 +427,7 @@ export default function OnboardingScreen() {
                       </Text>
                       <Text style={styles.nameplateTagline}>This is your 1:1 AI Twin</Text>
                       <Text style={styles.nameplateEmail} numberOfLines={1}>
-                        Paired with {displayEmail}
+                        {nameplateSubtitle}
                       </Text>
                     </View>
                   </View>
@@ -937,5 +971,32 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '700',
     color: Colors.inkPrimary,
+  },
+  standaloneBlock: {
+    marginTop: 6,
+    gap: 10,
+  },
+  orRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginVertical: 2,
+  },
+  orLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: Colors.borderSubtle,
+  },
+  orLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: Colors.inkTertiary,
+  },
+  standaloneHint: {
+    fontSize: 11.5,
+    lineHeight: 16.5,
+    color: Colors.inkSecondary,
+    textAlign: 'center',
   },
 });
