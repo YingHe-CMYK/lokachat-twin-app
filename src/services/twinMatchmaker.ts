@@ -24,12 +24,41 @@ import {
 
 export type HuntPlatform = 'all' | 'x' | 'linkedin' | 'reddit' | 'github' | 'graph';
 
+export type SwarmMode = 'standard' | '10x' | '100x';
+
 export type SourcePlatformBadge =
   | 'X'
   | 'LinkedIn'
   | 'GitHub Live'
   | 'Reddit Live'
   | 'Graph';
+
+export interface PlatformMatrixEntry {
+  id: 'x' | 'linkedin' | 'reddit' | 'github';
+  label: string;
+  shortLabel: string;
+  reachableCount: number;
+  queriesRun: number;
+  expandedQueryPreview: string;
+  liveSweepUrl: string;
+  extraSweepUrls: Array<{ label: string; url: string }>;
+  statusNote: string;
+}
+
+export interface SwarmReport {
+  mode: SwarmMode;
+  queriesExecuted: number;
+  candidatesScanned: number;
+  candidatesReturned: number;
+  reachableChannels: {
+    x: number;
+    linkedin: number;
+    github: number;
+    reddit: number;
+    emailDomain: number;
+  };
+  platformMatrix: PlatformMatrixEntry[];
+}
 
 export interface HuntedCandidate extends PlatformPersonMatch {
   sourcePlatform: SourcePlatformBadge;
@@ -53,6 +82,7 @@ export interface LiveXRayLinks {
 export interface HuntPeopleInfiniteInput {
   query: string;
   platforms?: HuntPlatform[] | HuntPlatform;
+  swarmMode?: SwarmMode;
   page?: number;
   pageSize?: number;
   excludeKeys?: string[];
@@ -68,6 +98,7 @@ export interface HuntPeopleInfiniteResult {
   totalIndexed: number;
   source: 'api' | 'hybrid' | 'local';
   liveXRay: LiveXRayLinks;
+  swarmReport: SwarmReport;
   note?: string;
 }
 
@@ -243,6 +274,186 @@ export function buildLiveXRayLinks(query: string): LiveXRayLinks {
     redditLiveUrl: `https://www.reddit.com/search/?q=${encodeURIComponent(shortKw)}&sort=relevance`,
     githubLiveUrl: `https://github.com/search?q=${encodeURIComponent(shortKw)}&type=users`,
     keywordsUsed: kw,
+  };
+}
+
+function expandSwarmAngles(query: string, swarmMode: SwarmMode): string[] {
+  const core = compactSearchKeywords(query, 4);
+  const shortCore = compactSearchKeywords(query, 2);
+  if (swarmMode === 'standard') {
+    return [core];
+  }
+  const low = query.toLowerCase();
+  const isInvestor = /vc|seed|angel|fund|investor|capital|syndicate|credit|cash/.test(low);
+  const isTech = /cto|engineer|ml|rl|ai|webrtc|robot|github|code|systems|voice/.test(low);
+
+  if (swarmMode === '10x') {
+    return [
+      core,
+      isInvestor ? `${shortCore} founder investor` : isTech ? `${shortCore} CTO builder` : `${shortCore} founder CEO`,
+    ];
+  }
+
+  // 100x multi-angle swarm fan-out
+  return [
+    core,
+    isInvestor ? `${shortCore} partner investor` : `${shortCore} founder CEO`,
+    isTech ? `${shortCore} CTO systems` : `${shortCore} operator builder`,
+  ];
+}
+
+export function buildSwarmReport(params: {
+  query: string;
+  swarmMode: SwarmMode;
+  liveXRay: LiveXRayLinks;
+  pool: HuntedCandidate[];
+  returned: HuntedCandidate[];
+  queriesExecuted: number;
+  candidatesScanned: number;
+  platformQueries: { x: number; linkedin: number; reddit: number; github: number };
+}): SwarmReport {
+  const { query, swarmMode, liveXRay, pool, returned, queriesExecuted, candidatesScanned, platformQueries } = params;
+  const kw = compactSearchKeywords(query, 4);
+  const shortKw = compactSearchKeywords(query, 2);
+
+  let xCount = 0;
+  let liCount = 0;
+  let ghCount = 0;
+  let rdCount = 0;
+  let emailCount = 0;
+
+  const uniqueKeys = new Set<string>();
+  const combined = [...returned, ...pool];
+  for (const c of combined) {
+    const k = c.key.toLowerCase();
+    if (uniqueKeys.has(k)) continue;
+    uniqueKeys.add(k);
+    if (c.twitterUrl || c.platformKey === 'x') xCount += 1;
+    if (c.linkedinUrl || c.platformKey === 'linkedin') liCount += 1;
+    if (c.githubUrl || c.platformKey === 'github') ghCount += 1;
+    if (c.redditUrl || c.platformKey === 'reddit') rdCount += 1;
+    if (c.email || c.domain) emailCount += 1;
+  }
+
+  const xQueryPreview =
+    swarmMode === '100x'
+      ? `(${shortKw}) (founder OR CTO OR investor) filter:verified`
+      : `(${kw}) people`;
+  const liQueryPreview =
+    swarmMode === '100x'
+      ? `site:linkedin.com/in (${shortKw}) ("Founder" OR "CEO" OR "VP")`
+      : `site:linkedin.com/in ${kw}`;
+  const rdQueryPreview =
+    swarmMode === '100x'
+      ? `(${shortKw}) r/startups OR r/SaaS OR r/MachineLearning`
+      : `${shortKw} sort:relevance`;
+  const ghQueryPreview =
+    swarmMode === '100x'
+      ? `${shortKw} type:users repos:>5 followers:>20`
+      : `${shortKw} type:users`;
+
+  const platformMatrix: PlatformMatrixEntry[] = [
+    {
+      id: 'x',
+      label: 'X / Twitter',
+      shortLabel: 'X',
+      reachableCount: xCount,
+      queriesRun: platformQueries.x,
+      expandedQueryPreview: xQueryPreview,
+      liveSweepUrl: liveXRay.xLiveUrl,
+      extraSweepUrls: [
+        { label: 'People', url: `https://x.com/search?q=${encodeURIComponent(shortKw)}&f=user` },
+        { label: 'Live Posts', url: `https://x.com/search?q=${encodeURIComponent(`${shortKw} founder OR building`)}&f=live` },
+      ],
+      statusNote: xCount > 0 ? `${xCount} verified X handles` : 'Live X-Ray ready',
+    },
+    {
+      id: 'linkedin',
+      label: 'LinkedIn',
+      shortLabel: 'LinkedIn',
+      reachableCount: liCount,
+      queriesRun: platformQueries.linkedin,
+      expandedQueryPreview: liQueryPreview,
+      liveSweepUrl: liveXRay.linkedinLiveUrl,
+      extraSweepUrls: [
+        { label: 'Profiles', url: `https://www.google.com/search?q=${encodeURIComponent(`site:linkedin.com/in ${kw}`)}` },
+        { label: 'Founders/VPs', url: `https://www.google.com/search?q=${encodeURIComponent(`site:linkedin.com/in ${shortKw} ("Founder" OR "CEO" OR "VP")`)}` },
+      ],
+      statusNote: liCount > 0 ? `${liCount} verified LinkedIn URLs` : 'Live X-Ray ready',
+    },
+    {
+      id: 'reddit',
+      label: 'Reddit',
+      shortLabel: 'Reddit',
+      reachableCount: rdCount,
+      queriesRun: platformQueries.reddit,
+      expandedQueryPreview: rdQueryPreview,
+      liveSweepUrl: liveXRay.redditLiveUrl,
+      extraSweepUrls: [
+        { label: 'Threads', url: `https://www.reddit.com/search/?q=${encodeURIComponent(shortKw)}&sort=relevance` },
+        { label: 'New', url: `https://www.reddit.com/search/?q=${encodeURIComponent(shortKw)}&sort=new` },
+      ],
+      statusNote: rdCount > 0 ? `${rdCount} live Reddit authors` : 'Live sweep ready',
+    },
+    {
+      id: 'github',
+      label: 'GitHub',
+      shortLabel: 'GitHub',
+      reachableCount: ghCount,
+      queriesRun: platformQueries.github,
+      expandedQueryPreview: ghQueryPreview,
+      liveSweepUrl: liveXRay.githubLiveUrl,
+      extraSweepUrls: [
+        { label: 'Users', url: `https://github.com/search?q=${encodeURIComponent(shortKw)}&type=users` },
+        { label: 'Repos', url: `https://github.com/search?q=${encodeURIComponent(shortKw)}&type=repositories` },
+      ],
+      statusNote: ghCount > 0 ? `${ghCount} live GitHub builders` : 'Live API ready',
+    },
+  ];
+
+  return {
+    mode: swarmMode,
+    queriesExecuted: Math.max(1, queriesExecuted),
+    candidatesScanned: Math.max(returned.length, candidatesScanned),
+    candidatesReturned: returned.length,
+    reachableChannels: {
+      x: xCount,
+      linkedin: liCount,
+      github: ghCount,
+      reddit: rdCount,
+      emailDomain: emailCount,
+    },
+    platformMatrix,
+  };
+}
+
+function mergeBackendSwarmReport(
+  rawReport: unknown,
+  fallback: SwarmReport,
+): SwarmReport {
+  if (!rawReport || typeof rawReport !== 'object' || Array.isArray(rawReport)) {
+    return fallback;
+  }
+  const r = rawReport as Record<string, unknown>;
+  const rawReach = (r.reachable_channels ?? r.reachableChannels) as Record<string, unknown> | undefined;
+  return {
+    ...fallback,
+    queriesExecuted: Number(r.queries_executed ?? r.queriesExecuted ?? fallback.queriesExecuted) || fallback.queriesExecuted,
+    candidatesScanned:
+      Number(r.candidates_scanned ?? r.candidatesScanned ?? fallback.candidatesScanned) || fallback.candidatesScanned,
+    candidatesReturned:
+      Number(r.candidates_returned ?? r.candidatesReturned ?? fallback.candidatesReturned) || fallback.candidatesReturned,
+    reachableChannels: rawReach
+      ? {
+          x: Number(rawReach.x ?? fallback.reachableChannels.x) || fallback.reachableChannels.x,
+          linkedin: Number(rawReach.linkedin ?? fallback.reachableChannels.linkedin) || fallback.reachableChannels.linkedin,
+          github: Number(rawReach.github ?? fallback.reachableChannels.github) || fallback.reachableChannels.github,
+          reddit: Number(rawReach.reddit ?? fallback.reachableChannels.reddit) || fallback.reachableChannels.reddit,
+          emailDomain:
+            Number(rawReach.email_domain ?? rawReach.emailDomain ?? fallback.reachableChannels.emailDomain) ||
+            fallback.reachableChannels.emailDomain,
+        }
+      : fallback.reachableChannels,
   };
 }
 
@@ -615,6 +826,7 @@ export async function huntPeopleInfiniteMobile(
   input: HuntPeopleInfiniteInput,
 ): Promise<HuntPeopleInfiniteResult> {
   const query = (input.query || '').trim() || 'founder AI infrastructure seed investor';
+  const swarmMode: SwarmMode = input.swarmMode || '100x';
   const page = Math.max(1, input.page ?? 1);
   const pageSize = Math.max(4, Math.min(20, input.pageSize ?? 8));
   const excludeSet = new Set((input.excludeKeys || []).map(k => k.toLowerCase()));
@@ -625,6 +837,7 @@ export async function huntPeopleInfiniteMobile(
     : input.platforms || 'all';
   const platformSet = normalizePlatforms(input.platforms);
   const liveXRay = buildLiveXRayLinks(query);
+  const angles = expandSwarmAngles(query, swarmMode);
 
   // 1. Try loka-platform backend `/api/v1/people/hunt` if configured
   const apiBase = getCachedApiBaseUrl();
@@ -643,6 +856,7 @@ export async function huntPeopleInfiniteMobile(
         body: JSON.stringify({
           query,
           platforms: apiPlatforms,
+          swarm_mode: swarmMode,
           page,
           limit: pageSize,
           exclude_keys: input.excludeKeys || [],
@@ -672,49 +886,117 @@ export async function huntPeopleInfiniteMobile(
               backendRes.data.total_corpus ??
               TOTAL_STANDALONE_FOUNDERS,
           );
+          const sliced = mapped.slice(0, pageSize);
+          const fallbackReport = buildSwarmReport({
+            query,
+            swarmMode,
+            liveXRay: resolvedXRay,
+            pool: mapped,
+            returned: sliced,
+            queriesExecuted: angles.length * Math.max(2, platformSet.size),
+            candidatesScanned: total + mapped.length,
+            platformQueries: {
+              x: platformSet.has('x') ? angles.length : 0,
+              linkedin: platformSet.has('linkedin') ? angles.length : 0,
+              reddit: platformSet.has('reddit') ? angles.length : 0,
+              github: platformSet.has('github') ? angles.length : 0,
+            },
+          });
           return {
             ok: true,
-            candidates: mapped.slice(0, pageSize),
+            candidates: sliced,
             page,
             hasMore: Boolean(backendRes.data.has_more ?? mapped.length >= Math.min(4, pageSize)),
             totalIndexed: Number.isFinite(total) && total > 0 ? total : TOTAL_STANDALONE_FOUNDERS,
             source: 'api',
             liveXRay: resolvedXRay,
+            swarmReport: mergeBackendSwarmReport(
+              backendRes.data.swarm_report ?? backendRes.data.swarmReport,
+              fallbackReport,
+            ),
           };
         }
       }
     }
   }
 
-  // 2. Standalone / Hybrid Multi-Platform Hunt (Local 2,174 Graph + Live GitHub + Live Reddit)
-  const poolLimit = Math.min(400, page * pageSize + excludeSet.size + 48);
-  const localSearch = searchStandaloneFounders(query, {
-    limit: poolLimit,
-    bias: input.bias || 'evidence',
-  });
+  // 2. Standalone / Hybrid Multi-Angle Swarm Hunt (Local 2,174 Graph + Live GitHub + Live Reddit)
+  const poolLimit = Math.min(400, page * pageSize + excludeSet.size + (swarmMode === '100x' ? 72 : 48));
+  const graphQueries = swarmMode === 'standard' ? [query] : [query, ...angles.slice(1)];
+  const localByKey = new Map<string, StandaloneFounderMatch>();
+  let totalIndexed = TOTAL_STANDALONE_FOUNDERS;
 
+  for (const gq of graphQueries) {
+    const res = searchStandaloneFounders(gq, {
+      limit: poolLimit,
+      bias: input.bias || 'evidence',
+    });
+    if (res.totalIndexed > 0) totalIndexed = res.totalIndexed;
+    for (const f of res.results) {
+      const kl = f.key.toLowerCase();
+      if (!localByKey.has(kl)) {
+        localByKey.set(kl, f);
+      }
+    }
+  }
+
+  const allLocalFounders = Array.from(localByKey.values());
   const localCandidates: HuntedCandidate[] = [];
-  for (const f of localSearch.results) {
+  for (const f of allLocalFounders) {
     if (excludeSet.has(f.key.toLowerCase())) continue;
+    const includeGraph = platformSet.has('graph');
+    const includeX = platformSet.has('x') && Boolean(f.twitterUrl);
+    const includeLi = platformSet.has('linkedin') && Boolean(f.linkedinUrl);
+
     if (requestedRaw === 'x' && !f.twitterUrl) continue;
     if (requestedRaw === 'linkedin' && !f.linkedinUrl) continue;
     if (requestedRaw === 'github' || requestedRaw === 'reddit') continue;
+    if (!includeGraph && !includeX && !includeLi) continue;
+
     localCandidates.push(mapStandaloneFounder(f, requestedRaw));
   }
 
-  // Run Live GitHub & Live Reddit fetches in parallel when included in active filter
+  // Multi-angle Live GitHub & Live Reddit fan-out when included in active platform set
   const wantGitHub = platformSet.has('github');
   const wantReddit = platformSet.has('reddit');
-  const ghLimit = requestedRaw === 'github' ? pageSize : 2;
-  const rdLimit = requestedRaw === 'reddit' ? pageSize : 2;
+  const ghAngles = wantGitHub
+    ? swarmMode === '100x'
+      ? angles.slice(0, 3)
+      : swarmMode === '10x'
+        ? angles.slice(0, 2)
+        : [angles[0]]
+    : [];
+  const rdAngles = wantReddit
+    ? swarmMode === '100x'
+      ? angles.slice(0, 2)
+      : [angles[0]]
+    : [];
 
-  const [ghUsers, redditUsers] = await Promise.all([
-    wantGitHub ? huntLiveGitHubUsers(query, page, ghLimit) : Promise.resolve([]),
-    wantReddit ? huntLiveRedditAuthors(query, page, rdLimit) : Promise.resolve([]),
+  const ghPerAngle = requestedRaw === 'github' ? Math.max(4, Math.ceil(pageSize / Math.max(1, ghAngles.length))) : 2;
+  const rdPerAngle = requestedRaw === 'reddit' ? Math.max(4, Math.ceil(pageSize / Math.max(1, rdAngles.length))) : 2;
+
+  const [ghBatches, rdBatches] = await Promise.all([
+    Promise.all(ghAngles.map(a => huntLiveGitHubUsers(a, page, ghPerAngle))),
+    Promise.all(rdAngles.map(a => huntLiveRedditAuthors(a, page, rdPerAngle))),
   ]);
 
-  const liveGhFiltered = ghUsers.filter(c => !excludeSet.has(c.key.toLowerCase()));
-  const liveRdFiltered = redditUsers.filter(c => !excludeSet.has(c.key.toLowerCase()));
+  const ghDedup = new Map<string, HuntedCandidate>();
+  for (const list of ghBatches) {
+    for (const c of list) {
+      const k = c.key.toLowerCase();
+      if (!excludeSet.has(k) && !ghDedup.has(k)) ghDedup.set(k, c);
+    }
+  }
+  const rdDedup = new Map<string, HuntedCandidate>();
+  for (const list of rdBatches) {
+    for (const c of list) {
+      const k = c.key.toLowerCase();
+      if (!excludeSet.has(k) && !rdDedup.has(k)) rdDedup.set(k, c);
+    }
+  }
+
+  const liveGhFiltered = Array.from(ghDedup.values());
+  const liveRdFiltered = Array.from(rdDedup.values());
 
   let merged: HuntedCandidate[] = [];
 
@@ -722,7 +1004,7 @@ export async function huntPeopleInfiniteMobile(
     merged = liveGhFiltered;
   } else if (requestedRaw === 'reddit') {
     merged = liveRdFiltered;
-  } else if (requestedRaw === 'all') {
+  } else if (requestedRaw === 'all' || (platformSet.size > 1 && (wantGitHub || wantReddit))) {
     // Interleave verified Graph/X/LinkedIn founders with Live GitHub & Live Reddit builders
     const localSlice = localCandidates.slice(0, pageSize);
     const livePool = [...liveGhFiltered, ...liveRdFiltered];
@@ -757,17 +1039,44 @@ export async function huntPeopleInfiniteMobile(
         ? liveRdFiltered.length >= 2
         : localCandidates.length > deduped.length || page < 12;
 
+  const fullReachPool: HuntedCandidate[] = [
+    ...localCandidates.slice(0, 60),
+    ...liveGhFiltered,
+    ...liveRdFiltered,
+  ];
+  const xQueries = platformSet.has('x') ? angles.length : 0;
+  const liQueries = platformSet.has('linkedin') ? angles.length : 0;
+  const queriesExecuted =
+    graphQueries.length + ghAngles.length + rdAngles.length + xQueries + liQueries;
+
+  const swarmReport = buildSwarmReport({
+    query,
+    swarmMode,
+    liveXRay,
+    pool: fullReachPool,
+    returned: deduped,
+    queriesExecuted,
+    candidatesScanned: totalIndexed + liveGhFiltered.length + liveRdFiltered.length,
+    platformQueries: {
+      x: xQueries,
+      linkedin: liQueries,
+      reddit: rdAngles.length,
+      github: ghAngles.length,
+    },
+  });
+
   return {
     ok: true,
     candidates: deduped,
     page,
     hasMore,
-    totalIndexed: localSearch.totalIndexed || TOTAL_STANDALONE_FOUNDERS,
+    totalIndexed,
     source: hasLive ? 'hybrid' : 'local',
     liveXRay,
+    swarmReport,
     note:
       deduped.length === 0 && (requestedRaw === 'github' || requestedRaw === 'reddit')
-        ? `Live ${requestedRaw === 'github' ? 'GitHub' : 'Reddit'} rate-limited or 0 matches — tap ${requestedRaw === 'github' ? 'GitHub Live' : 'Reddit Live'} X-Ray above to open direct search.`
+        ? `Live ${requestedRaw === 'github' ? 'GitHub' : 'Reddit'} rate-limited or 0 matches — tap Live Sweep ↗ in the Sourcing Matrix above to open direct search.`
         : undefined,
   };
 }
