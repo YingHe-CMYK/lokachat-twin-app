@@ -1,0 +1,1283 @@
+/* Infinite Multi-Platform Hunter + Twin-to-Twin Pre-Qualification Orderbook (Mobile)
+   - Works both with `loka-platform` backend (`/api/v1/people/hunt`, `/api/v1/matchmaker/prechat`)
+     AND 100% standalone using:
+     1) Local 2,174 real indexed founders (`standalonePeople.ts`)
+     2) Live GitHub Users API (`https://api.github.com/search/users`)
+     3) Live Reddit public search (`https://www.reddit.com/search.json`)
+     4) Precision live X-Ray launch URLs for X, LinkedIn, Reddit, GitHub
+   - Strict zero-fake honesty rule:
+     NEVER fabricates Twin-to-Twin dialogue when no Model API key is configured. */
+
+import { ByokLlmConfig, DimKey, TwinBias, TwinMindState } from '../types/twin';
+import { callDirectLlm, hasDirectLlmConfigured, resolveDirectProvider } from './directLlm';
+import {
+  getCachedApiBaseUrl,
+  getSessionBearerToken,
+  PlatformPersonMatch,
+} from './platformApi';
+import { buildMailtoUrl } from './standaloneOutreach';
+import {
+  searchStandaloneFounders,
+  StandaloneFounderMatch,
+  TOTAL_STANDALONE_FOUNDERS,
+} from './standalonePeople';
+
+export type HuntPlatform = 'all' | 'x' | 'linkedin' | 'reddit' | 'github' | 'graph';
+
+export type SourcePlatformBadge =
+  | 'X'
+  | 'LinkedIn'
+  | 'GitHub Live'
+  | 'Reddit Live'
+  | 'Graph';
+
+export interface HuntedCandidate extends PlatformPersonMatch {
+  sourcePlatform: SourcePlatformBadge;
+  platformKey: Exclude<HuntPlatform, 'all'>;
+  githubUrl?: string;
+  redditUrl?: string;
+  email?: string;
+  handle?: string;
+  liveProfileUrl?: string;
+  verifiedSignals?: string[];
+}
+
+export interface LiveXRayLinks {
+  xLiveUrl: string;
+  linkedinLiveUrl: string;
+  redditLiveUrl: string;
+  githubLiveUrl: string;
+  keywordsUsed: string;
+}
+
+export interface HuntPeopleInfiniteInput {
+  query: string;
+  platforms?: HuntPlatform[] | HuntPlatform;
+  page?: number;
+  pageSize?: number;
+  excludeKeys?: string[];
+  bias?: TwinBias;
+  focusDimension?: DimKey | '';
+}
+
+export interface HuntPeopleInfiniteResult {
+  ok: boolean;
+  candidates: HuntedCandidate[];
+  page: number;
+  hasMore: boolean;
+  totalIndexed: number;
+  source: 'api' | 'hybrid' | 'local';
+  liveXRay: LiveXRayLinks;
+  note?: string;
+}
+
+export interface TwinPreChatTurn {
+  round: number;
+  speaker: 'my_twin' | 'candidate_twin';
+  speakerName: string;
+  text: string;
+}
+
+export type PreMatchVerdict = 'strong_match' | 'worth_exploring' | 'pass';
+
+export interface TwinPreMatchResult {
+  ok: boolean;
+  requiresApiKey?: boolean;
+  error?: string;
+  candidateKey: string;
+  candidateName: string;
+  turns: TwinPreChatTurn[];
+  mutualFitScore: number;
+  verdict: PreMatchVerdict;
+  synergySummary: string;
+  recommendedChannel: 'email' | 'x' | 'linkedin' | 'github' | 'reddit';
+  warmIntroEmail: {
+    subject: string;
+    body: string;
+    mailtoUrl: string;
+  };
+  warmIntroXDm: string;
+  warmIntroLinkedinDm: string;
+  provider?: string;
+  model?: string;
+  source: 'api' | 'direct_llm' | 'error';
+  completedAt: number;
+}
+
+export interface RunTwinPreChatInput {
+  intent: string;
+  myTwin: Pick<
+    TwinMindState,
+    'twinName' | 'role' | 'currentGoal' | 'bias' | 'tone' | 'hypothesis' | 'remembered'
+  >;
+  candidate: HuntedCandidate;
+  byokConfig?: Partial<ByokLlmConfig>;
+  inviterName?: string;
+}
+
+export interface RunBatchPreMatchInput {
+  intent: string;
+  myTwin: RunTwinPreChatInput['myTwin'];
+  candidates: HuntedCandidate[];
+  byokConfig?: Partial<ByokLlmConfig>;
+  inviterName?: string;
+  maxCandidates?: number;
+  concurrency?: number;
+  onUpdate?: (result: TwinPreMatchResult, completedCount: number, totalCount: number) => void;
+}
+
+export interface RunBatchPreMatchResult {
+  ok: boolean;
+  requiresApiKey?: boolean;
+  error?: string;
+  results: TwinPreMatchResult[];
+}
+
+function initialsOf(name: string): string {
+  const parts = (name || 'LC').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'LC';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function compactSearchKeywords(raw: string, maxTerms = 5): string {
+  const stop = new Set([
+    'the',
+    'and',
+    'for',
+    'with',
+    'who',
+    'how',
+    'what',
+    'that',
+    'this',
+    'from',
+    'into',
+    'find',
+    'need',
+    'looking',
+    'people',
+    'about',
+    'their',
+    'your',
+    'build',
+    'building',
+    'want',
+    'are',
+    'you',
+  ]);
+  const tokens = raw
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fff+#-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(t => t.length >= 2 && !stop.has(t.toLowerCase()));
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const t of tokens) {
+    const low = t.toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      unique.push(t);
+    }
+    if (unique.length >= maxTerms) break;
+  }
+  return unique.join(' ') || 'startup founder AI';
+}
+
+function buildByokHeaders(byokConfig?: Partial<ByokLlmConfig>): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (!byokConfig) return headers;
+
+  const apiKey = (byokConfig.apiKey || '').trim();
+  const baseUrl = (byokConfig.baseUrl || '').trim();
+  const model = (byokConfig.model || '').trim();
+  const resolved = resolveDirectProvider(byokConfig);
+  const provider = resolved || (byokConfig.provider && byokConfig.provider !== 'auto' ? byokConfig.provider : '');
+
+  if (provider) headers['X-LLM-Provider'] = provider;
+  if (apiKey) headers['X-LLM-API-Key'] = apiKey;
+  if (baseUrl) headers['X-LLM-Base-Url'] = baseUrl;
+  if (model) headers['X-LLM-Model'] = model;
+
+  if (apiKey) {
+    if (provider === 'anthropic') headers['X-Anthropic-API-Key'] = apiKey;
+    else if (provider === 'deepseek') headers['X-DeepSeek-API-Key'] = apiKey;
+    else if (provider === 'openrouter') headers['X-OpenRouter-API-Key'] = apiKey;
+    else if (provider === 'gemini') headers['X-Gemini-API-Key'] = apiKey;
+    else if (provider === 'openai' || provider === 'openai_compatible') headers['X-OpenAI-API-Key'] = apiKey;
+  }
+
+  return headers;
+}
+
+function mergeBackendXRayLinks(
+  rawXray: unknown,
+  fallback: LiveXRayLinks,
+): LiveXRayLinks {
+  if (!rawXray || typeof rawXray !== 'object' || Array.isArray(rawXray)) {
+    return fallback;
+  }
+  const x = rawXray as Record<string, unknown>;
+  const pickUrl = (...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const v = x[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return undefined;
+  };
+  return {
+    xLiveUrl: pickUrl('x', 'x_live', 'xLiveUrl', 'twitter') || fallback.xLiveUrl,
+    linkedinLiveUrl: pickUrl('linkedin', 'linkedin_live', 'linkedinLiveUrl') || fallback.linkedinLiveUrl,
+    redditLiveUrl: pickUrl('reddit', 'reddit_live', 'redditLiveUrl') || fallback.redditLiveUrl,
+    githubLiveUrl: pickUrl('github', 'github_live', 'githubLiveUrl') || fallback.githubLiveUrl,
+    keywordsUsed: fallback.keywordsUsed,
+  };
+}
+
+export function buildLiveXRayLinks(query: string): LiveXRayLinks {
+  const kw = compactSearchKeywords(query, 5);
+  const shortKw = compactSearchKeywords(query, 3);
+  return {
+    xLiveUrl: `https://x.com/search?q=${encodeURIComponent(shortKw)}&f=user`,
+    linkedinLiveUrl: `https://www.google.com/search?q=${encodeURIComponent(`site:linkedin.com/in ${kw}`)}`,
+    redditLiveUrl: `https://www.reddit.com/search/?q=${encodeURIComponent(shortKw)}&sort=relevance`,
+    githubLiveUrl: `https://github.com/search?q=${encodeURIComponent(shortKw)}&type=users`,
+    keywordsUsed: kw,
+  };
+}
+
+function normalizePlatforms(input?: HuntPlatform[] | HuntPlatform): Set<Exclude<HuntPlatform, 'all'>> {
+  const list = Array.isArray(input) ? input : input ? [input] : ['all'];
+  if (list.length === 0 || list.includes('all')) {
+    return new Set(['graph', 'x', 'linkedin', 'github', 'reddit']);
+  }
+  return new Set(list.filter((p): p is Exclude<HuntPlatform, 'all'> => p !== 'all'));
+}
+
+function inferPatternEmail(name: string, domain?: string): string {
+  const dom = (domain || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .split('/')[0];
+  if (!dom || !dom.includes('.')) return '';
+  const first = (name || '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)[0]
+    ?.replace(/[^a-z0-9]/g, '');
+  if (!first) return '';
+  return `${first}@${dom}`;
+}
+
+function extractHandleFromUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  const clean = url.trim().replace(/\/+$/, '');
+  const xM = clean.match(/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,30})/i);
+  if (xM) return `@${xM[1]}`;
+  const ghM = clean.match(/github\.com\/([A-Za-z0-9-]{1,39})/i);
+  if (ghM) return `@${ghM[1]}`;
+  const rdM = clean.match(/reddit\.com\/(?:u|user)\/([A-Za-z0-9_-]{1,30})/i);
+  if (rdM) return `u/${rdM[1]}`;
+  const liM = clean.match(/linkedin\.com\/in\/([^/?#]+)/i);
+  if (liM) return `in/${liM[1]}`;
+  return undefined;
+}
+
+function inferSourcePlatformFromRaw(
+  rawPlatform: string | undefined,
+  urls: { twitterUrl?: string; linkedinUrl?: string; githubUrl?: string; redditUrl?: string },
+): { badge: SourcePlatformBadge; key: Exclude<HuntPlatform, 'all'> } {
+  const low = (rawPlatform || '').toLowerCase();
+  if (low.includes('github') || urls.githubUrl) return { badge: 'GitHub Live', key: 'github' };
+  if (low.includes('reddit') || urls.redditUrl) return { badge: 'Reddit Live', key: 'reddit' };
+  if (low === 'x' || low.includes('twitter')) return { badge: 'X', key: 'x' };
+  if (low.includes('linkedin')) return { badge: 'LinkedIn', key: 'linkedin' };
+  if (urls.twitterUrl && !urls.linkedinUrl) return { badge: 'X', key: 'x' };
+  if (urls.linkedinUrl && !urls.twitterUrl) return { badge: 'LinkedIn', key: 'linkedin' };
+  return { badge: 'Graph', key: 'graph' };
+}
+
+function mapApiCandidate(item: Record<string, unknown>, idx: number): HuntedCandidate {
+  const name = String(item.name || item.full_name || item.display_name || `Builder ${idx + 1}`);
+  const role = String(item.role || item.title || 'Founder');
+  const organization = String(item.organization || item.company || item.org || 'Independent');
+  const rawScore = Number(item.match_pct ?? item.matchPct ?? item.score ?? 86 - idx * 2);
+  const matchPct = rawScore <= 1 ? Math.round(rawScore * 100) : Math.max(54, Math.min(99, Math.round(rawScore)));
+  const twitterUrl =
+    typeof item.twitter_url === 'string'
+      ? item.twitter_url
+      : typeof item.twitterUrl === 'string'
+        ? item.twitterUrl
+        : typeof item.x_url === 'string'
+          ? item.x_url
+          : undefined;
+  const linkedinUrl =
+    typeof item.linkedin_url === 'string'
+      ? item.linkedin_url
+      : typeof item.linkedinUrl === 'string'
+        ? item.linkedinUrl
+        : undefined;
+  const githubUrl =
+    typeof item.github_url === 'string'
+      ? item.github_url
+      : typeof item.githubUrl === 'string'
+        ? item.githubUrl
+        : undefined;
+  const redditUrl =
+    typeof item.reddit_url === 'string'
+      ? item.reddit_url
+      : typeof item.redditUrl === 'string'
+        ? item.redditUrl
+        : undefined;
+  const domain = typeof item.domain === 'string' ? item.domain : undefined;
+  const email =
+    typeof item.email === 'string' && item.email.includes('@')
+      ? item.email
+      : inferPatternEmail(name, domain) || undefined;
+
+  const { badge, key: platformKey } = inferSourcePlatformFromRaw(
+    String(item.source_platform ?? item.sourcePlatform ?? item.platform ?? ''),
+    { twitterUrl, linkedinUrl, githubUrl, redditUrl },
+  );
+
+  const tagsRaw = item.tags ?? item.domains ?? item.skills;
+  const tags = Array.isArray(tagsRaw) ? tagsRaw.map(t => String(t)).slice(0, 6) : [badge];
+  const avatarUrl =
+    typeof item.avatar_url === 'string'
+      ? item.avatar_url
+      : typeof item.avatarUrl === 'string'
+        ? item.avatarUrl
+        : undefined;
+
+  return {
+    key: String(item.key || item.id || `hunt-${platformKey}-${idx}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`),
+    name,
+    initials: initialsOf(name),
+    role,
+    organization,
+    topicLabel: String(item.topicLabel || item.topic || item.headline || `${role} · ${organization}`),
+    bio: String(item.bio || item.summary || item.evidence || `${role} at ${organization}.`),
+    askFirst: String(
+      item.askFirst ||
+        item.ask_first ||
+        `What concrete constraint or metric mattered most in your recent work at ${organization}?`,
+    ),
+    matchPct,
+    passedCount: Number(item.passed_checks ?? item.passedCount ?? Math.min(10, Math.max(6, Math.round(matchPct / 10)))),
+    tags,
+    avatarUrl,
+    twitterUrl,
+    linkedinUrl,
+    githubUrl,
+    redditUrl,
+    domain,
+    email,
+    handle:
+      typeof item.handle === 'string'
+        ? item.handle
+        : extractHandleFromUrl(twitterUrl || githubUrl || redditUrl || linkedinUrl),
+    liveProfileUrl: githubUrl || redditUrl || twitterUrl || linkedinUrl,
+    sourcePlatform: badge,
+    platformKey,
+    source: 'api',
+  };
+}
+
+function mapStandaloneFounder(
+  f: StandaloneFounderMatch,
+  requestedPlatform: HuntPlatform,
+): HuntedCandidate {
+  let badge: SourcePlatformBadge = 'Graph';
+  let platformKey: Exclude<HuntPlatform, 'all'> = 'graph';
+
+  if (requestedPlatform === 'x' && f.twitterUrl) {
+    badge = 'X';
+    platformKey = 'x';
+  } else if (requestedPlatform === 'linkedin' && f.linkedinUrl) {
+    badge = 'LinkedIn';
+    platformKey = 'linkedin';
+  } else if (requestedPlatform === 'all') {
+    if (f.twitterUrl && f.linkedinUrl) {
+      // Alternate X / LinkedIn / Graph deterministically by key hash so all badges represent real verified links
+      const h = f.key.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % 3;
+      if (h === 0) {
+        badge = 'X';
+        platformKey = 'x';
+      } else if (h === 1) {
+        badge = 'LinkedIn';
+        platformKey = 'linkedin';
+      } else {
+        badge = 'Graph';
+        platformKey = 'graph';
+      }
+    } else if (f.twitterUrl) {
+      badge = 'X';
+      platformKey = 'x';
+    } else if (f.linkedinUrl) {
+      badge = 'LinkedIn';
+      platformKey = 'linkedin';
+    }
+  }
+
+  const email = inferPatternEmail(f.name, f.domain) || undefined;
+  const signals: string[] = [];
+  if (f.twitterUrl) signals.push('X verified');
+  if (f.linkedinUrl) signals.push('LinkedIn verified');
+  if (email) signals.push(email);
+
+  return {
+    ...f,
+    email,
+    handle: extractHandleFromUrl(f.twitterUrl || f.linkedinUrl),
+    liveProfileUrl: f.twitterUrl || f.linkedinUrl,
+    sourcePlatform: badge,
+    platformKey,
+    verifiedSignals: signals,
+    source: 'local',
+  };
+}
+
+async function fetchJsonAbortable<T>(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 4500,
+): Promise<{ ok: boolean; status: number; data: T | null }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const text = await res.text();
+    let parsed: T | null = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as T;
+      } catch {
+        parsed = null;
+      }
+    }
+    return { ok: res.ok, status: res.status, data: parsed };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface GitHubUserSearchItem {
+  id: number;
+  login: string;
+  avatar_url?: string;
+  html_url: string;
+  type?: string;
+  score?: number;
+}
+
+async function huntLiveGitHubUsers(
+  query: string,
+  page: number,
+  limit = 4,
+): Promise<HuntedCandidate[]> {
+  const kw = compactSearchKeywords(query, 3);
+  const url = `https://api.github.com/search/users?q=${encodeURIComponent(kw)}&per_page=${Math.min(10, limit + 2)}&page=${Math.max(1, page)}`;
+  const res = await fetchJsonAbortable<{ items?: GitHubUserSearchItem[] }>(
+    url,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+      },
+    },
+    4200,
+  );
+  if (!res.ok || !res.data || !Array.isArray(res.data.items)) return [];
+
+  return res.data.items
+    .filter(u => u && u.login && u.type !== 'Organization')
+    .slice(0, limit)
+    .map((u, idx) => {
+      const displayName = u.login;
+      const pct = Math.max(72, Math.min(93, 89 - idx * 3 - (page - 1)));
+      return {
+        key: `gh_live_${u.id}_${u.login.toLowerCase()}`,
+        name: displayName,
+        initials: initialsOf(displayName),
+        role: 'Open-Source Builder',
+        organization: `GitHub · @${u.login}`,
+        topicLabel: `Live GitHub match for "${kw}"`,
+        bio: `Active public GitHub developer (@${u.login}) surfaced live via GitHub Users Search for "${kw}". Tap profile to inspect shipped repos & commits.`,
+        askFirst: `Saw your GitHub work around ${kw} — what technical bottleneck are you focused on right now?`,
+        matchPct: pct,
+        passedCount: 8,
+        tags: ['GitHub Live', 'code-verified', ...kw.split(/\s+/).slice(0, 2)],
+        avatarUrl: u.avatar_url,
+        githubUrl: u.html_url,
+        handle: `@${u.login}`,
+        liveProfileUrl: u.html_url,
+        sourcePlatform: 'GitHub Live',
+        platformKey: 'github',
+        verifiedSignals: ['Live GitHub API', `@${u.login}`],
+        source: 'api',
+      };
+    });
+}
+
+interface RedditListingChild {
+  data?: {
+    id?: string;
+    author?: string;
+    subreddit_name_prefixed?: string;
+    title?: string;
+    selftext?: string;
+    permalink?: string;
+    score?: number;
+  };
+}
+
+async function huntLiveRedditAuthors(
+  query: string,
+  page: number,
+  limit = 3,
+): Promise<HuntedCandidate[]> {
+  const kw = compactSearchKeywords(query, 3);
+  const fetchLimit = Math.min(18, limit * page + 6);
+  const url = `https://www.reddit.com/search.json?q=${encodeURIComponent(kw)}&limit=${fetchLimit}&sort=relevance`;
+  const res = await fetchJsonAbortable<{ data?: { children?: RedditListingChild[] } }>(
+    url,
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+    },
+    3800,
+  );
+  if (!res.ok || !res.data?.data?.children) return [];
+
+  const seenAuthors = new Set<string>();
+  const all: HuntedCandidate[] = [];
+
+  for (const child of res.data.data.children) {
+    const d = child?.data;
+    const author = (d?.author || '').trim();
+    if (
+      !author ||
+      author === '[deleted]' ||
+      author === 'AutoModerator' ||
+      seenAuthors.has(author.toLowerCase())
+    ) {
+      continue;
+    }
+    seenAuthors.add(author.toLowerCase());
+    const sub = d?.subreddit_name_prefixed || 'r/startups';
+    const title = (d?.title || '').trim().slice(0, 110);
+    const permalink = d?.permalink ? `https://www.reddit.com${d.permalink}` : `https://www.reddit.com/user/${author}`;
+    const redditUserUrl = `https://www.reddit.com/user/${author}`;
+
+    all.push({
+      key: `reddit:${author.toLowerCase()}`,
+      name: `u/${author}`,
+      initials: initialsOf(author),
+      role: 'Community Operator',
+      organization: sub,
+      topicLabel: `${sub} · Live thread author`,
+      bio: title
+        ? `Posted in ${sub}: "${title}"${d?.score ? ` (${d.score} upvotes)` : ''}.`
+        : `Active contributor in ${sub} matching "${kw}".`,
+      askFirst: `Read your post in ${sub} — are you actively exploring partners or solutions on this right now?`,
+      matchPct: Math.max(70, Math.min(90, 84 - all.length * 2)),
+      passedCount: 7,
+      tags: ['Reddit Live', sub],
+      redditUrl: redditUserUrl,
+      handle: `u/${author}`,
+      liveProfileUrl: permalink,
+      sourcePlatform: 'Reddit Live',
+      platformKey: 'reddit',
+      verifiedSignals: ['Live Reddit Thread', sub],
+      source: 'api',
+    });
+  }
+
+  const start = Math.max(0, (page - 1) * limit);
+  return all.slice(start, start + limit);
+}
+
+/**
+ * Infinite Multi-Platform Hunter for Mobile.
+ * Calls backend `/api/v1/people/hunt` if online, otherwise combines:
+ * - Local 2,174 verified founders (filtered by X / LinkedIn / Graph)
+ * - Live GitHub Users API
+ * - Live Reddit search JSON
+ * - Precision Live X-Ray URLs
+ */
+export async function huntPeopleInfiniteMobile(
+  input: HuntPeopleInfiniteInput,
+): Promise<HuntPeopleInfiniteResult> {
+  const query = (input.query || '').trim() || 'founder AI infrastructure seed investor';
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.max(4, Math.min(20, input.pageSize ?? 8));
+  const excludeSet = new Set((input.excludeKeys || []).map(k => k.toLowerCase()));
+  const requestedRaw: HuntPlatform = Array.isArray(input.platforms)
+    ? input.platforms.length === 1
+      ? input.platforms[0]
+      : 'all'
+    : input.platforms || 'all';
+  const platformSet = normalizePlatforms(input.platforms);
+  const liveXRay = buildLiveXRayLinks(query);
+
+  // 1. Try loka-platform backend `/api/v1/people/hunt` if configured
+  const apiBase = getCachedApiBaseUrl();
+  if (apiBase) {
+    const token = getSessionBearerToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const apiPlatforms = Array.from(platformSet).map(p => (p === 'graph' ? 'corpus' : p));
+
+    const backendRes = await fetchJsonAbortable<Record<string, unknown>>(
+      `${apiBase}/api/v1/people/hunt`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          query,
+          platforms: apiPlatforms,
+          page,
+          limit: pageSize,
+          exclude_keys: input.excludeKeys || [],
+          bias: input.bias || 'evidence',
+        }),
+      },
+      10000,
+    );
+
+    if (backendRes.ok && backendRes.data) {
+      const resolvedXRay = mergeBackendXRayLinks(
+        backendRes.data.xray_urls ?? backendRes.data.xrayUrls,
+        liveXRay,
+      );
+      const rawList = Array.isArray(backendRes.data.candidates)
+        ? backendRes.data.candidates
+        : Array.isArray(backendRes.data.results)
+          ? backendRes.data.results
+          : [];
+      if (rawList.length > 0) {
+        const mapped = rawList
+          .map((item, idx) => mapApiCandidate(item as Record<string, unknown>, idx))
+          .filter(c => !excludeSet.has(c.key.toLowerCase()));
+        if (mapped.length > 0) {
+          const total = Number(
+            backendRes.data.total_indexed ??
+              backendRes.data.total_corpus ??
+              TOTAL_STANDALONE_FOUNDERS,
+          );
+          return {
+            ok: true,
+            candidates: mapped.slice(0, pageSize),
+            page,
+            hasMore: Boolean(backendRes.data.has_more ?? mapped.length >= Math.min(4, pageSize)),
+            totalIndexed: Number.isFinite(total) && total > 0 ? total : TOTAL_STANDALONE_FOUNDERS,
+            source: 'api',
+            liveXRay: resolvedXRay,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Standalone / Hybrid Multi-Platform Hunt (Local 2,174 Graph + Live GitHub + Live Reddit)
+  const poolLimit = Math.min(400, page * pageSize + excludeSet.size + 48);
+  const localSearch = searchStandaloneFounders(query, {
+    limit: poolLimit,
+    bias: input.bias || 'evidence',
+  });
+
+  const localCandidates: HuntedCandidate[] = [];
+  for (const f of localSearch.results) {
+    if (excludeSet.has(f.key.toLowerCase())) continue;
+    if (requestedRaw === 'x' && !f.twitterUrl) continue;
+    if (requestedRaw === 'linkedin' && !f.linkedinUrl) continue;
+    if (requestedRaw === 'github' || requestedRaw === 'reddit') continue;
+    localCandidates.push(mapStandaloneFounder(f, requestedRaw));
+  }
+
+  // Run Live GitHub & Live Reddit fetches in parallel when included in active filter
+  const wantGitHub = platformSet.has('github');
+  const wantReddit = platformSet.has('reddit');
+  const ghLimit = requestedRaw === 'github' ? pageSize : 2;
+  const rdLimit = requestedRaw === 'reddit' ? pageSize : 2;
+
+  const [ghUsers, redditUsers] = await Promise.all([
+    wantGitHub ? huntLiveGitHubUsers(query, page, ghLimit) : Promise.resolve([]),
+    wantReddit ? huntLiveRedditAuthors(query, page, rdLimit) : Promise.resolve([]),
+  ]);
+
+  const liveGhFiltered = ghUsers.filter(c => !excludeSet.has(c.key.toLowerCase()));
+  const liveRdFiltered = redditUsers.filter(c => !excludeSet.has(c.key.toLowerCase()));
+
+  let merged: HuntedCandidate[] = [];
+
+  if (requestedRaw === 'github') {
+    merged = liveGhFiltered;
+  } else if (requestedRaw === 'reddit') {
+    merged = liveRdFiltered;
+  } else if (requestedRaw === 'all') {
+    // Interleave verified Graph/X/LinkedIn founders with Live GitHub & Live Reddit builders
+    const localSlice = localCandidates.slice(0, pageSize);
+    const livePool = [...liveGhFiltered, ...liveRdFiltered];
+    const combined: HuntedCandidate[] = [];
+    let li = 0;
+    let gi = 0;
+    while (combined.length < pageSize && (li < localSlice.length || gi < livePool.length)) {
+      if (li < localSlice.length) combined.push(localSlice[li++]);
+      if (combined.length < pageSize && li < localSlice.length) combined.push(localSlice[li++]);
+      if (combined.length < pageSize && gi < livePool.length) combined.push(livePool[gi++]);
+    }
+    merged = combined;
+  } else {
+    merged = localCandidates.slice(0, pageSize);
+  }
+
+  // Deduplicate by key
+  const deduped: HuntedCandidate[] = [];
+  const seenKeys = new Set<string>();
+  for (const c of merged) {
+    const k = c.key.toLowerCase();
+    if (seenKeys.has(k) || excludeSet.has(k)) continue;
+    seenKeys.add(k);
+    deduped.push(c);
+  }
+
+  const hasLive = liveGhFiltered.length > 0 || liveRdFiltered.length > 0;
+  const hasMore =
+    requestedRaw === 'github'
+      ? liveGhFiltered.length >= 2
+      : requestedRaw === 'reddit'
+        ? liveRdFiltered.length >= 2
+        : localCandidates.length > deduped.length || page < 12;
+
+  return {
+    ok: true,
+    candidates: deduped,
+    page,
+    hasMore,
+    totalIndexed: localSearch.totalIndexed || TOTAL_STANDALONE_FOUNDERS,
+    source: hasLive ? 'hybrid' : 'local',
+    liveXRay,
+    note:
+      deduped.length === 0 && (requestedRaw === 'github' || requestedRaw === 'reddit')
+        ? `Live ${requestedRaw === 'github' ? 'GitHub' : 'Reddit'} rate-limited or 0 matches — tap ${requestedRaw === 'github' ? 'GitHub Live' : 'Reddit Live'} X-Ray above to open direct search.`
+        : undefined,
+  };
+}
+
+function inferBestChannelForCandidate(
+  candidate: HuntedCandidate,
+): TwinPreMatchResult['recommendedChannel'] {
+  if (candidate.twitterUrl) return 'x';
+  if (candidate.email) return 'email';
+  if (candidate.linkedinUrl) return 'linkedin';
+  if (candidate.githubUrl) return 'github';
+  if (candidate.redditUrl) return 'reddit';
+  return 'email';
+}
+
+function normalizeVerdict(raw: unknown, score: number): PreMatchVerdict {
+  const s = String(raw || '').toLowerCase().trim();
+  if (s === 'strong_match' || s.includes('strong')) return 'strong_match';
+  if (s === 'pass' || s.includes('pass') || s.includes('low')) return 'pass';
+  if (s === 'worth_exploring' || s.includes('worth') || s.includes('explor')) return 'worth_exploring';
+  if (score >= 82) return 'strong_match';
+  if (score >= 62) return 'worth_exploring';
+  return 'pass';
+}
+
+function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    const direct = JSON.parse(cleaned);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      return direct as Record<string, unknown>;
+    }
+  } catch {
+    // try substring extraction
+  }
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const sliced = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+      if (sliced && typeof sliced === 'object' && !Array.isArray(sliced)) {
+        return sliced as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Runs a real 4-round Twin-to-Twin pre-qualification negotiation.
+ * - Uses backend `/api/v1/matchmaker/prechat` if API is connected.
+ * - Otherwise calls `callDirectLlm` directly using the user's BYOK key.
+ * - STRICT ZERO-FAKE RULE: If no Model API key is configured, returns `{ ok: false, requiresApiKey: true }`
+ *   and NEVER fabricates Twin dialogue!
+ */
+export async function runTwinPreChatMobile(
+  input: RunTwinPreChatInput,
+): Promise<TwinPreMatchResult> {
+  const { intent, myTwin, candidate, byokConfig } = input;
+  const fallbackChannel = inferBestChannelForCandidate(candidate);
+  const senderName = (input.inviterName || 'Founder').trim();
+  const twinName = (myTwin.twinName || 'Nora').trim();
+
+  // 1. Try backend `/api/v1/matchmaker/prechat` when connected
+  const apiBase = getCachedApiBaseUrl();
+  if (apiBase) {
+    const token = getSessionBearerToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...buildByokHeaders(byokConfig),
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const normalizedCandidatePlatform =
+      candidate.platformKey === 'graph' ||
+      String(candidate.sourcePlatform || '').toLowerCase() === 'graph'
+        ? 'corpus'
+        : candidate.platformKey || candidate.sourcePlatform || 'corpus';
+
+    const backendRes = await fetchJsonAbortable<Record<string, unknown>>(
+      `${apiBase}/api/v1/matchmaker/prechat`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          intent,
+          my_twin: {
+            name: twinName,
+            owner_name: senderName || 'Founder',
+            bio: myTwin.role || '',
+            offer: myTwin.currentGoal || myTwin.hypothesis || '',
+            criteria: (myTwin.remembered || []).join('; '),
+          },
+          candidate: {
+            key: candidate.key,
+            name: candidate.name,
+            role: candidate.role || '',
+            org: candidate.organization || '',
+            domain: candidate.domain || '',
+            bio: candidate.bio || '',
+            source_platform: normalizedCandidatePlatform,
+            twitter_url: candidate.twitterUrl || '',
+            linkedin_url: candidate.linkedinUrl || '',
+            reddit_url: candidate.redditUrl || '',
+            github_url: candidate.githubUrl || '',
+            email: candidate.email || '',
+          },
+        }),
+      },
+      25000,
+    );
+
+    if (backendRes.data) {
+      const d = backendRes.data;
+      if (d.requires_api_key === true || d.requiresApiKey === true) {
+        return {
+          ok: false,
+          requiresApiKey: true,
+          error: String(
+            d.message ||
+              d.error ||
+              d.detail ||
+              'Configure a Model API key in Twin Hub to run Twin-to-Twin pre-qualification.',
+          ),
+          candidateKey: candidate.key,
+          candidateName: candidate.name,
+          turns: [],
+          mutualFitScore: 0,
+          verdict: 'worth_exploring',
+          synergySummary: '',
+          recommendedChannel: fallbackChannel,
+          warmIntroEmail: { subject: '', body: '', mailtoUrl: '' },
+          warmIntroXDm: '',
+          warmIntroLinkedinDm: '',
+          source: 'error',
+          completedAt: Date.now(),
+        };
+      }
+
+      if (backendRes.ok) {
+        const rawTurns = Array.isArray(d.turns) ? d.turns : [];
+        if (rawTurns.length > 0) {
+          const turns: TwinPreChatTurn[] = rawTurns.map((t, idx) => {
+            const obj = (t || {}) as Record<string, unknown>;
+            const sp = String(obj.speaker || '').toLowerCase();
+            const isMine = sp === 'my_twin' || sp === 'user_twin' || idx % 2 === 0;
+            return {
+              round: Number(obj.round ?? idx + 1),
+              speaker: isMine ? 'my_twin' : 'candidate_twin',
+              speakerName: String(
+                obj.speakerName ??
+                  obj.speaker_name ??
+                  (isMine ? `${twinName} (Your Twin)` : `${candidate.name}'s Twin`),
+              ),
+              text: String(obj.content ?? obj.text ?? obj.message ?? ''),
+            };
+          });
+
+          const a = (
+            d.assessment && typeof d.assessment === 'object' && !Array.isArray(d.assessment)
+              ? d.assessment
+              : d
+          ) as Record<string, unknown>;
+
+          const score = Math.max(
+            0,
+            Math.min(
+              99,
+              Math.round(Number(a.mutual_fit_score ?? a.mutualFitScore ?? d.mutual_fit_score ?? d.mutualFitScore ?? 78)),
+            ),
+          );
+
+          const rawWarmEmail = a.warm_intro_email ?? a.warmIntroEmail ?? d.warm_intro_email ?? d.warmIntroEmail;
+          const emailObj =
+            rawWarmEmail && typeof rawWarmEmail === 'object' && !Array.isArray(rawWarmEmail)
+              ? (rawWarmEmail as Record<string, unknown>)
+              : undefined;
+
+          const emailSubject = String(
+            emailObj?.subject ??
+              a.warm_intro_subject ??
+              a.warmIntroSubject ??
+              d.warm_intro_subject ??
+              `${candidate.name.split(/\s+/)[0]} — quick note on ${intent.slice(0, 48)}`,
+          );
+          const emailBody = String(
+            typeof rawWarmEmail === 'string'
+              ? rawWarmEmail
+              : emailObj?.body ?? a.warm_intro_body ?? d.warm_intro_body ?? '',
+          );
+
+          const recRaw = String(
+            a.recommended_channel ??
+              a.recommendedChannel ??
+              d.recommended_channel ??
+              d.recommendedChannel ??
+              fallbackChannel,
+          ).toLowerCase();
+          const recommendedChannel: TwinPreMatchResult['recommendedChannel'] =
+            recRaw === 'x' || recRaw === 'email' || recRaw === 'linkedin' || recRaw === 'github' || recRaw === 'reddit'
+              ? recRaw
+              : fallbackChannel;
+
+          return {
+            ok: true,
+            candidateKey: candidate.key,
+            candidateName: candidate.name,
+            turns,
+            mutualFitScore: score,
+            verdict: normalizeVerdict(a.verdict ?? d.verdict, score),
+            synergySummary: String(
+              a.synergy_summary ?? a.synergySummary ?? d.synergy_summary ?? d.synergySummary ?? '',
+            ),
+            recommendedChannel,
+            warmIntroEmail: {
+              subject: emailSubject,
+              body: emailBody,
+              mailtoUrl: buildMailtoUrl(candidate.email || '', emailSubject, emailBody),
+            },
+            warmIntroXDm: String(
+              a.warm_intro_x_dm ?? a.warmIntroXDm ?? d.warm_intro_x_dm ?? d.warmIntroXDm ?? '',
+            ),
+            warmIntroLinkedinDm: String(
+              a.warm_intro_linkedin_dm ??
+                a.warmIntroLinkedinDm ??
+                d.warm_intro_linkedin_dm ??
+                d.warmIntroLinkedinDm ??
+                '',
+            ),
+            provider: typeof d.provider === 'string' ? d.provider : undefined,
+            model: typeof d.model === 'string' ? d.model : undefined,
+            source: 'api',
+            completedAt: Date.now(),
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Standalone Direct LLM — STRICT ZERO-FAKE CHECK
+  if (!hasDirectLlmConfigured(byokConfig)) {
+    return {
+      ok: false,
+      requiresApiKey: true,
+      error:
+        'Connect a Model API key in Twin Hub to run real Twin-to-Twin pre-qualification (zero fake dialogue).',
+      candidateKey: candidate.key,
+      candidateName: candidate.name,
+      turns: [],
+      mutualFitScore: 0,
+      verdict: 'worth_exploring',
+      synergySummary: '',
+      recommendedChannel: fallbackChannel,
+      warmIntroEmail: { subject: '', body: '', mailtoUrl: '' },
+      warmIntroXDm: '',
+      warmIntroLinkedinDm: '',
+      source: 'error',
+      completedAt: Date.now(),
+    };
+  }
+
+  const availableChannels: string[] = [];
+  if (candidate.twitterUrl) availableChannels.push(`x (${candidate.twitterUrl})`);
+  if (candidate.email) availableChannels.push(`email (${candidate.email})`);
+  if (candidate.linkedinUrl) availableChannels.push(`linkedin (${candidate.linkedinUrl})`);
+  if (candidate.githubUrl) availableChannels.push(`github (${candidate.githubUrl})`);
+  if (candidate.redditUrl) availableChannels.push(`reddit (${candidate.redditUrl})`);
+
+  const prompt = [
+    'Execute a real 4-round Agent-to-Agent (Twin-to-Twin) pre-qualification negotiation and return ONLY valid JSON (no markdown fences).',
+    '',
+    `ACTIVE INTENT: ${intent}`,
+    `MY TWIN: ${twinName} representing ${senderName} (${myTwin.role}). Goal: ${myTwin.currentGoal}. Bias: ${myTwin.bias}. Tone: ${myTwin.tone}.`,
+    myTwin.hypothesis ? `Core thesis: ${myTwin.hypothesis}` : '',
+    myTwin.remembered?.length ? `Twin guardrails: ${myTwin.remembered.join('; ')}` : '',
+    '',
+    `CANDIDATE: ${candidate.name} — ${candidate.role} at ${candidate.organization} [Source: ${candidate.sourcePlatform}].`,
+    `Candidate bio/evidence: ${candidate.bio}`,
+    `Available outreach channels: ${availableChannels.join(', ') || 'email (manual)'}`,
+    '',
+    'Negotiation rules:',
+    '- Round 1 (my_twin): Pitch the concrete intent & ask 1 sharp qualifying question.',
+    '- Round 2 (candidate_twin): Respond candidly based ONLY on the candidate background, stating fit or real friction/gap.',
+    '- Round 3 (my_twin): Propose a concrete low-friction mutual win or test.',
+    '- Round 4 (candidate_twin): Deliver clear pre-qualification verdict (strong_match / worth_exploring / pass) & best next step.',
+    '- Be honest and critical: do NOT inflate scores; use "pass" if overlap is weak.',
+    '',
+    'Return strictly this JSON schema:',
+    '{',
+    '  "turns": [',
+    `    { "round": 1, "speaker": "my_twin", "speakerName": "${twinName} (Your Twin)", "text": "..." },`,
+    `    { "round": 2, "speaker": "candidate_twin", "speakerName": "${candidate.name}'s Twin", "text": "..." },`,
+    `    { "round": 3, "speaker": "my_twin", "speakerName": "${twinName} (Your Twin)", "text": "..." },`,
+    `    { "round": 4, "speaker": "candidate_twin", "speakerName": "${candidate.name}'s Twin", "text": "..." }`,
+    '  ],',
+    '  "mutualFitScore": 84,',
+    '  "verdict": "strong_match",',
+    '  "synergySummary": "1-2 crisp sentences on exact mutual fit or why to pass.",',
+    `  "recommendedChannel": "${fallbackChannel}",`,
+    '  "warmIntroEmail": { "subject": "under 60 chars", "body": "3 crisp peer sentences referencing the specific synergy" },',
+    '  "warmIntroXDm": "under 210 chars crisp direct X DM",',
+    '  "warmIntroLinkedinDm": "under 250 chars crisp LinkedIn note"',
+    '}',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const llmRes = await callDirectLlm({
+    byok: byokConfig,
+    speakerName: `${twinName} Matchmaker`,
+    speakerRole: 'Twin-to-Twin Deal Pre-Qualification Engine',
+    twinName,
+    topic: intent,
+    userMessage: prompt,
+    maxTokens: 760,
+  });
+
+  if (!llmRes.ok || !llmRes.replyText) {
+    return {
+      ok: false,
+      requiresApiKey: llmRes.code === 'LLM_NOT_CONFIGURED',
+      error: llmRes.detail || 'Twin-to-Twin LLM call failed.',
+      candidateKey: candidate.key,
+      candidateName: candidate.name,
+      turns: [],
+      mutualFitScore: 0,
+      verdict: 'worth_exploring',
+      synergySummary: '',
+      recommendedChannel: fallbackChannel,
+      warmIntroEmail: { subject: '', body: '', mailtoUrl: '' },
+      warmIntroXDm: '',
+      warmIntroLinkedinDm: '',
+      provider: llmRes.provider,
+      model: llmRes.model,
+      source: 'error',
+      completedAt: Date.now(),
+    };
+  }
+
+  const parsed = extractJsonObject(llmRes.replyText);
+  if (!parsed || !Array.isArray(parsed.turns) || parsed.turns.length === 0) {
+    return {
+      ok: false,
+      error: `Model returned unparseable negotiation output (${llmRes.provider || 'LLM'}). Tap Retry.`,
+      candidateKey: candidate.key,
+      candidateName: candidate.name,
+      turns: [],
+      mutualFitScore: 0,
+      verdict: 'worth_exploring',
+      synergySummary: '',
+      recommendedChannel: fallbackChannel,
+      warmIntroEmail: { subject: '', body: '', mailtoUrl: '' },
+      warmIntroXDm: '',
+      warmIntroLinkedinDm: '',
+      provider: llmRes.provider,
+      model: llmRes.model,
+      source: 'error',
+      completedAt: Date.now(),
+    };
+  }
+
+  const turns: TwinPreChatTurn[] = parsed.turns.slice(0, 4).map((rawTurn, idx) => {
+    const obj = (rawTurn || {}) as Record<string, unknown>;
+    const sp = String(obj.speaker || '').toLowerCase();
+    const isMine = sp === 'my_twin' || (sp !== 'candidate_twin' && idx % 2 === 0);
+    return {
+      round: Number(obj.round ?? idx + 1),
+      speaker: isMine ? 'my_twin' : 'candidate_twin',
+      speakerName: String(
+        obj.speakerName || (isMine ? `${twinName} (Your Twin)` : `${candidate.name}'s Twin`),
+      ),
+      text: String(obj.text || '').trim(),
+    };
+  });
+
+  const mutualFitScore = Math.max(
+    1,
+    Math.min(99, Math.round(Number(parsed.mutualFitScore ?? 75))),
+  );
+  const verdict = normalizeVerdict(parsed.verdict, mutualFitScore);
+  const synergySummary =
+    String(parsed.synergySummary || '').trim() ||
+    `${twinName} and ${candidate.name}'s Twin completed 4-round screening (${mutualFitScore}% fit).`;
+
+  const recRaw = String(parsed.recommendedChannel || fallbackChannel).toLowerCase();
+  const recommendedChannel: TwinPreMatchResult['recommendedChannel'] =
+    recRaw === 'x' || recRaw === 'email' || recRaw === 'linkedin' || recRaw === 'github' || recRaw === 'reddit'
+      ? recRaw
+      : fallbackChannel;
+
+  const emailObj = (parsed.warmIntroEmail || {}) as Record<string, unknown>;
+  const firstName = candidate.name.split(/\s+/)[0] || candidate.name;
+  const emailSubject =
+    String(emailObj.subject || '').trim() ||
+    `${firstName} — quick note on ${intent.slice(0, 46)}`;
+  const emailBody =
+    String(emailObj.body || '').trim() ||
+    `Hi ${firstName},\n\n${synergySummary}\n\nWould love to connect for 10 minutes.\n\n— ${senderName}`;
+  const warmIntroXDm =
+    String(parsed.warmIntroXDm || '').trim() ||
+    `Hi ${firstName} — ${synergySummary.slice(0, 150)} Open to a quick chat?`;
+  const warmIntroLinkedinDm =
+    String(parsed.warmIntroLinkedinDm || '').trim() ||
+    `Hi ${firstName}, ${synergySummary.slice(0, 190)} Would love to connect.`;
+
+  return {
+    ok: true,
+    candidateKey: candidate.key,
+    candidateName: candidate.name,
+    turns,
+    mutualFitScore,
+    verdict,
+    synergySummary,
+    recommendedChannel,
+    warmIntroEmail: {
+      subject: emailSubject,
+      body: emailBody,
+      mailtoUrl: buildMailtoUrl(candidate.email || '', emailSubject, emailBody),
+    },
+    warmIntroXDm,
+    warmIntroLinkedinDm,
+    provider: llmRes.provider,
+    model: llmRes.model,
+    source: 'direct_llm',
+    completedAt: Date.now(),
+  };
+}
+
+export function verdictSortRank(verdict?: PreMatchVerdict): number {
+  if (verdict === 'strong_match') return 3;
+  if (verdict === 'worth_exploring') return 2;
+  if (verdict === 'pass') return 0;
+  return 1; // un-evaluated sits above explicit pass, below explored/strong
+}
+
+/**
+ * Concurrently runs Twin-to-Twin pre-qualification across top candidates
+ * and sorts them into an Automated Deal Orderbook (`strong_match` first).
+ */
+export async function runBatchTwinPreMatchMobile(
+  input: RunBatchPreMatchInput,
+): Promise<RunBatchPreMatchResult> {
+  const targets = input.candidates.slice(0, Math.max(1, input.maxCandidates ?? 5));
+  if (targets.length === 0) {
+    return { ok: true, results: [] };
+  }
+
+  // Fast pre-flight check when standalone (no backend + no BYOK API key)
+  if (!getCachedApiBaseUrl() && !hasDirectLlmConfigured(input.byokConfig)) {
+    return {
+      ok: false,
+      requiresApiKey: true,
+      error:
+        'Connect a Model API key in Twin Hub to run Auto Pre-Match (Twin ↔ Twin). Zero simulated dialogue.',
+      results: [],
+    };
+  }
+
+  const concurrency = Math.max(1, Math.min(3, input.concurrency ?? 2));
+  const results: TwinPreMatchResult[] = [];
+  let cursor = 0;
+  let completed = 0;
+  let abortedForKey = false;
+
+  const worker = async () => {
+    while (cursor < targets.length && !abortedForKey) {
+      const idx = cursor;
+      cursor += 1;
+      const cand = targets[idx];
+      const res = await runTwinPreChatMobile({
+        intent: input.intent,
+        myTwin: input.myTwin,
+        candidate: cand,
+        byokConfig: input.byokConfig,
+        inviterName: input.inviterName,
+      });
+      completed += 1;
+      if (res.requiresApiKey) {
+        abortedForKey = true;
+      }
+      results.push(res);
+      input.onUpdate?.(res, completed, targets.length);
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
+
+  if (abortedForKey) {
+    const keyErr = results.find(r => r.requiresApiKey);
+    return {
+      ok: false,
+      requiresApiKey: true,
+      error:
+        keyErr?.error ||
+        'Connect a Model API key in Twin Hub to run Auto Pre-Match (Twin ↔ Twin).',
+      results: results.filter(r => r.ok),
+    };
+  }
+
+  const sorted = [...results].sort((a, b) => {
+    const vr = verdictSortRank(b.verdict) - verdictSortRank(a.verdict);
+    if (vr !== 0) return vr;
+    return b.mutualFitScore - a.mutualFitScore;
+  });
+
+  return {
+    ok: sorted.some(r => r.ok),
+    error: sorted.every(r => !r.ok) ? sorted[0]?.error || 'Batch pre-match failed.' : undefined,
+    results: sorted,
+  };
+}

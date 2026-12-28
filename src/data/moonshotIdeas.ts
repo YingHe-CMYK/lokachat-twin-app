@@ -1,6 +1,14 @@
-/* 15 Cross-Domain Moonshot Ideas & Curated Builders for LokaChat Monochrome Broadcast */
+/* 15 High-Value People-Matching & Dealmaking Intents + Curated Builders for LokaChat */
 
 export type IdeaChannel = 'All' | 'Frontiers' | 'Humanity' | 'Creation';
+
+export type IntentBadgeType =
+  | 'FUNDRAISING'
+  | 'CASH-FLOW DEAL'
+  | 'CO-FOUNDER'
+  | 'ENTERPRISE'
+  | 'AI TALENT'
+  | 'FRONTIER';
 
 export interface MoonshotIdea {
   id: string;
@@ -8,6 +16,10 @@ export interface MoonshotIdea {
   title: string;
   category: Exclude<IdeaChannel, 'All'>;
   tag: string;
+  intentBadge: IntentBadgeType;
+  timestampLabel: string;
+  dealTarget: string;
+  lookingFor: string;
   broadcastLine: string;
   impossibleBefore: string;
   aiUnlock: string;
@@ -35,326 +47,91 @@ export interface FeaturedBuilder {
   tags: string[];
 }
 
-export const TOTAL_DIRECTORY_COUNT = 2181;
+export const TOTAL_DIRECTORY_COUNT = 2174;
 
 export const IDEA_CHANNELS: IdeaChannel[] = ['All', 'Frontiers', 'Humanity', 'Creation'];
 
 export const MOONSHOT_IDEAS: MoonshotIdea[] = [
   {
-    id: 'ramsey-r55',
+    id: 'saas-arr-cashflow-bids',
     indexLabel: '01',
-    title: 'Ramsey R(5,5) Formal Search',
+    title: 'List SaaS ARR for Non-Dilutive Institutional Bids',
     category: 'Frontiers',
-    tag: 'FORMAL MATH',
-    broadcastLine: 'Narrowing Ramsey R(5,5) from [43, 46] via distributed SAT + Lean 4 proofs',
+    tag: 'CASH-FLOW EXCHANGE',
+    intentBadge: 'CASH-FLOW DEAL',
+    timestampLabel: 'Live · 2m ago',
+    dealTarget: '$150K–$500K Facility',
+    lookingFor:
+      'Finding recurring-revenue exchange founders & credit underwriters who price verified B2B SaaS contracts with zero equity dilution.',
+    broadcastLine:
+      'Connecting $50K+ MRR SaaS founders with institutional cash-flow bidders using clean billing telemetry',
     impossibleBefore:
-      'Checking 2^903 two-colorings of K_43 exceeded brute-force compute budgets, and handcrafted symmetry-breaking proofs required years of specialist combinatorics labor.',
+      'Founders had to sell 15–20% equity or spend 4 months in opaque bank underwriting just to pull forward contracted annual revenue.',
     aiUnlock:
-      'Neural-guided SAT clause synthesis paired with Lean 4 tactic generation prunes isomorphic graph families by 10^8x while emitting machine-checkable proof certificates.',
+      'Real-time Stripe/ERP ledger verification + cohort churn modeling lets institutional buyers underwrite recurring cash flows in 24 hours.',
     firstStep:
-      'Partition the remaining 43-vertex candidate space into 10,000 verifiable Lean 4 lemmas and publish a bounty ledger for volunteer GPU verifiers.',
-    query: 'Formal verification Lean 4 theorem prover distributed SAT combinatorics systems researcher',
-    relLeft: 'Combinatorics Theorists',
-    relRight: 'Distributed SAT & GPU Engineers',
+      'Verify raw billing cohorts with 2 recurring-revenue underwriters and benchmark advance rates before opening bids.',
+    query: 'recurring revenue exchange cash flow underwriting fintech founder institutional credit',
+    relLeft: 'SaaS Founders ($50K+ MRR)',
+    relRight: 'Institutional Cash-Flow Buyers',
     suggestedCaller: {
-      name: 'Elena Vance',
-      role: 'Formal Methods Lead',
-      org: 'Axiom Lab',
-      initials: 'EV',
+      name: 'Harry Hurst',
+      role: 'Co-founder & former co-CEO',
+      org: 'Pipe',
+      initials: 'HH',
     },
   },
   {
-    id: 'linear-a',
+    id: 'ai-agent-infra-preseed',
     indexLabel: '02',
-    title: 'Linear A Decipherment',
+    title: 'AI Agent Runtime & Tooling Pre-Seed Lead',
     category: 'Frontiers',
-    tag: 'EPIGRAPHY',
-    broadcastLine: 'Decoding Minoan Linear A tablets with cross-script phonetic transformers',
+    tag: 'SEED CAPITAL',
+    intentBadge: 'FUNDRAISING',
+    timestampLabel: 'Live · 4m ago',
+    dealTarget: '$500K–$1.5M Pre-Seed',
+    lookingFor:
+      'Hunting technical angels and developer-tool seed funds actively writing $100K–$500K checks into verifiable multi-agent runtimes.',
+    broadcastLine:
+      'Raising a fast pre-seed from operator angels who built developer platforms, eval pipelines, or agent sandboxes',
     impossibleBefore:
-      'Only ~1,400 fragmented clay inscriptions survive—far too sparse for classical comparative linguistics or statistical cryptanalysis without a bilingual Rosetta Stone.',
+      'Generalist funds struggled to distinguish thin prompt wrappers from durable agent infrastructure without deep technical diligence.',
     aiUnlock:
-      'Multimodal 3D reflectance imaging recovers eroded stylus strokes while low-resource cross-lingual models align Linear B phonetic priors with Anatolian & Semitic morphology.',
+      'Twin-to-Twin pre-qualification matches founders directly with ex-CTO angels who inspect live GitHub repos and latency benchmarks first.',
     firstStep:
-      'Ingest open 3D scans of the Hagia Triada archive into a joint sign-frequency and commodity-ledger graph with Aegean epigraphers.',
-    query: 'Computational linguistics ancient script OCR low-resource transformer researcher',
-    relLeft: 'Aegean Archaeologists',
-    relRight: 'Low-Resource NLP Researchers',
+      'Run Twin pre-qualification across 10 developer-tool seed leads and share a 90-second live runtime benchmark.',
+    query: 'developer tools AI agent infrastructure seed investor technical angel founder',
+    relLeft: 'Agent Infrastructure Founders',
+    relRight: 'Technical Seed Investors',
     suggestedCaller: {
-      name: 'Marcus Kostas',
-      role: 'Computational Epigrapher',
-      org: 'Heraklion Archive',
-      initials: 'MK',
+      name: 'Patrick Collison',
+      role: 'Co-founder & CEO',
+      org: 'Stripe',
+      initials: 'PC',
     },
   },
   {
-    id: 'microplastic-enzyme',
+    id: 'founding-cto-realtime-voice',
     indexLabel: '03',
-    title: 'Microplastic Enzyme Foundry',
-    category: 'Frontiers',
-    tag: 'BIO-FOUNDRY',
-    broadcastLine: 'Designing ambient-temperature PET/PE hydrolases for municipal water filters',
-    impossibleBefore:
-      'Natural plastic-eating enzymes only worked at 65°C industrial reactors and took decades of blind directed evolution to gain marginal stability.',
-    aiUnlock:
-      'Diffusion protein backbones and zero-shot thermostability predictors generate cold-active catalytic pockets tested in automated 48-hour cell-free assay loops.',
-    firstStep:
-      'Synthesize 96 AI-ranked hydrolase variants targeting 18°C wastewater streams and open-source the catalytic turnover benchmarks.',
-    query: 'Protein design generative biology enzyme engineering synthetic biology founder',
-    relLeft: 'Protein ML Architects',
-    relRight: 'Municipal Water Operators',
-    suggestedCaller: {
-      name: 'Dr. Soren Lind',
-      role: 'Enzyme Design Founder',
-      org: 'PolyClear Bio',
-      initials: 'SL',
-    },
-  },
-  {
-    id: 'open-nasa-exoplanet',
-    indexLabel: '04',
-    title: 'Open NASA Exoplanet Hunter',
-    category: 'Frontiers',
-    tag: 'ASTRO-DATA',
-    broadcastLine: 'Mining 200M forgotten TESS & Kepler light curves for exomoons and ring systems',
-    impossibleBefore:
-      'Standard transit pipelines discard noisy, multi-body, or irregular dips, leaving terabytes of public NASA photometry unexamined by small astronomy teams.',
-    aiUnlock:
-      'Foundation time-series models trained on synthetic N-body transits surface anomalous dip signatures and auto-draft telescope follow-up proposals in minutes.',
-    firstStep:
-      'Run a single-weekend GPU sweep over TESS Sector 1–70 raw FFI pixels and publish the top 500 uncatalogued transit candidates.',
-    query: 'Astrophysics time series machine learning open science telemetry engineer',
-    relLeft: 'Citizen Astronomers',
-    relRight: 'Time-Series ML Engineers',
-    suggestedCaller: {
-      name: 'Nadia Okafor',
-      role: 'Exoplanet Pipeline Lead',
-      org: 'OpenSky Observatory',
-      initials: 'NO',
-    },
-  },
-  {
-    id: 'sperm-whale-lexicon',
-    indexLabel: '05',
-    title: 'Sperm Whale Lexicon',
-    category: 'Frontiers',
-    tag: 'BIO-ACOUSTICS',
-    broadcastLine: 'Mapping combinatorial whale coda rubato into a live two-way acoustic lexicon',
-    impossibleBefore:
-      'Decades of hydrophone recordings were trapped in raw WAV archives; human analysts could only classify coarse click rhythms, missing subtle tempo and vowel-like shifts.',
-    aiUnlock:
-      'Self-supervised audio tokenizers separate overlapping clan voices underwater and uncover context-linked coda syntax paired with drone dive-behavior video.',
-    firstStep:
-      'Align 5,000 hours of Dominica hydrophone arrays with social dive trajectories to test interactive acoustic playback grammar.',
-    query: 'Bioacoustics self-supervised audio speech model marine robotics founder',
-    relLeft: 'Marine Biologists',
-    relRight: 'Audio Representation Researchers',
-    suggestedCaller: {
-      name: 'Claire Moreau',
-      role: 'Acoustic Intelligence Lead',
-      org: 'Ceti Field Ops',
-      initials: 'CM',
-    },
-  },
-  {
-    id: 'orphan-drug-repurposing',
-    indexLabel: '06',
-    title: 'Orphan Disease Drug Repurposing',
-    category: 'Humanity',
-    tag: 'RARE CARE',
-    broadcastLine: 'Matching 4,000 FDA-approved compounds to 7,000 neglected rare genetic conditions',
-    impossibleBefore:
-      'Pharma economics ignore diseases affecting fewer than 2,000 patients, and no single clinician can cross-read 35 million PubMed papers plus raw RNA-seq signatures.',
-    aiUnlock:
-      'Biomedical knowledge graphs coupled with cellular perturbation embeddings rank safe, off-patent compounds with mechanistic citations in hours.',
-    firstStep:
-      'Partner with 3 parent-led rare disease foundations to screen existing generics against patient-derived iPSC organoids this quarter.',
-    query: 'Computational biology drug repurposing clinical genomics rare disease founder',
-    relLeft: 'Patient Advocacy Founders',
-    relRight: 'Computational Chemists',
-    suggestedCaller: {
-      name: 'Dr. David Park',
-      role: 'Rare Disease Investigator',
-      org: 'EveryCure Network',
-      initials: 'DP',
-    },
-  },
-  {
-    id: 'als-non-invasive-voice',
-    indexLabel: '07',
-    title: 'ALS Non-Invasive Voice',
-    category: 'Humanity',
-    tag: 'NEURO-VOICE',
-    broadcastLine: 'Restoring natural conversational speech for ALS patients via surface EMG + voice cloning',
-    impossibleBefore:
-      'Implanted brain-computer interfaces require risky neurosurgery, while eye-tracking boards crawl at 8 words per minute with robotic synthesized output.',
-    aiUnlock:
-      'Ultra-low-latency neural decoders read faint sub-vocal throat/jaw EMG micro-signals and stream personalized voice cloned from 60 seconds of home video.',
-    firstStep:
-      'Ship an open-hardware $240 neckband prototype with sub-180ms phoneme streaming for 25 early-stage ALS beta families.',
-    query: 'Neural interface wearable EMG speech synthesis accessibility hardware founder',
-    relLeft: 'Speech-Language Pathologists',
-    relRight: 'Edge Biosignal Engineers',
-    suggestedCaller: {
-      name: 'Hannah Brooks',
-      role: 'Assistive BCI Founder',
-      org: 'SilentVoice Labs',
-      initials: 'HB',
-    },
-  },
-  {
-    id: 'grandparent-nostr-vault',
-    indexLabel: '08',
-    title: 'Grandparent Nostr Memory Vault',
-    category: 'Humanity',
-    tag: 'SOVEREIGN MEMORY',
-    broadcastLine: 'End-to-end encrypted oral history & voice vault built to outlive every cloud company',
-    impossibleBefore:
-      'Family stories die with elders or rot inside proprietary SaaS clouds that shut down, change pricing, or harvest intimate family recordings.',
-    aiUnlock:
-      'Gentle conversational AI interviewers draw out structured life stories in native dialects, sealing audio and transcripts as Nostr E2EE events replicated across family relays.',
-    firstStep:
-      'Record one 20-minute Sunday conversation with a grandparent, generate an encrypted Nostr memory key, and shard recovery across 3 family devices.',
-    query: 'Nostr cryptography local-first encrypted storage oral history voice AI founder',
-    relLeft: 'Cryptography & Nostr Builders',
-    relRight: 'Family Archivists',
-    suggestedCaller: {
-      name: 'Kenji Sato',
-      role: 'Protocol Architect',
-      org: 'RelayZero',
-      initials: 'KS',
-    },
-  },
-  {
-    id: 'n1-longevity-lab',
-    indexLabel: '09',
-    title: 'N=1 Longevity Lab',
-    category: 'Humanity',
-    tag: 'PRECISION HEALTH',
-    broadcastLine: 'Turning personal blood panels, CGM & sleep telemetry into rigorous N=1 causal trials',
-    impossibleBefore:
-      'Population health averages mislead individual biology, yet running statistically valid personal crossover experiments required a biostatistician.',
-    aiUnlock:
-      'Bayesian causal inference agents design blinded N=1 intervention protocols, flag confounding sleep/stress drift, and synthesize longitudinal biomarker shifts.',
-    firstStep:
-      'Ingest 12 months of wearable + quarterly bloodwork CSVs into a local-first causal notebook and launch one 6-week blinded protocol.',
-    query: 'Biomarker analytics causal inference digital health longevity platform founder',
-    relLeft: 'Preventive Physicians',
-    relRight: 'Causal Inference Engineers',
-    suggestedCaller: {
-      name: 'Dr. Maya Lin',
-      role: 'Clinical Data Architect',
-      org: 'Baseline Health',
-      initials: 'ML',
-    },
-  },
-  {
-    id: 'sensory-glasses-150',
-    indexLabel: '10',
-    title: '$150 Sensory Glasses',
-    category: 'Humanity',
-    tag: 'OPEN HARDWARE',
-    broadcastLine: 'Real-time spatial audio & live captioning glasses under $150 for blind & deaf users',
-    impossibleBefore:
-      'Assistive smart glasses cost $3,500+, depended on brittle cloud subscriptions, and drained batteries within 90 minutes.',
-    aiUnlock:
-      'Quantized 2B vision-language models running on commodity phone NPUs pair with ultra-lightweight open-frame cameras and bone-conduction audio.',
-    firstStep:
-      'Release the 3D-printable hinge CAD, BOM under $142 at 1,000 units, and offline Whisper + VLM scene narrator APK.',
-    query: 'Edge computer vision wearable hardware open source smart glasses founder',
-    relLeft: 'Industrial Hardware Designers',
-    relRight: 'On-Device VLM Engineers',
-    suggestedCaller: {
-      name: 'Tomas Rivera',
-      role: 'Hardware Systems Lead',
-      org: 'ClearSight Open',
-      initials: 'TR',
-    },
-  },
-  {
-    id: 'lost-score-premiere',
-    indexLabel: '11',
-    title: 'Lost Score Premiere',
+    title: 'Founding CTO for Sub-300ms Multilingual Voice AI',
     category: 'Creation',
-    tag: 'SYMPHONIC AI',
-    broadcastLine: 'Reconstructing unfinished centuries-old manuscripts for live chamber premieres',
+    tag: 'TECHNICAL CO-FOUNDER',
+    intentBadge: 'CO-FOUNDER',
+    timestampLabel: 'Live · 7m ago',
+    dealTarget: 'Founding CTO · 25–40%',
+    lookingFor:
+      'Seeking a hands-on WebRTC & real-time speech systems engineer to co-build encrypted, voice-preserving audio rooms across 30 languages.',
+    broadcastLine:
+      'Matching a product founder with a low-latency audio/WebRTC CTO ready to ship day-one voice infrastructure',
     impossibleBefore:
-      'Damaged baroque and romantic sketches with missing inner voices remained silent in library vaults because manual musicological completion took years.',
+      'Finding a rare systems engineer who understands both WebRTC jitter buffers and streaming speech models took 6+ months of cold recruiting.',
     aiUnlock:
-      'Symbolic counterpoint transformers trained on composer-specific voice-leading rules propose multiple historically faithful completions for human conductors to refine.',
+      'Cross-platform hunting across GitHub audio repos, X builders, and verified founders surfaces hands-on speech engineers in minutes.',
     firstStep:
-      'Digitize 4 incomplete 18th-century string quartets from open conservatory archives and rehearse candidate movements with a live quartet.',
-    query: 'Symbolic music AI audio synthesis digital humanities conservatory founder',
-    relLeft: 'Orchestral Conductors',
-    relRight: 'Symbolic Music ML Builders',
-    suggestedCaller: {
-      name: 'Clara Hoffman',
-      role: 'Musicologist & Composer',
-      org: 'Vienna Manuscript Lab',
-      initials: 'CH',
-    },
-  },
-  {
-    id: 'solo-scifi-film',
-    indexLabel: '12',
-    title: 'Solo 90-Min Sci-Fi Film',
-    category: 'Creation',
-    tag: 'CINEMA ENGINE',
-    broadcastLine: 'Directing a theatrical 90-minute sci-fi feature with 1 filmmaker and coherent world state',
-    impossibleBefore:
-      'Feature-length sci-fi required $40M+ VFX pipelines, hundreds of artists, and studio gatekeepers who killed original stories before pre-production.',
-    aiUnlock:
-      'Persistent 3D Gaussian-splat sets, character-consistent camera-controllable video diffusion, and spatial Foley engines turn one director into a full studio.',
-    firstStep:
-      'Lock a 12-scene continuity bible, build 3 reusable 3D world assets, and ship a festival-grade 4-minute proof reel in 14 days.',
-    query: 'Generative video cinema VFX 3D Gaussian splatting indie filmmaker founder',
-    relLeft: 'Independent Directors',
-    relRight: '3D & Video Diffusion Engineers',
-    suggestedCaller: {
-      name: 'Julian Mercer',
-      role: 'AI Film Director',
-      org: 'FrameZero Studio',
-      initials: 'JM',
-    },
-  },
-  {
-    id: 'hometown-storms',
-    indexLabel: '13',
-    title: '100,000 Hometown Storms',
-    category: 'Creation',
-    tag: 'CLIMATE MEMORY',
-    broadcastLine: 'Hyper-local living atlas archiving 100,000 neighborhood weather & climate testimonies',
-    impossibleBefore:
-      'Global climate charts feel abstract while hyper-local storm memories vanish from small-town newspapers, phone videos, and elders’ recollections.',
-    aiUnlock:
-      'Geotagged voice-to-chronicle ingestion aligns personal flood/drought stories with NOAA historical radar tiles into an interactive planetary cinema.',
-    firstStep:
-      'Launch a 60-second voice drop portal across 50 coastal and agricultural counties paired with 1950–2026 local rainfall overlays.',
-    query: 'Geospatial visualization climate data storytelling civic media founder',
-    relLeft: 'Local Historians & Journalists',
-    relRight: 'Geospatial WebGL Builders',
-    suggestedCaller: {
-      name: 'Amara Osei',
-      role: 'Civic Cartographer',
-      org: 'Atlas of Weather',
-      initials: 'AO',
-    },
-  },
-  {
-    id: 'inventor-roundtable-30',
-    indexLabel: '14',
-    title: '30-Language Inventor Roundtable',
-    category: 'Creation',
-    tag: 'VOICE BRIDGE',
-    broadcastLine: 'Real-time voice-preserving roundtables connecting builders across 30 native tongues',
-    impossibleBefore:
-      'Breakthrough hardware hackers in Shenzhen, Sao Paulo, Osaka, and Nairobi rarely collaborated live because English-only rooms filtered out 80% of raw talent.',
-    aiUnlock:
-      'Sub-400ms speech-to-speech translation preserves speaker timbre, technical jargon, and cadence inside encrypted multi-party audio rooms.',
-    firstStep:
-      'Host a weekly 6-person hardware & AI builders roundtable spanning Mandarin, Japanese, Spanish, Arabic, and English with live E2EE transcripts.',
-    query: 'Real-time speech translation WebRTC voice AI multilingual community founder',
-    relLeft: 'Global Hardware Makers',
-    relRight: 'Low-Latency Voice AI Engineers',
+      'Pre-qualify 5 WebRTC/speech builders via Twin-to-Twin technical screening and pair-code a 20-minute latency test.',
+    query: 'WebRTC real-time speech translation low latency voice AI audio systems CTO engineer',
+    relLeft: 'Voice AI Product Founder',
+    relRight: 'WebRTC & Speech Systems CTO',
     suggestedCaller: {
       name: 'Yuki Takahashi',
       role: 'Realtime Audio Lead',
@@ -363,26 +140,351 @@ export const MOONSHOT_IDEAS: MoonshotIdea[] = [
     },
   },
   {
-    id: 'open-robot-14day',
-    indexLabel: '15',
-    title: '14-Day Open Robot',
+    id: 'enterprise-fintech-risk-buyers',
+    indexLabel: '04',
+    title: 'Enterprise FinTech Risk & Compliance Design Partners',
+    category: 'Frontiers',
+    tag: 'ENTERPRISE PIPELINE',
+    intentBadge: 'ENTERPRISE',
+    timestampLabel: 'Live · 11m ago',
+    dealTarget: '$120K ACV Design Partner',
+    lookingFor:
+      'Connecting with VP Risk, Head of Compliance, and Engineering leads at Series B+ fintechs adopting automated underwriting audits.',
+    broadcastLine:
+      'Signing 3 paid enterprise design partners who need deterministic audit trails for AI-assisted credit decisions',
+    impossibleBefore:
+      'Cold outbound into enterprise risk leaders averaged <1% reply rates because generic SDR emails missed real regulatory pain points.',
+    aiUnlock:
+      'Twins negotiate compliance scope, SOC2 fit, and pilot ROI directly before booking a 15-minute live architecture call.',
+    firstStep:
+      'Target 8 fintech risk & payments leaders with a tailored audit-trail sandbox and secure 2 pilot commitments.',
+    query: 'fintech risk underwriting payments compliance infrastructure VP engineering founder',
+    relLeft: 'AI Compliance Founders',
+    relRight: 'FinTech Risk & Compliance Buyers',
+    suggestedCaller: {
+      name: 'Hayden Adams',
+      role: 'Founder',
+      org: 'Uniswap',
+      initials: 'HA',
+    },
+  },
+  {
+    id: 'founding-rl-posttraining-lead',
+    indexLabel: '05',
+    title: 'Founding RL & Post-Training Systems Engineer',
+    category: 'Frontiers',
+    tag: 'CORE ML HIRE',
+    intentBadge: 'AI TALENT',
+    timestampLabel: 'Live · 15m ago',
+    dealTarget: '$280K+ · Founding Equity',
+    lookingFor:
+      'Hunting senior post-training & RLHF engineers who shipped verifiable reward loops, synthetic data pipelines, and GPU inference kernels.',
+    broadcastLine:
+      'Recruiting a hands-on ML systems builder directly from open-source GitHub commits and X research threads',
+    impossibleBefore:
+      'Top post-training engineers ignore recruiter InMails and rarely appear on traditional job boards.',
+    aiUnlock:
+      'Live GitHub + X + Graph hunting verifies actual shipped PRs, evaluation harnesses, and inference optimizations before outreach.',
+    firstStep:
+      'Pull top GitHub/X RL contributors, run Twin technical alignment, and send a direct founder-to-engineer benchmark note.',
+    query: 'reinforcement learning post-training LLM inference CUDA evaluation machine learning engineer',
+    relLeft: 'Frontier AI Lab Founders',
+    relRight: 'RL & Inference Systems Engineers',
+    suggestedCaller: {
+      name: 'Elena Vance',
+      role: 'Formal Methods Lead',
+      org: 'Axiom Lab',
+      initials: 'EV',
+    },
+  },
+  {
+    id: 'b2b-invoice-liquidity-pool',
+    indexLabel: '06',
+    title: 'B2B Trade Receivables & Net-60 Invoice Liquidity',
+    category: 'Frontiers',
+    tag: 'CREDIT LIQUIDITY',
+    intentBadge: 'CASH-FLOW DEAL',
+    timestampLabel: 'Live · 19m ago',
+    dealTarget: '$300K–$2M Asset Pool',
+    lookingFor:
+      'Finding private credit operators and B2B marketplace founders who turn verified enterprise net-60 invoices into instant working capital.',
+    broadcastLine:
+      'Structuring a repeatable receivables facility with marketplace operators and specialty finance buyers',
+    impossibleBefore:
+      'Small B2B marketplaces lacked standardized invoice verification, locking up millions in 60-to-90-day receivables.',
+    aiUnlock:
+      'Automated counterparty verification + cryptographic commitment ledgers cut default ambiguity and attract institutional liquidity.',
+    firstStep:
+      'Compare advance terms across 3 specialty credit founders and align on counterparty verification criteria.',
+    query: 'B2B marketplace fintech credit receivables working capital liquidity founder',
+    relLeft: 'B2B Marketplace Operators',
+    relRight: 'Private Credit Underwriters',
+    suggestedCaller: {
+      name: 'Harry Hurst',
+      role: 'Co-founder & former co-CEO',
+      org: 'Pipe',
+      initials: 'HH',
+    },
+  },
+  {
+    id: 'healthcare-ai-seed-syndicate',
+    indexLabel: '07',
+    title: 'Vertical Healthcare & Clinical AI Seed Syndicate',
+    category: 'Humanity',
+    tag: 'HEALTHCARE SEED',
+    intentBadge: 'FUNDRAISING',
+    timestampLabel: 'Live · 24m ago',
+    dealTarget: '$2M–$4M Seed Round',
+    lookingFor:
+      'Finding digital-health founders and clinical-tech seed partners with warm hospital CIO & payer distribution access.',
+    broadcastLine:
+      'Assembling a high-conviction healthcare seed syndicate with real clinical deployment channels',
+    impossibleBefore:
+      'Clinical AI startups died in 18-month hospital procurement cycles without investors who already held health-system trust.',
+    aiUnlock:
+      'Targeted multi-platform matching locates clinician-founders and health-tech angels who already cleared HIPAA & EHR integrations.',
+    firstStep:
+      'Pre-qualify 6 clinical-AI investors on hospital distribution overlap before sending the live pilot deck.',
+    query: 'digital health clinical AI biotech genomics healthcare investor founder',
+    relLeft: 'Clinical AI Founders',
+    relRight: 'Health-Tech Seed Syndicates',
+    suggestedCaller: {
+      name: 'Dr. Maya Lin',
+      role: 'Clinical Data Architect',
+      org: 'Baseline Health',
+      initials: 'ML',
+    },
+  },
+  {
+    id: 'technical-gtm-cofounder',
+    indexLabel: '08',
+    title: 'Founding GTM Co-Founder for Bottom-Up DevTools',
+    category: 'Creation',
+    tag: 'GTM CO-FOUNDER',
+    intentBadge: 'CO-FOUNDER',
+    timestampLabel: 'Live · 31m ago',
+    dealTarget: 'Co-Founder · 15–30%',
+    lookingFor:
+      'Seeking an ex-founder or founding GTM lead who grew a developer tool from $0 to $3M ARR via GitHub, X, and technical communities.',
+    broadcastLine:
+      'Pairing an open-source technical founder with a builder-native GTM partner who speaks developer workflows',
+    impossibleBefore:
+      'Traditional enterprise sales leaders struggled with self-serve developer adoption, while technical founders lacked outbound velocity.',
+    aiUnlock:
+      'Evidence scoring identifies operators who previously scaled open-source communities into paid enterprise contracts.',
+    firstStep:
+      'Run Twin pre-match on 6 DevTools GTM founders to validate ICP thesis, equity expectations, and 90-day revenue plan.',
+    query: 'developer tools open source growth GTM SaaS founder sales engineering',
+    relLeft: 'Open-Source Product CTO',
+    relRight: 'Developer-Native GTM Co-Founder',
+    suggestedCaller: {
+      name: 'Patrick Collison',
+      role: 'Co-founder & CEO',
+      org: 'Stripe',
+      initials: 'PC',
+    },
+  },
+  {
+    id: 'microplastic-enzyme-lab-partner',
+    indexLabel: '09',
+    title: 'Ambient Microplastic Enzyme Wet-Lab & Pilot Partner',
+    category: 'Frontiers',
+    tag: 'BIO-FOUNDRY',
+    intentBadge: 'FRONTIER',
+    timestampLabel: 'Live · 38m ago',
+    dealTarget: '$250K Research Pilot',
+    lookingFor:
+      'Connecting generative protein-design founders with automated bio-foundries and municipal water operators to assay cold-active PET hydrolases.',
+    broadcastLine:
+      'Partnering AI protein designers with wet-lab foundries for 48-hour ambient wastewater enzyme trials',
+    impossibleBefore:
+      'Natural plastic-eating enzymes required 65°C industrial reactors and years of blind directed evolution before field validation.',
+    aiUnlock:
+      'Diffusion protein backbones + zero-shot thermostability predictors produce 96 testable cold-active variants in a single weekend.',
+    firstStep:
+      'Match with 2 synthetic-biology foundry leads to run a 96-variant 18°C catalytic benchmark this quarter.',
+    query: 'protein design generative biology enzyme engineering synthetic biology biotech founder',
+    relLeft: 'Protein ML Architects',
+    relRight: 'Bio-Foundry & Water Operators',
+    suggestedCaller: {
+      name: 'Dr. Soren Lind',
+      role: 'Enzyme Design Founder',
+      org: 'PolyClear Bio',
+      initials: 'SL',
+    },
+  },
+  {
+    id: 'sovereign-nostr-vault-enterprise',
+    indexLabel: '10',
+    title: 'Sovereign Nostr E2EE Vault for Family Offices',
+    category: 'Humanity',
+    tag: 'ZERO-TRUST VAULT',
+    intentBadge: 'ENTERPRISE',
+    timestampLabel: 'Live · 44m ago',
+    dealTarget: '$80K–$200K Pilot',
+    lookingFor:
+      'Finding cryptography architects and private-wealth CTOs who need local-first, end-to-end encrypted memory & document vaults.',
+    broadcastLine:
+      'Deploying sovereign Nostr E2EE storage with key-sharded recovery for privacy-sensitive families and funds',
+    impossibleBefore:
+      'Sensitive family archives and private records were trapped inside proprietary SaaS clouds with vendor lock-in and breach exposure.',
+    aiUnlock:
+      'Local-first AI indexing paired with Nostr NIP-44 encryption gives instant private search without ever exposing plaintext to servers.',
+    firstStep:
+      'Connect with 3 cryptography & security founders to audit key-recovery UX for non-technical principals.',
+    query: 'Nostr cryptography local-first encrypted storage security privacy protocol founder',
+    relLeft: 'Cryptography Protocol Builders',
+    relRight: 'Family Office & Security CTOs',
+    suggestedCaller: {
+      name: 'Kenji Sato',
+      role: 'Protocol Architect',
+      org: 'RelayZero',
+      initials: 'KS',
+    },
+  },
+  {
+    id: 'sim-to-real-robotics-lead',
+    indexLabel: '11',
+    title: 'Staff Robotics & Sim-to-Real VLA Policy Engineer',
     category: 'Creation',
     tag: 'EMBODIED AI',
-    broadcastLine: 'From blank CAD to walking, task-trained home manipulator built openly in 14 days',
+    intentBadge: 'AI TALENT',
+    timestampLabel: 'Live · 52m ago',
+    dealTarget: 'Staff Robotics · Equity',
+    lookingFor:
+      'Hunting embodied-AI engineers who trained real robot manipulation policies on commodity actuators using Isaac Gym or MuJoCo.',
+    broadcastLine:
+      'Hiring a hands-on robotics policy builder to take open-hardware manipulation from CAD to real kitchen tasks in 14 days',
     impossibleBefore:
-      'Humanoid and mobile manipulators demanded $250k actuator stacks, proprietary firmware, and multi-year control-theory PhDs.',
+      'Mobile manipulators required $250K custom actuator stacks and multi-year control-theory PhD teams.',
     aiUnlock:
-      'Off-the-shelf quasi-direct-drive motors + sim-to-real vision-language-action policies trained overnight in Isaac/MuJoCo compress iteration to days.',
+      'Quasi-direct-drive commodity motors + overnight vision-language-action training compress hardware iteration to days.',
     firstStep:
-      'Publish the $1,800 actuator BOM, teleop data collector, and 3-task kitchen manipulation checkpoint under Apache-2.0.',
-    query: 'Robotics manipulation sim-to-real VLA open hardware actuator founder',
-    relLeft: 'Mechatronics Builders',
-    relRight: 'Robot Policy Researchers',
+      'Hunt active GitHub robotics maintainers and pre-qualify on real teleop transfer benchmarks.',
+    query: 'robotics manipulation sim-to-real VLA embodied AI open hardware actuator engineer founder',
+    relLeft: 'Open Robotics Founders',
+    relRight: 'VLA & Mechatronics Engineers',
     suggestedCaller: {
       name: 'Liam Chen',
       role: 'Embodied AI Builder',
       org: 'OpenArm Collective',
       initials: 'LC',
+    },
+  },
+  {
+    id: 'creator-cinema-angel-checks',
+    indexLabel: '12',
+    title: 'Operator Angels for 1-Person AI Cinema Engine',
+    category: 'Creation',
+    tag: 'ANGEL SYNDICATE',
+    intentBadge: 'FUNDRAISING',
+    timestampLabel: 'Live · 1h ago',
+    dealTarget: '$100K–$300K Angel Checks',
+    lookingFor:
+      'Looking for operator angels in generative video, 3D Gaussian splatting, and creator tools backing a coherent feature-film pipeline.',
+    broadcastLine:
+      'Raising $300K from creative-tech founders who shipped video diffusion, 3D world-state, or VFX products',
+    impossibleBefore:
+      'Feature-length sci-fi demanded $40M+ studio budgets and hundreds of artists before a single frame reached audiences.',
+    aiUnlock:
+      'Persistent 3D Gaussian-splat sets + camera-controllable video diffusion turn one director into an independent studio.',
+    firstStep:
+      'Share our 4-minute continuity proof reel with 5 generative-media angels pre-qualified via Twin-to-Twin.',
+    query: 'generative video 3D Gaussian splatting cinema VFX creator tools AI founder investor',
+    relLeft: 'AI Cinema Engine Founders',
+    relRight: 'Generative Media Angels',
+    suggestedCaller: {
+      name: 'Julian Mercer',
+      role: 'AI Film Director',
+      org: 'FrameZero Studio',
+      initials: 'JM',
+    },
+  },
+  {
+    id: 'als-emg-voice-clinical-collab',
+    indexLabel: '13',
+    title: 'Non-Invasive Surface EMG Speech Hardware Co-Builders',
+    category: 'Humanity',
+    tag: 'NEURO-VOICE',
+    intentBadge: 'FRONTIER',
+    timestampLabel: 'Live · 1h ago',
+    dealTarget: 'Clinical Pilot · 25 Beta',
+    lookingFor:
+      'Connecting edge biosignal hardware engineers with speech-language pathologists to ship a $240 assistive voice neckband for ALS patients.',
+    broadcastLine:
+      'Restoring sub-180ms natural conversational speech via non-invasive surface EMG + personal voice cloning',
+    impossibleBefore:
+      'Implanted BCIs required risky neurosurgery, while eye-tracking boards crawled at 8 words per minute with robotic voices.',
+    aiUnlock:
+      'Tiny edge neural decoders read faint sub-vocal EMG micro-signals and stream personalized speech cloned from 60s of home video.',
+    firstStep:
+      'Pair 2 wearable-EMG engineers with 1 ALS clinical partner to ship 25 beta neckbands this quarter.',
+    query: 'neural interface wearable EMG speech synthesis accessibility medical hardware founder',
+    relLeft: 'Edge Biosignal Engineers',
+    relRight: 'ALS Clinical & Speech Partners',
+    suggestedCaller: {
+      name: 'Hannah Brooks',
+      role: 'Assistive BCI Founder',
+      org: 'SilentVoice Labs',
+      initials: 'HB',
+    },
+  },
+  {
+    id: 'edge-vlm-smart-glasses-odm',
+    indexLabel: '14',
+    title: 'Sub-$150 Assistive Smart Glasses ODM & VLM Partners',
+    category: 'Humanity',
+    tag: 'OPEN HARDWARE',
+    intentBadge: 'ENTERPRISE',
+    timestampLabel: 'Live · 2h ago',
+    dealTarget: '$150K Supply Chain Pilot',
+    lookingFor:
+      'Seeking hardware supply-chain leads and quantized on-device VLM engineers to manufacture $142 BOM spatial-audio glasses.',
+    broadcastLine:
+      'Shipping real-time spatial narration & live captioning glasses under $150 with zero cloud subscription lock-in',
+    impossibleBefore:
+      'Assistive smart glasses cost $3,500+, depended on brittle cloud fees, and died after 90 minutes of battery life.',
+    aiUnlock:
+      'Quantized 2B vision-language models on phone NPUs pair with lightweight open-frame cameras and bone-conduction audio.',
+    firstStep:
+      'Align with 2 industrial ODM founders on a 1,000-unit BOM under $142 and open-source the offline VLM APK.',
+    query: 'edge computer vision wearable hardware supply chain smart glasses VLM founder',
+    relLeft: 'On-Device VLM Engineers',
+    relRight: 'Hardware Supply-Chain & ODM Leads',
+    suggestedCaller: {
+      name: 'Tomas Rivera',
+      role: 'Hardware Systems Lead',
+      org: 'ClearSight Open',
+      initials: 'TR',
+    },
+  },
+  {
+    id: 'formal-verification-lean4-bounties',
+    indexLabel: '15',
+    title: 'Formal Verification & Lean 4 Proof Pipeline Partners',
+    category: 'Frontiers',
+    tag: 'FORMAL MATH',
+    intentBadge: 'FRONTIER',
+    timestampLabel: 'Live · 2h ago',
+    dealTarget: 'Co-Invest & GPU Compute',
+    lookingFor:
+      'Finding formal-methods researchers and distributed GPU engineers building machine-checkable Lean 4 verification for mission-critical code.',
+    broadcastLine:
+      'Pairing Lean 4 theorem-prover researchers with GPU systems engineers for automated proof verification',
+    impossibleBefore:
+      'Handcrafted formal proofs took years of rare PhD labor, restricting machine-checked verification to tiny aerospace kernels.',
+    aiUnlock:
+      'Neural tactic generation + distributed SAT clause synthesis prunes search trees by 10^8x while emitting 100% checkable certificates.',
+    firstStep:
+      'Recruit 3 Lean 4 & distributed systems researchers to publish an open verifiable proof bounty ledger.',
+    query: 'formal verification Lean 4 theorem prover distributed systems GPU cryptography researcher',
+    relLeft: 'Formal Methods Researchers',
+    relRight: 'Distributed GPU Systems Engineers',
+    suggestedCaller: {
+      name: 'Elena Vance',
+      role: 'Formal Methods Lead',
+      org: 'Axiom Lab',
+      initials: 'EV',
     },
   },
 ];
@@ -428,8 +530,8 @@ export const FEATURED_BUILDERS: FeaturedBuilder[] = [
     role: 'Formal Methods Lead',
     organization: 'Axiom Lab',
     specialty: 'Lean 4 & SAT Proofs',
-    topicLabel: 'AI-assisted formal math & Ramsey bounds',
-    askFirst: 'How do you shard SAT proof obligations without losing Lean 4 composability?',
+    topicLabel: 'AI-assisted formal math & verification pipelines',
+    askFirst: 'How do you shard proof obligations without losing Lean 4 composability?',
     tags: ['math', 'lean4', 'formal', 'research'],
   },
   {
