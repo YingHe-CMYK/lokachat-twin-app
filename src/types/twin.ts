@@ -8,6 +8,8 @@ export interface AuthSession {
   userId: string;
   accountId?: string;
   email: string;
+  phone?: string;
+  phoneVerified?: boolean;
   token?: string;
   accountToken?: string;
   walletAddress?: string;

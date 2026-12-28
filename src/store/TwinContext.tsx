@@ -75,11 +75,15 @@ import {
   saveTwinTrainingRemote,
   sendAuthCode,
   SendAuthCodeResult,
+  sendSmsAuthCodeRemote,
+  SendSmsAuthCodeResult,
   sendChatTurnRemote,
   sendEmailInvitesRemote,
   setSessionBearerToken,
   verifyAuthCode,
   VerifyAuthCodeResult,
+  verifySmsAuthCodeRemote,
+  VerifySmsAuthCodeResult,
 } from '../services/platformApi';
 import {
   evolveOutreachWithLlm,
@@ -399,10 +403,17 @@ interface TwinContextValue {
   mind: TwinMindState;
   threads: MessageThread[];
   unreadCount: number;
-  // Auth & 2-step onboarding session
+  // Auth & 3-step onboarding session (Email + Phone SMS Verification first)
   authSession: AuthSession | null;
   requestEmailCode: (email: string) => Promise<SendAuthCodeResult>;
   verifyEmailSession: (email: string, code: string) => Promise<VerifyAuthCodeResult>;
+  requestSmsCode: (email: string, phone: string, countryCode?: string) => Promise<SendSmsAuthCodeResult>;
+  verifySmsSession: (
+    email: string,
+    phone: string,
+    code: string,
+    countryCode?: string,
+  ) => Promise<VerifySmsAuthCodeResult>;
   startStandaloneSession: (optionalEmail?: string) => Promise<AuthSession>;
   saveTwinName: (twinName: string) => Promise<SaveTwinNameResult>;
   signOutAndResetSetup: () => Promise<void>;
@@ -632,7 +643,12 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
               ...createSeedMind(),
               ...parsed,
               twinName: resolvedTwinName,
-              onboarded: Boolean(parsedSession?.verified && parsedSession?.twinNamed),
+              onboarded: Boolean(
+                parsedSession?.verified &&
+                  parsedSession?.email?.trim() &&
+                  parsedSession?.phoneVerified &&
+                  parsedSession?.twinNamed,
+              ),
               connectedSources,
               completedTasks,
               similarityPct: computeSimilarity(connectedSources, completedTasks),
@@ -948,6 +964,13 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     return sendAuthCode(email);
   }, []);
 
+  const requestSmsCode = useCallback(
+    async (email: string, phone: string, countryCode = '+1') => {
+      return sendSmsAuthCodeRemote(email, phone, countryCode);
+    },
+    [],
+  );
+
   const refreshIntegrations = useCallback(async () => {
     const res = await fetchSystemIntegrations();
     if (res.ok && res.data) {
@@ -1023,6 +1046,50 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
     [persistMind],
   );
 
+  const verifySmsSession = useCallback(
+    async (email: string, phone: string, code: string, countryCode = '+1') => {
+      const res = await verifySmsAuthCodeRemote(
+        email,
+        phone,
+        code,
+        countryCode,
+        vaultIdentityRef.current.npub,
+      );
+      if (res.ok && res.session) {
+        const nextSession: AuthSession = {
+          ...res.session,
+          phone: res.session.phone || phone,
+          phoneVerified: true,
+        };
+        authSessionRef.current = nextSession;
+        setSessionBearerToken(nextSession.token);
+        setAuthSession(nextSession);
+        await AsyncStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(nextSession)).catch(() => {});
+        if (nextSession.twinName) {
+          persistMind(prev => ({
+            ...prev,
+            twinName: nextSession.twinName,
+            onboarded: Boolean(
+              nextSession.verified &&
+                nextSession.email &&
+                nextSession.phoneVerified &&
+                nextSession.twinNamed,
+            ),
+            cognitivePair: buildCognitivePair(
+              nextSession.twinName,
+              prev.role,
+              prev.currentGoal,
+              prev.bias,
+              prev.tone,
+            ),
+          }));
+        }
+      }
+      return res;
+    },
+    [persistMind],
+  );
+
   const startStandaloneSession = useCallback(async (optionalEmail?: string): Promise<AuthSession> => {
     const cleanEmail = (optionalEmail || '').trim().toLowerCase();
     const npub = vaultIdentityRef.current.npub || `npub_local_${Date.now().toString(36)}`;
@@ -1068,6 +1135,8 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         userId: currentSession?.userId || npubId || `usr_${Date.now().toString(36)}`,
         accountId: currentSession?.accountId || currentSession?.userId || npubId,
         email,
+        phone: currentSession?.phone,
+        phoneVerified: currentSession?.phoneVerified,
         token: currentSession?.token,
         accountToken: currentSession?.accountToken,
         walletAddress: currentSession?.walletAddress,
@@ -2339,6 +2408,8 @@ export function TwinProvider({ children }: { children: React.ReactNode }) {
         authSession,
         requestEmailCode,
         verifyEmailSession,
+        requestSmsCode,
+        verifySmsSession,
         startStandaloneSession,
         saveTwinName,
         signOutAndResetSetup,

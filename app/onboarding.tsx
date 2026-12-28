@@ -17,14 +17,13 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Cpu,
   KeyRound,
   Mail,
+  MessageSquare,
   ShieldCheck,
+  Smartphone,
   Sparkles,
-  User,
 } from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../src/theme/tokens';
 import { useTwin } from '../src/store/TwinContext';
@@ -33,9 +32,20 @@ import {
   hasDirectLlmConfigured,
   testDirectLlmConnection,
 } from '../src/services/directLlm';
+import { maskPhoneNumber } from '../src/services/platformApi';
 import { ByokProvider } from '../src/types/twin';
 
 const TWIN_NAME_PRESETS = ['Nora', 'Atlas', 'Sora'];
+
+const COUNTRY_CODES: Array<{ code: string; label: string }> = [
+  { code: '+1', label: 'US/CA +1' },
+  { code: '+86', label: 'CN +86' },
+  { code: '+82', label: 'KR +82' },
+  { code: '+852', label: 'HK +852' },
+  { code: '+65', label: 'SG +65' },
+  { code: '+44', label: 'UK +44' },
+  { code: '+81', label: 'JP +81' },
+];
 
 const QUICK_MODEL_PROVIDERS: { id: Exclude<ByokProvider, 'auto'>; label: string }[] = [
   { id: 'openai', label: 'OpenAI' },
@@ -59,32 +69,33 @@ export default function OnboardingScreen() {
     authSession,
     mind,
     apiOnline,
-    accountServerUrl,
-    accountConfig,
-    updateAccountServerUrl,
     byokConfig,
     updateByokConfig,
     vaultIdentity,
-    requestEmailCode,
-    verifyEmailSession,
-    startStandaloneSession,
+    requestSmsCode,
+    verifySmsSession,
     saveTwinName,
   } = useTwin();
 
-  const [step, setStep] = useState<1 | 2 | 3>(() =>
-    authSession?.verified && !authSession?.twinNamed ? 2 : 1,
+  const hasVerifiedStep1 = Boolean(
+    authSession?.verified && authSession?.email?.trim() && authSession?.phoneVerified,
   );
 
-  // Step 1 — Standalone-First Local Nostr Identity + Optional Collapsible Server Email OTP & Account Bridge (:8780)
-  const [handleOrEmail, setHandleOrEmail] = useState(authSession?.email || '');
-  const [serverOtpOpen, setServerOtpOpen] = useState(false);
-  const [accountServerDraft, setAccountServerDraft] = useState(accountServerUrl || '');
-  const [probingAccountServer, setProbingAccountServer] = useState(false);
-  const [accountBridgeStatus, setAccountBridgeStatus] = useState('');
-  const [accountBridgeOk, setAccountBridgeOk] = useState(false);
+  const [step, setStep] = useState<1 | 2 | 3>(() =>
+    hasVerifiedStep1 && !authSession?.twinNamed ? 2 : 1,
+  );
+
+  // Step 1 — Mandatory Email + Mobile Phone SMS Verification
   const [email, setEmail] = useState(authSession?.email || '');
+  const [countryCode, setCountryCode] = useState('+1');
+  const [phoneDigits, setPhoneDigits] = useState(() => {
+    const existing = authSession?.phone || '';
+    return existing.replace(/^\+\d{1,3}/, '').replace(/[^0-9]/g, '');
+  });
   const [codeSent, setCodeSent] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [devCode, setDevCode] = useState('');
+  const [maskedPhoneDisplay, setMaskedPhoneDisplay] = useState('');
   const [deliveryStatus, setDeliveryStatus] = useState<string>('');
   const [code, setCode] = useState('');
   const [sendingCode, setSendingCode] = useState(false);
@@ -97,7 +108,7 @@ export default function OnboardingScreen() {
   const [savingTwin, setSavingTwin] = useState(false);
   const [step2Error, setStep2Error] = useState('');
 
-  // Step 3 — Optional Quick Paste Model API Key
+  // Step 3 — Optional Model API Key
   const [quickProvider, setQuickProvider] = useState<Exclude<ByokProvider, 'auto'>>(
     byokConfig.provider === 'auto' ? 'openai' : byokConfig.provider,
   );
@@ -106,21 +117,29 @@ export default function OnboardingScreen() {
   const [keyError, setKeyError] = useState('');
 
   useEffect(() => {
-    if (authSession?.verified && !authSession?.twinNamed) {
-      setHandleOrEmail(authSession.email || '');
-      setEmail(authSession.email || '');
+    if (hasVerifiedStep1 && !authSession?.twinNamed && step === 1) {
+      setEmail(authSession?.email || '');
+      if (authSession?.phone) {
+        setMaskedPhoneDisplay(maskPhoneNumber(authSession.phone, countryCode));
+      }
       setStep(2);
     }
-  }, [authSession?.email, authSession?.twinNamed, authSession?.verified]);
+  }, [authSession?.email, authSession?.phone, authSession?.twinNamed, countryCode, hasVerifiedStep1, step]);
+
+  // 60-second SMS resend cooldown timer
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResendCooldown(prev => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
 
   const displayName = twinName.trim() || 'Nora';
-  const isStandaloneSession = !authSession || authSession.source === 'standalone';
-  const displayIdentity = (authSession?.email || handleOrEmail || email || '').trim();
-  const nameplateSubtitle = isStandaloneSession
-    ? displayIdentity
-      ? `${displayIdentity} · Local Nostr Identity`
-      : `Local Nostr Identity · ${vaultIdentity.npub.slice(0, 16)}…`
-    : `Paired with ${displayIdentity}`;
+  const verifiedEmailDisplay = (authSession?.email || email || '').trim();
+  const verifiedPhoneDisplay =
+    maskedPhoneDisplay ||
+    (authSession?.phone ? maskPhoneNumber(authSession.phone, countryCode) : '');
 
   const tapHaptic = () => {
     if (Platform.OS !== 'web') {
@@ -128,64 +147,42 @@ export default function OnboardingScreen() {
     }
   };
 
-  useEffect(() => {
-    setAccountServerDraft(accountServerUrl || '');
-  }, [accountServerUrl]);
-
-  const handleProbeAccountBridge = async () => {
-    tapHaptic();
-    setProbingAccountServer(true);
-    setAccountBridgeStatus('');
-    try {
-      const res = await updateAccountServerUrl(accountServerDraft);
-      if (res.ok && res.config.ready) {
-        setAccountBridgeOk(true);
-        setAccountBridgeStatus(
-          `Privy Ready · ${res.config.appId ? res.config.appId.slice(0, 14) : 'Connected'}`,
-        );
-      } else if (res.ok) {
-        setAccountBridgeOk(false);
-        setAccountBridgeStatus('Reachable · Privy App ID not configured');
-      } else {
-        setAccountBridgeOk(false);
-        setAccountBridgeStatus(res.error || 'Not configured');
-      }
-    } finally {
-      setProbingAccountServer(false);
-    }
-  };
-
-  const handleStartStandalone = async () => {
-    setErrorMsg('');
-    setStep2Error('');
-    tapHaptic();
-    await startStandaloneSession(handleOrEmail.trim());
-    setStep(2);
-  };
-
-  const handleSendCode = async () => {
+  const handleSendSmsCode = async () => {
+    if (sendingCode || resendCooldown > 0) return;
     setErrorMsg('');
     setStatusNote('');
     setDeliveryStatus('');
-    const trimmed = email.trim().toLowerCase();
-    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setErrorMsg('Please enter a valid email address.');
+
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMsg('Please enter a valid email address (e.g. you@company.com).');
       return;
     }
+
+    const digits = phoneDigits.replace(/[^0-9]/g, '');
+    if (digits.length < 6 || digits.length > 15) {
+      setErrorMsg('Please enter a valid mobile phone number (6–15 digits).');
+      return;
+    }
+
     tapHaptic();
     setSendingCode(true);
     try {
-      const res = await requestEmailCode(trimmed);
+      const res = await requestSmsCode(trimmedEmail, digits, countryCode);
       setDeliveryStatus(res.deliveryStatus);
+      setMaskedPhoneDisplay(res.maskedPhone);
+
       if (!res.ok) {
         setCodeSent(false);
         setDevCode('');
         setErrorMsg(res.message);
         return;
       }
+
       setCodeSent(true);
       setDevCode(res.devCode || '');
       setStatusNote(res.message);
+      setResendCooldown(res.cooldownSec || 60);
     } finally {
       setSendingCode(false);
     }
@@ -198,23 +195,29 @@ export default function OnboardingScreen() {
     setErrorMsg('');
   };
 
-  const handleVerify = async () => {
+  const handleVerifySms = async () => {
+    if (verifying) return;
     setErrorMsg('');
+
     const cleanCode = code.trim();
     if (!/^\d{6}$/.test(cleanCode)) {
-      setErrorMsg('Enter the 6-digit verification code.');
+      setErrorMsg('Enter the 6-digit SMS verification code.');
       return;
     }
+
     tapHaptic();
     setVerifying(true);
     try {
-      const res = await verifyEmailSession(email, cleanCode);
+      const res = await verifySmsSession(email.trim(), phoneDigits.trim(), cleanCode, countryCode);
       if (!res.ok) {
         setErrorMsg(res.message);
         return;
       }
       if (res.session?.twinName) {
         setTwinName(res.session.twinName);
+      }
+      if (res.session?.phone) {
+        setMaskedPhoneDisplay(maskPhoneNumber(res.session.phone, countryCode));
       }
       setStep(2);
     } finally {
@@ -277,6 +280,8 @@ export default function OnboardingScreen() {
     router.replace('/(tabs)');
   };
 
+  const isLiveCarrierSms = deliveryStatus === 'sent';
+
   return (
     <View style={styles.root}>
       <SafeAreaView style={styles.safe}>
@@ -310,264 +315,224 @@ export default function OnboardingScreen() {
               <View style={[styles.progressBar, step === 3 && styles.progressBarActive]} />
             </View>
 
-            {/* ==================== STEP 1: STANDALONE-FIRST IDENTITY ==================== */}
+            {/* ==================== STEP 1: MANDATORY EMAIL + PHONE SMS VERIFICATION ==================== */}
             {step === 1 ? (
               <View style={styles.stepWrap}>
                 <View style={styles.headerBlock}>
-                  <Text style={styles.eyebrow}>STEP 1 · SOVEREIGN IDENTITY</Text>
-                  <Text style={styles.title}>Create your 1:1 Twin</Text>
+                  <Text style={styles.eyebrow}>STEP 1 · EMAIL &amp; SMS REGISTRATION</Text>
+                  <Text style={styles.title}>Verify your account</Text>
                   <Text style={styles.subtitle}>
-                    Runs 100% standalone on your phone with a real BIP-340 Nostr secp256k1 keypair
-                    and direct model APIs—no backend server required.
+                    Submit your email and verify your mobile phone via SMS to activate your 1:1 AI
+                    Twin and 100x Open-Web Superconnector.
                   </Text>
                 </View>
 
-                {/* Primary Zero-Friction Standalone Card */}
                 <View style={styles.card}>
-                  <View style={styles.standaloneBadgeRow}>
-                    <ShieldCheck color={Colors.signalLive} size={14} strokeWidth={2.2} />
-                    <Text style={styles.standaloneBadgeText}>
-                      LOCAL NOSTR IDENTITY · {vaultIdentity.npub.slice(0, 18)}…
-                    </Text>
-                  </View>
-
-                  <Text style={styles.fieldLabel}>DISPLAY NAME OR EMAIL (OPTIONAL)</Text>
+                  {/* Required Email Field */}
+                  <Text style={styles.fieldLabel}>WORK OR PERSONAL EMAIL *</Text>
                   <View style={styles.inputRow}>
-                    <User color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
+                    <Mail color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
                     <TextInput
-                      value={handleOrEmail}
-                      onChangeText={setHandleOrEmail}
-                      placeholder="e.g. Alex Chen or you@company.com"
+                      value={email}
+                      onChangeText={val => {
+                        setEmail(val);
+                        setErrorMsg('');
+                      }}
+                      placeholder="you@company.com"
                       placeholderTextColor={Colors.inkTertiary}
-                      autoCapitalize="words"
+                      keyboardType="email-address"
+                      autoCapitalize="none"
                       autoCorrect={false}
-                      returnKeyType="go"
-                      onSubmitEditing={handleStartStandalone}
+                      textContentType="emailAddress"
+                      returnKeyType="next"
                       style={styles.textInput}
                     />
                   </View>
 
-                  <Pressable
-                    onPress={handleStartStandalone}
-                    style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
+                  {/* Country Code Selector Pills */}
+                  <Text style={styles.fieldLabel}>MOBILE PHONE (SMS VERIFICATION) *</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.countryPillsRow}
                   >
-                    <Text style={styles.primaryBtnText}>Continue · Local Nostr Identity</Text>
-                    <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
-                  </Pressable>
-                </View>
+                    {COUNTRY_CODES.map(item => {
+                      const active = countryCode === item.code;
+                      return (
+                        <Pressable
+                          key={item.code}
+                          onPress={() => {
+                            tapHaptic();
+                            setCountryCode(item.code);
+                            setErrorMsg('');
+                          }}
+                          style={({ pressed }) => [
+                            styles.countryPill,
+                            active && styles.countryPillActive,
+                            pressed && styles.btnPressed,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.countryPillText,
+                              active && styles.countryPillTextActive,
+                            ]}
+                          >
+                            {item.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
 
-                {/* Collapsible Secondary Option: Self-Hosted Loka Server Email OTP */}
-                <View style={styles.serverToggleCard}>
+                  {/* Mobile Phone Input */}
+                  <View style={styles.inputRow}>
+                    <Smartphone color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
+                    <Text style={styles.ccPrefixText}>{countryCode}</Text>
+                    <View style={styles.ccDivider} />
+                    <TextInput
+                      value={phoneDigits}
+                      onChangeText={val => {
+                        setPhoneDigits(val.replace(/[^0-9\s-]/g, '').slice(0, 18));
+                        setErrorMsg('');
+                      }}
+                      placeholder={countryCode === '+86' ? '138 0013 8000' : '415 555 0199'}
+                      placeholderTextColor={Colors.inkTertiary}
+                      keyboardType="phone-pad"
+                      textContentType="telephoneNumber"
+                      returnKeyType="done"
+                      onSubmitEditing={handleSendSmsCode}
+                      style={styles.textInput}
+                    />
+                  </View>
+
+                  {/* Primary Obsidian Send SMS Verification Code CTA */}
                   <Pressable
-                    onPress={() => {
-                      tapHaptic();
-                      setServerOtpOpen(prev => !prev);
-                      setErrorMsg('');
-                    }}
-                    style={styles.serverToggleHeader}
+                    onPress={handleSendSmsCode}
+                    disabled={sendingCode || resendCooldown > 0}
+                    style={({ pressed }) => [
+                      styles.primaryBtn,
+                      (sendingCode || resendCooldown > 0) && styles.btnDisabled,
+                      pressed && styles.btnPressed,
+                    ]}
                   >
-                    <View style={styles.serverToggleLeft}>
-                      <Mail color={Colors.inkSecondary} size={14} strokeWidth={2} />
-                      <Text style={styles.serverToggleTitle}>
-                        Connect to Loka Server (Email OTP)
-                      </Text>
-                    </View>
-                    {serverOtpOpen ? (
-                      <ChevronUp color={Colors.inkTertiary} size={16} strokeWidth={2} />
+                    {sendingCode ? (
+                      <ActivityIndicator size="small" color={Colors.ctaInk} />
                     ) : (
-                      <ChevronDown color={Colors.inkTertiary} size={16} strokeWidth={2} />
+                      <MessageSquare color={Colors.ctaInk} size={15} strokeWidth={2.2} />
                     )}
+                    <Text style={styles.primaryBtnText}>
+                      {sendingCode
+                        ? 'Sending SMS Code…'
+                        : resendCooldown > 0
+                          ? `Resend SMS in ${resendCooldown}s`
+                          : codeSent
+                            ? 'Resend SMS Verification Code'
+                            : 'Send SMS Verification Code'}
+                    </Text>
                   </Pressable>
 
-                  {serverOtpOpen ? (
-                    <View style={styles.serverOtpBody}>
-                      <Text style={styles.serverOtpHint}>
-                        Only needed if you are syncing with a self-hosted Loka Server (:8000) or
-                        Account Server / Privy Bridge (:8780).
-                      </Text>
-
-                      <Text style={styles.fieldLabel}>ACCOUNT SERVER (:8780 / PRIVY)</Text>
-                      <View style={styles.inputRow}>
-                        <KeyRound color={Colors.inkTertiary} size={15} strokeWidth={1.9} />
-                        <TextInput
-                          value={accountServerDraft}
-                          onChangeText={setAccountServerDraft}
-                          placeholder="Optional: http://127.0.0.1:8780"
-                          placeholderTextColor={Colors.inkTertiary}
-                          autoCapitalize="none"
-                          autoCorrect={false}
-                          style={styles.textInput}
-                        />
-                      </View>
-
-                      <Pressable
-                        onPress={handleProbeAccountBridge}
-                        disabled={probingAccountServer}
-                        style={({ pressed }) => [styles.ceramicBtn, pressed && styles.btnPressed]}
-                      >
-                        {probingAccountServer ? (
-                          <ActivityIndicator size="small" color={Colors.inkPrimary} />
-                        ) : (
-                          <ShieldCheck color={Colors.inkPrimary} size={14} strokeWidth={2} />
-                        )}
-                        <Text style={styles.ceramicBtnText}>
-                          {probingAccountServer ? 'Probing /api/config…' : 'Probe /api/config'}
-                        </Text>
-                      </Pressable>
-
-                      {accountBridgeStatus || accountConfig?.ready ? (
+                  {/* Honest SMS Delivery Status Card */}
+                  {statusNote ? (
+                    <View
+                      style={[
+                        styles.deliveryCard,
+                        isLiveCarrierSms ? styles.deliveryCardLive : styles.deliveryCardDev,
+                      ]}
+                    >
+                      <View style={styles.deliveryStatusHeader}>
                         <View
                           style={[
                             styles.deliveryStatusBadge,
-                            accountBridgeOk || accountConfig?.ready
-                              ? styles.deliveryBadgeLive
-                              : styles.deliveryBadgeDev,
+                            isLiveCarrierSms ? styles.deliveryBadgeLive : styles.deliveryBadgeDev,
                           ]}
                         >
                           <Text
                             style={[
                               styles.deliveryStatusBadgeText,
-                              (accountBridgeOk || accountConfig?.ready) &&
-                                styles.deliveryStatusBadgeTextLive,
+                              isLiveCarrierSms && styles.deliveryStatusBadgeTextLive,
                             ]}
                           >
-                            {accountBridgeStatus ||
-                              (accountConfig?.ready
-                                ? `Privy Ready · ${accountConfig.appId.slice(0, 14)}`
-                                : 'Not Configured')}
+                            {isLiveCarrierSms
+                              ? 'LIVE SMS SENT'
+                              : deliveryStatus === 'dev_fallback'
+                                ? 'DEV SMS FALLBACK · NO CARRIER'
+                                : 'STANDALONE PREVIEW · NO CARRIER'}
                           </Text>
                         </View>
-                      ) : null}
+                        {maskedPhoneDisplay ? (
+                          <Text style={styles.maskedPhoneText}>{maskedPhoneDisplay}</Text>
+                        ) : null}
+                      </View>
+                      <Text style={styles.statusNote}>{statusNote}</Text>
+                    </View>
+                  ) : null}
 
-                      <Text style={styles.fieldLabel}>LOKA PLATFORM EMAIL OTP</Text>
+                  {/* Honest Dev / Preview Code Banner with 1-Tap Fill Code */}
+                  {codeSent && devCode ? (
+                    <Pressable
+                      onPress={handleFillDevCode}
+                      style={({ pressed }) => [styles.devCodeBanner, pressed && styles.btnPressed]}
+                    >
+                      <View style={styles.devCodeLeft}>
+                        <Sparkles color={Colors.inkPrimary} size={14} strokeWidth={2} />
+                        <Text style={styles.devCodeText}>
+                          {deliveryStatus === 'dev_fallback' ? 'Test SMS code:' : 'Preview code:'}{' '}
+                          <Text style={styles.devCodeStrong}>{devCode}</Text>
+                        </Text>
+                      </View>
+                      <View style={styles.devFillPill}>
+                        <Text style={styles.devFillPillText}>Fill Code</Text>
+                      </View>
+                    </Pressable>
+                  ) : null}
+
+                  {/* 6-Digit SMS Code Input + Verify SMS & Continue */}
+                  {codeSent ? (
+                    <View style={styles.verifyBlock}>
+                      <Text style={styles.fieldLabel}>6-DIGIT SMS VERIFICATION CODE</Text>
                       <View style={styles.inputRow}>
-                        <Mail color={Colors.inkTertiary} size={15} strokeWidth={1.9} />
+                        <KeyRound color={Colors.inkTertiary} size={15} strokeWidth={1.9} />
                         <TextInput
-                          value={email}
+                          value={code}
                           onChangeText={val => {
-                            setEmail(val);
+                            setCode(val.replace(/[^0-9]/g, '').slice(0, 6));
                             setErrorMsg('');
                           }}
-                          placeholder="you@company.com"
+                          placeholder="000000"
                           placeholderTextColor={Colors.inkTertiary}
-                          keyboardType="email-address"
-                          autoCapitalize="none"
-                          autoCorrect={false}
-                          returnKeyType="done"
-                          onSubmitEditing={handleSendCode}
-                          style={styles.textInput}
+                          keyboardType="number-pad"
+                          textContentType="oneTimeCode"
+                          returnKeyType="go"
+                          onSubmitEditing={handleVerifySms}
+                          style={[styles.textInput, styles.codeInput]}
                         />
                       </View>
 
                       <Pressable
-                        onPress={handleSendCode}
-                        disabled={sendingCode}
-                        style={({ pressed }) => [styles.ceramicBtn, pressed && styles.btnPressed]}
+                        onPress={handleVerifySms}
+                        disabled={verifying || code.trim().length !== 6}
+                        style={({ pressed }) => [
+                          styles.primaryBtn,
+                          (verifying || code.trim().length !== 6) && styles.btnDisabled,
+                          pressed && styles.btnPressed,
+                        ]}
                       >
-                        {sendingCode ? (
-                          <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                        {verifying ? (
+                          <ActivityIndicator size="small" color={Colors.ctaInk} />
                         ) : (
-                          <Mail color={Colors.inkPrimary} size={14} strokeWidth={2} />
+                          <>
+                            <Text style={styles.primaryBtnText}>Verify SMS &amp; Continue</Text>
+                            <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                          </>
                         )}
-                        <Text style={styles.ceramicBtnText}>
-                          {sendingCode ? 'Sending Code…' : codeSent ? 'Resend Code' : 'Send Code'}
-                        </Text>
                       </Pressable>
+                    </View>
+                  ) : null}
 
-                      {statusNote ? (
-                        <View style={styles.deliveryStatusRow}>
-                          <View
-                            style={[
-                              styles.deliveryStatusBadge,
-                              deliveryStatus === 'sent_via_resend' ||
-                              deliveryStatus === 'sent_via_smtp'
-                                ? styles.deliveryBadgeLive
-                                : styles.deliveryBadgeDev,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.deliveryStatusBadgeText,
-                                (deliveryStatus === 'sent_via_resend' ||
-                                  deliveryStatus === 'sent_via_smtp') &&
-                                  styles.deliveryStatusBadgeTextLive,
-                              ]}
-                            >
-                              {deliveryStatus === 'sent_via_resend'
-                                ? 'SENT VIA RESEND'
-                                : deliveryStatus === 'sent_via_smtp'
-                                  ? 'SENT VIA SMTP'
-                                  : 'DEV MODE · NO EMAIL PROVIDER'}
-                            </Text>
-                          </View>
-                          <Text style={styles.statusNote}>{statusNote}</Text>
-                        </View>
-                      ) : null}
-
-                      {codeSent && devCode ? (
-                        <Pressable
-                          onPress={handleFillDevCode}
-                          style={({ pressed }) => [
-                            styles.devCodeBanner,
-                            pressed && styles.btnPressed,
-                          ]}
-                        >
-                          <View style={styles.devCodeLeft}>
-                            <Sparkles color={Colors.inkPrimary} size={14} strokeWidth={2} />
-                            <Text style={styles.devCodeText}>
-                              Dev code: <Text style={styles.devCodeStrong}>{devCode}</Text>
-                            </Text>
-                          </View>
-                          <View style={styles.devFillPill}>
-                            <Text style={styles.devFillPillText}>Tap to fill</Text>
-                          </View>
-                        </Pressable>
-                      ) : null}
-
-                      {codeSent ? (
-                        <View style={styles.verifyBlock}>
-                          <View style={styles.inputRow}>
-                            <KeyRound color={Colors.inkTertiary} size={15} strokeWidth={1.9} />
-                            <TextInput
-                              value={code}
-                              onChangeText={val => {
-                                setCode(val.replace(/[^0-9]/g, '').slice(0, 6));
-                                setErrorMsg('');
-                              }}
-                              placeholder="Enter 6-digit code"
-                              placeholderTextColor={Colors.inkTertiary}
-                              keyboardType="number-pad"
-                              returnKeyType="go"
-                              onSubmitEditing={handleVerify}
-                              style={[styles.textInput, styles.codeInput]}
-                            />
-                          </View>
-
-                          <Pressable
-                            onPress={handleVerify}
-                            disabled={verifying}
-                            style={({ pressed }) => [
-                              styles.primaryBtn,
-                              pressed && styles.btnPressed,
-                            ]}
-                          >
-                            {verifying ? (
-                              <ActivityIndicator size="small" color={Colors.ctaInk} />
-                            ) : (
-                              <>
-                                <Text style={styles.primaryBtnText}>Verify &amp; Continue</Text>
-                                <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
-                              </>
-                            )}
-                          </Pressable>
-                        </View>
-                      ) : null}
-
-                      {errorMsg ? (
-                        <View style={styles.errorBox}>
-                          <Text style={styles.errorText}>{errorMsg}</Text>
-                        </View>
-                      ) : null}
+                  {errorMsg ? (
+                    <View style={styles.errorBox}>
+                      <Text style={styles.errorText}>{errorMsg}</Text>
                     </View>
                   ) : null}
                 </View>
@@ -575,8 +540,8 @@ export default function OnboardingScreen() {
                 <View style={styles.securityNote}>
                   <ShieldCheck color={Colors.signalLive} size={14} strokeWidth={2} />
                   <Text style={styles.securityNoteText}>
-                    BIP-340 Schnorr secp256k1 · Epoch #{vaultIdentity.keyEpoch} ·{' '}
-                    {vaultIdentity.cipherName}
+                    E2EE Nostr Keypair · {vaultIdentity.npub.slice(0, 16)}… · Epoch #
+                    {vaultIdentity.keyEpoch}
                   </Text>
                 </View>
               </View>
@@ -589,17 +554,23 @@ export default function OnboardingScreen() {
                   <Text style={styles.eyebrow}>STEP 2 · NAME YOUR 1:1 TWIN</Text>
                   <Text style={styles.title}>Name your 1:1 Twin</Text>
                   <Text style={styles.subtitle}>
-                    This is your 1:1 AI Twin—your personal cognitive counterpart that joins voice
-                    roundtables with you and distills your conclusions into permanent memory.
+                    Your verified 1:1 AI Twin scouts across X, LinkedIn, Reddit, GitHub &amp; 2,174
+                    founders and pre-screens matches before Double Opt-In intros.
                   </Text>
                 </View>
 
-                {/* Pure White Ceramic Twin Nameplate Preview */}
+                {/* Pure White Ceramic Twin Nameplate Preview with Email ✓ + Phone SMS ✓ Badges */}
                 <View style={styles.nameplateCard}>
                   <View style={styles.nameplateTop}>
-                    <View style={styles.nameplateBadge}>
-                      <View style={styles.liveDot} />
-                      <Text style={styles.nameplateBadgeText}>1:1 AI TWIN · ACTIVE</Text>
+                    <View style={styles.verifiedBadgesRow}>
+                      <View style={styles.verifiedPill}>
+                        <CheckCircle2 color={Colors.signalLive} size={11.5} strokeWidth={2.3} />
+                        <Text style={styles.verifiedPillText}>Email ✓</Text>
+                      </View>
+                      <View style={styles.verifiedPill}>
+                        <CheckCircle2 color={Colors.signalLive} size={11.5} strokeWidth={2.3} />
+                        <Text style={styles.verifiedPillText}>Phone SMS ✓</Text>
+                      </View>
                     </View>
                     <Text style={styles.nameplateEpoch}>EPOCH #{vaultIdentity.keyEpoch}</Text>
                   </View>
@@ -612,17 +583,18 @@ export default function OnboardingScreen() {
                       <Text style={styles.nameplateName} numberOfLines={1}>
                         {displayName}
                       </Text>
-                      <Text style={styles.nameplateTagline}>This is your 1:1 AI Twin</Text>
+                      <Text style={styles.nameplateTagline}>1:1 AI Superconnector Twin</Text>
                       <Text style={styles.nameplateEmail} numberOfLines={1}>
-                        {nameplateSubtitle}
+                        {verifiedEmailDisplay}
+                        {verifiedPhoneDisplay ? ` · ${verifiedPhoneDisplay}` : ''}
                       </Text>
                     </View>
                   </View>
 
                   <View style={styles.nameplateFooter}>
-                    <CheckCircle2 color={Colors.signalLive} size={13} strokeWidth={2} />
+                    <ShieldCheck color={Colors.signalLive} size={13} strokeWidth={2} />
                     <Text style={styles.nameplateFooterText}>
-                      Auto-captures your conclusions &amp; twin synthesis from every voice room
+                      Verified account bound to your local BIP-340 Nostr identity
                     </Text>
                   </View>
                 </View>
@@ -713,15 +685,15 @@ export default function OnboardingScreen() {
               </View>
             ) : null}
 
-            {/* ==================== STEP 3: QUICK MODEL API KEY (OPTIONAL) ==================== */}
+            {/* ==================== STEP 3: OPTIONAL MODEL API KEY ==================== */}
             {step === 3 ? (
               <View style={styles.stepWrap}>
                 <View style={styles.headerBlock}>
                   <Text style={styles.eyebrow}>STEP 3 · CONNECT LIVE MODEL (OPTIONAL)</Text>
                   <Text style={styles.title}>Paste a Model API key</Text>
                   <Text style={styles.subtitle}>
-                    Plug in any LLM API key to activate real live voice roundtables with 46 GitHub
-                    Agents &amp; Legends immediately—or skip and add it later in Twin Hub.
+                    Add an LLM API key to unlock live 4-round Twin-to-Twin pre-screening &amp;
+                    100-Point Chemistry Reports right away—or skip and add it later in Twin Hub.
                   </Text>
                 </View>
 
@@ -786,7 +758,7 @@ export default function OnboardingScreen() {
                       <ActivityIndicator size="small" color={Colors.ctaInk} />
                     ) : (
                       <>
-                        <Text style={styles.primaryBtnText}>Test &amp; Enter Studio</Text>
+                        <Text style={styles.primaryBtnText}>Test &amp; Enter LokaChat 2.0</Text>
                         <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
                       </>
                     )}
@@ -796,7 +768,7 @@ export default function OnboardingScreen() {
                     onPress={handleSkipApiKey}
                     style={({ pressed }) => [styles.ceramicBtn, pressed && styles.btnPressed]}
                   >
-                    <Text style={styles.ceramicBtnText}>Skip for now · Enter Broadcast Studio</Text>
+                    <Text style={styles.ceramicBtnText}>Skip for now · Enter LokaChat 2.0</Text>
                   </Pressable>
                 </View>
               </View>
@@ -903,13 +875,13 @@ const styles = StyleSheet.create({
     color: Colors.inkTertiary,
   },
   title: {
-    fontSize: 28,
+    fontSize: 27,
     fontWeight: '700',
     letterSpacing: -0.7,
     color: Colors.inkPrimary,
   },
   subtitle: {
-    fontSize: 14,
+    fontSize: 13.5,
     lineHeight: 20,
     color: Colors.inkSecondary,
   },
@@ -922,28 +894,35 @@ const styles = StyleSheet.create({
     gap: 12,
     ...Shadows.card,
   },
-  standaloneBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: Radii.sm,
-    backgroundColor: Colors.signalLiveBg,
-    borderWidth: 1,
-    borderColor: Colors.signalLiveBorder,
-  },
-  standaloneBadgeText: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-    color: Colors.signalLive,
-  },
   fieldLabel: {
     fontSize: 10,
     fontWeight: '700',
-    letterSpacing: 1.1,
+    letterSpacing: 1.05,
     color: Colors.inkTertiary,
+  },
+  countryPillsRow: {
+    gap: 6,
+    paddingVertical: 1,
+  },
+  countryPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  countryPillActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+  },
+  countryPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkSecondary,
+  },
+  countryPillTextActive: {
+    color: Colors.ctaInk,
   },
   inputRow: {
     flexDirection: 'row',
@@ -956,14 +935,26 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
   },
+  ccPrefixText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  ccDivider: {
+    width: 1,
+    height: 18,
+    backgroundColor: Colors.borderActive,
+  },
   textInput: {
     flex: 1,
     fontSize: 14.5,
     color: Colors.inkPrimary,
   },
   codeInput: {
-    letterSpacing: 3,
+    letterSpacing: 4,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   twinNameInput: {
     fontSize: 16,
@@ -1007,69 +998,57 @@ const styles = StyleSheet.create({
     opacity: 0.78,
     transform: [{ scale: 0.985 }],
   },
-  serverToggleCard: {
-    borderRadius: Radii.lg,
-    backgroundColor: Colors.bgChassis,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-    overflow: 'hidden',
+  btnDisabled: {
+    opacity: 0.5,
   },
-  serverToggleHeader: {
+  deliveryCard: {
+    padding: 12,
+    borderRadius: Radii.md,
+    borderWidth: 1,
+    gap: 6,
+  },
+  deliveryCardLive: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  deliveryCardDev: {
+    backgroundColor: Colors.bgScreen,
+    borderColor: Colors.borderActive,
+  },
+  deliveryStatusHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-  },
-  serverToggleLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: 8,
   },
-  serverToggleTitle: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: Colors.inkSecondary,
-  },
-  serverOtpBody: {
-    paddingHorizontal: 16,
-    paddingBottom: 16,
-    gap: 10,
-    borderTopWidth: 1,
-    borderTopColor: Colors.borderSubtle,
-    paddingTop: 12,
-  },
-  serverOtpHint: {
-    fontSize: 12,
-    lineHeight: 17,
-    color: Colors.inkTertiary,
-  },
-  deliveryStatusRow: {
-    gap: 6,
-  },
   deliveryStatusBadge: {
-    alignSelf: 'flex-start',
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: Radii.pill,
     borderWidth: 1,
   },
   deliveryBadgeLive: {
-    backgroundColor: Colors.signalLiveBg,
+    backgroundColor: Colors.bgChassis,
     borderColor: Colors.signalLiveBorder,
   },
   deliveryBadgeDev: {
-    backgroundColor: Colors.bgScreen,
+    backgroundColor: Colors.bgChassis,
     borderColor: Colors.borderActive,
   },
   deliveryStatusBadgeText: {
     fontSize: 9.5,
-    fontWeight: '700',
-    letterSpacing: 0.8,
+    fontWeight: '800',
+    letterSpacing: 0.7,
     color: Colors.inkSecondary,
   },
   deliveryStatusBadgeTextLive: {
     color: Colors.signalLive,
+  },
+  maskedPhoneText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
   },
   statusNote: {
     fontSize: 12,
@@ -1097,13 +1076,14 @@ const styles = StyleSheet.create({
     color: Colors.inkSecondary,
   },
   devCodeStrong: {
-    fontWeight: '700',
+    fontWeight: '800',
     color: Colors.inkPrimary,
-    letterSpacing: 1.5,
+    letterSpacing: 2,
+    fontVariant: ['tabular-nums'],
   },
   devFillPill: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: Radii.pill,
     backgroundColor: Colors.ctaBg,
   },
@@ -1114,6 +1094,9 @@ const styles = StyleSheet.create({
   },
   verifyBlock: {
     gap: 10,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
   },
   errorBox: {
     paddingHorizontal: 12,
@@ -1153,22 +1136,27 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
   },
-  nameplateBadge: {
+  verifiedBadgesRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+  },
+  verifiedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
     borderRadius: Radii.pill,
     backgroundColor: Colors.signalLiveBg,
     borderWidth: 1,
     borderColor: Colors.signalLiveBorder,
   },
-  nameplateBadgeText: {
-    fontSize: 9.5,
-    fontWeight: '700',
-    letterSpacing: 0.8,
+  verifiedPillText: {
+    fontSize: 10,
+    fontWeight: '800',
     color: Colors.signalLive,
   },
   nameplateEpoch: {
@@ -1212,7 +1200,7 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
   },
   nameplateEmail: {
-    fontSize: 12,
+    fontSize: 11.5,
     color: Colors.inkTertiary,
   },
   nameplateFooter: {

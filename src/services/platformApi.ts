@@ -814,6 +814,347 @@ export async function verifyAuthCode(
 
 export const verifyAuthCodeRemote = verifyAuthCode;
 
+/* ==================== Email + Phone SMS OTP Verification ==================== */
+
+export interface SendSmsAuthCodeResult {
+  ok: boolean;
+  email: string;
+  phone: string;
+  maskedPhone: string;
+  countryCode: string;
+  deliveryStatus:
+    | 'sent'
+    | 'dev_fallback'
+    | 'standalone_preview'
+    | 'invalid_email'
+    | 'invalid_phone'
+    | 'sms_delivery_failed'
+    | 'backend_unreachable';
+  devCode?: string;
+  provider?: string;
+  expiresInSec?: number;
+  cooldownSec?: number;
+  message: string;
+  source: 'api' | 'standalone' | 'error';
+}
+
+export interface VerifySmsAuthCodeResult {
+  ok: boolean;
+  session?: AuthSession;
+  message: string;
+  source: 'api' | 'standalone' | 'error';
+}
+
+const standaloneSmsOtpStore = new Map<string, { code: string; expiresAt: number }>();
+
+function normalizeCountryCode(raw?: string): string {
+  const digits = (raw || '+1').replace(/[^0-9]/g, '');
+  return digits ? `+${digits}` : '+1';
+}
+
+function normalizePhoneDigits(raw: string): string {
+  return (raw || '').replace(/[^0-9]/g, '');
+}
+
+export function formatE164Phone(rawPhone: string, countryCode = '+1'): string {
+  const cc = normalizeCountryCode(countryCode);
+  const trimmed = (rawPhone || '').trim();
+  if (trimmed.startsWith('+')) {
+    const allDigits = trimmed.replace(/[^0-9]/g, '');
+    return allDigits ? `+${allDigits}` : '';
+  }
+  const localDigits = normalizePhoneDigits(trimmed).replace(/^0+/, '');
+  return localDigits ? `${cc}${localDigits}` : '';
+}
+
+export function maskPhoneNumber(e164Phone: string, countryCode = '+1'): string {
+  const cc = normalizeCountryCode(countryCode);
+  const digitsOnly = e164Phone.replace(/[^0-9]/g, '');
+  const ccDigits = cc.replace(/[^0-9]/g, '');
+  const local = digitsOnly.startsWith(ccDigits) ? digitsOnly.slice(ccDigits.length) : digitsOnly;
+  if (local.length <= 4) return `${cc} ****`;
+  if (local.length <= 7) return `${cc} ${local.slice(0, 2)}***${local.slice(-2)}`;
+  return `${cc} ${local.slice(0, 3)}****${local.slice(-4)}`;
+}
+
+function generateSixDigitOtp(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+export async function sendSmsAuthCodeRemote(
+  rawEmail: string,
+  rawPhone: string,
+  rawCountryCode = '+1',
+): Promise<SendSmsAuthCodeResult> {
+  const email = (rawEmail || '').trim().toLowerCase();
+  const countryCode = normalizeCountryCode(rawCountryCode);
+  const localDigits = normalizePhoneDigits(rawPhone);
+  const fullPhone = formatE164Phone(rawPhone, countryCode);
+  const maskedPhone = maskPhoneNumber(fullPhone || `${countryCode}${localDigits}`, countryCode);
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return {
+      ok: false,
+      email,
+      phone: fullPhone,
+      maskedPhone,
+      countryCode,
+      deliveryStatus: 'invalid_email',
+      message: 'Please enter a valid email address.',
+      source: 'error',
+    };
+  }
+
+  if (localDigits.length < 6 || localDigits.length > 15) {
+    return {
+      ok: false,
+      email,
+      phone: fullPhone,
+      maskedPhone,
+      countryCode,
+      deliveryStatus: 'invalid_phone',
+      message: 'Please enter a valid mobile phone number (6–15 digits).',
+      source: 'error',
+    };
+  }
+
+  // 1. Try live Loka backend `POST /api/v1/auth/send-sms-code` when configured
+  if (cachedApiBaseUrl) {
+    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+      '/api/v1/auth/send-sms-code',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          email,
+          phone: fullPhone,
+          country_code: countryCode,
+        }),
+      },
+      7000,
+    );
+
+    if (res.ok && res.data) {
+      const d = res.data;
+      const rawStatus = String(d.delivery_status ?? d.deliveryStatus ?? '').toLowerCase();
+      const devCodeRaw = d.dev_code ?? d.devCode ?? d.preview_code ?? d.test_code;
+      const devCode =
+        typeof devCodeRaw === 'string' || typeof devCodeRaw === 'number'
+          ? String(devCodeRaw).trim()
+          : undefined;
+      const serverMasked =
+        typeof d.masked_phone === 'string' && d.masked_phone.trim()
+          ? d.masked_phone.trim()
+          : maskedPhone;
+      const isLiveSent = rawStatus === 'sent' || rawStatus === 'sent_via_twilio' || rawStatus === 'sent_via_webhook';
+      const deliveryStatus: SendSmsAuthCodeResult['deliveryStatus'] = isLiveSent
+        ? 'sent'
+        : 'dev_fallback';
+      const provider = typeof d.provider === 'string' ? d.provider : undefined;
+
+      // Clear any stale standalone OTP for this identity since backend issued it
+      standaloneSmsOtpStore.delete(`${email}|${fullPhone}`);
+
+      return {
+        ok: true,
+        email,
+        phone: fullPhone,
+        maskedPhone: serverMasked,
+        countryCode,
+        deliveryStatus,
+        devCode,
+        provider,
+        expiresInSec: Number(d.expires_in_sec ?? d.expiresInSec ?? 600) || 600,
+        cooldownSec: Number(d.cooldown_sec ?? d.cooldownSec ?? 60) || 60,
+        message: isLiveSent
+          ? `SMS code sent to ${serverMasked}${provider ? ` via ${provider}` : ''}.`
+          : String(
+              d.message ||
+                `Dev SMS fallback — no carrier SMS gateway configured on server (set TWILIO_* or SMS_WEBHOOK_URL). Use test code below.`,
+            ),
+        source: 'api',
+      };
+    }
+
+    // Honest error for 4xx/5xx server rejections (rate limit, bad phone, etc.)
+    if (res.status >= 400) {
+      return {
+        ok: false,
+        email,
+        phone: fullPhone,
+        maskedPhone,
+        countryCode,
+        deliveryStatus: 'sms_delivery_failed',
+        message: res.error || `SMS verification request failed (HTTP ${res.status}).`,
+        source: 'error',
+      };
+    }
+  }
+
+  // 2. Honest Standalone Preview OTP when no backend URL is configured (or backend offline)
+  const previewCode = generateSixDigitOtp();
+  standaloneSmsOtpStore.set(`${email}|${fullPhone}`, {
+    code: previewCode,
+    expiresAt: Date.now() + 10 * 60 * 1000,
+  });
+
+  return {
+    ok: true,
+    email,
+    phone: fullPhone,
+    maskedPhone,
+    countryCode,
+    deliveryStatus: 'standalone_preview',
+    devCode: previewCode,
+    expiresInSec: 600,
+    cooldownSec: 60,
+    message:
+      'Standalone preview mode — no carrier SMS gateway connected (configure TWILIO_* or SMS_WEBHOOK_URL on Loka Server for live carrier SMS). Use the 6-digit preview code below.',
+    source: 'standalone',
+  };
+}
+
+export async function verifySmsAuthCodeRemote(
+  rawEmail: string,
+  rawPhone: string,
+  rawCode: string,
+  rawCountryCode = '+1',
+  nostrPubkey = '',
+): Promise<VerifySmsAuthCodeResult> {
+  const email = (rawEmail || '').trim().toLowerCase();
+  const countryCode = normalizeCountryCode(rawCountryCode);
+  const fullPhone = formatE164Phone(rawPhone, countryCode);
+  const code = (rawCode || '').trim();
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, message: 'Enter a valid email address.', source: 'error' };
+  }
+  if (!fullPhone || normalizePhoneDigits(rawPhone).length < 6) {
+    return { ok: false, message: 'Enter a valid mobile phone number.', source: 'error' };
+  }
+  if (!/^\d{6}$/.test(code)) {
+    return { ok: false, message: 'Enter the 6-digit SMS verification code.', source: 'error' };
+  }
+
+  const key = `${email}|${fullPhone}`;
+  const hasLocalPreview = standaloneSmsOtpStore.has(key);
+
+  // 1. Try live Loka backend `POST /api/v1/auth/verify-sms-code` when configured and not a local preview OTP
+  if (cachedApiBaseUrl && !hasLocalPreview) {
+    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+      '/api/v1/auth/verify-sms-code',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          email,
+          phone: fullPhone,
+          country_code: countryCode,
+          code,
+          nostr_pubkey: nostrPubkey.trim(),
+        }),
+      },
+      7000,
+    );
+
+    if (res.ok && res.data) {
+      const userObj = (res.data.user as Record<string, unknown> | undefined) || res.data;
+      const twinNameRaw =
+        userObj.twin_name ?? userObj.twinName ?? res.data.twin_name ?? res.data.twinName ?? '';
+      const twinName = typeof twinNameRaw === 'string' ? twinNameRaw.trim() : '';
+      const tokenRaw = res.data.token ?? res.data.access_token ?? res.data.session_token;
+      const token = typeof tokenRaw === 'string' ? tokenRaw : undefined;
+      const accountId = String(
+        userObj.account_id ?? userObj.user_id ?? userObj.id ?? res.data.account_id ?? '',
+      );
+      const verifiedPhone = String(userObj.phone ?? res.data.phone ?? fullPhone);
+
+      if (token) {
+        setSessionBearerToken(token);
+      }
+
+      return {
+        ok: true,
+        source: 'api',
+        message: 'Email & mobile phone verified.',
+        session: {
+          userId: accountId || `usr_${email.split('@')[0]}`,
+          accountId: accountId || `usr_${email.split('@')[0]}`,
+          email,
+          phone: verifiedPhone,
+          phoneVerified: true,
+          token,
+          verified: true,
+          twinName,
+          twinNamed: Boolean(twinName),
+          signedInAt: Date.now(),
+          source: 'api',
+        },
+      };
+    }
+
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        source: 'error',
+        message: res.error || 'Invalid or expired 6-digit SMS code.',
+      };
+    }
+
+    return {
+      ok: false,
+      source: 'error',
+      message: `Cannot reach Loka backend at ${cachedApiBaseUrl} (${res.error || 'offline'}). Please tap Send SMS Verification Code again.`,
+    };
+  }
+
+  // 2. Standalone preview OTP verification
+  const record = standaloneSmsOtpStore.get(key);
+  if (!record) {
+    return {
+      ok: false,
+      source: 'error',
+      message: 'Tap "Send SMS Verification Code" first to request a 6-digit code.',
+    };
+  }
+  if (Date.now() > record.expiresAt) {
+    standaloneSmsOtpStore.delete(key);
+    return {
+      ok: false,
+      source: 'error',
+      message: 'Verification code expired. Tap "Send SMS Verification Code" for a new code.',
+    };
+  }
+  if (record.code !== code) {
+    return {
+      ok: false,
+      source: 'error',
+      message: 'Incorrect 6-digit SMS verification code. Please check and try again.',
+    };
+  }
+
+  standaloneSmsOtpStore.delete(key);
+  const npubId = (nostrPubkey || '').trim().slice(0, 26);
+  const accountId = npubId || `usr_${email.split('@')[0] || Date.now().toString(36)}`;
+  setSessionBearerToken(null);
+
+  return {
+    ok: true,
+    source: 'standalone',
+    message: 'Email & phone verified (Standalone Preview).',
+    session: {
+      userId: accountId,
+      accountId,
+      email,
+      phone: fullPhone,
+      phoneVerified: true,
+      verified: true,
+      twinName: '',
+      twinNamed: false,
+      signedInAt: Date.now(),
+      source: 'standalone',
+    },
+  };
+}
+
 export async function saveTwinNameRemote(input: {
   email: string;
   twinName: string;

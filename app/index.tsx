@@ -17,7 +17,11 @@ export default function EntryScreen() {
   }
 
   const isReady = Boolean(
-    authSession?.verified && authSession?.twinNamed && authSession.twinName.trim().length > 0,
+    authSession?.verified &&
+      authSession?.email?.trim().length > 0 &&
+      authSession?.phoneVerified &&
+      authSession?.twinNamed &&
+      authSession.twinName.trim().length > 0,
   );
 
   if (isReady) {
