@@ -16,8 +16,8 @@ import { useRouter } from 'expo-router';
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
-  Cpu,
   KeyRound,
   Mail,
   MessageSquare,
@@ -27,18 +27,12 @@ import {
 } from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../src/theme/tokens';
 import { useTwin } from '../src/store/TwinContext';
-import {
-  DIRECT_LLM_PRESETS,
-  hasDirectLlmConfigured,
-  testDirectLlmConnection,
-} from '../src/services/directLlm';
 import { maskPhoneNumber } from '../src/services/platformApi';
-import { ByokProvider } from '../src/types/twin';
 
 const TWIN_NAME_PRESETS = ['Nora', 'Atlas', 'Sora'];
 
 const COUNTRY_CODES: Array<{ code: string; label: string }> = [
-  { code: '+1', label: 'US/CA +1' },
+  { code: '+1', label: 'US +1' },
   { code: '+86', label: 'CN +86' },
   { code: '+82', label: 'KR +82' },
   { code: '+852', label: 'HK +852' },
@@ -47,13 +41,31 @@ const COUNTRY_CODES: Array<{ code: string; label: string }> = [
   { code: '+81', label: 'JP +81' },
 ];
 
-const QUICK_MODEL_PROVIDERS: { id: Exclude<ByokProvider, 'auto'>; label: string }[] = [
-  { id: 'openai', label: 'OpenAI' },
-  { id: 'openrouter', label: 'OpenRouter' },
-  { id: 'deepseek', label: 'DeepSeek' },
-  { id: 'anthropic', label: 'Anthropic' },
-  { id: 'gemini', label: 'Gemini' },
-  { id: 'huggingface', label: 'HuggingFace' },
+const FIRST_MEET_CHIPS: Array<{ id: string; label: string; goal: string; query: string }> = [
+  {
+    id: 'seed_vcs',
+    label: 'Seed Investors',
+    goal: 'Meeting active seed investors and technical angels backing AI and developer tools',
+    query: 'developer tools AI agent seed investor technical angel venture partner',
+  },
+  {
+    id: 'founding_ctos',
+    label: 'Founding CTOs',
+    goal: 'Connecting with founding CTOs and distributed systems engineers building voice AI',
+    query: 'WebRTC real-time voice AI distributed systems founding CTO engineer',
+  },
+  {
+    id: 'design_partners',
+    label: 'Design Partners',
+    goal: 'Finding enterprise design partners and VP Engineering leaders in fintech and SaaS',
+    query: 'fintech risk compliance VP engineering enterprise design partner founder',
+  },
+  {
+    id: 'cashflow_buyers',
+    label: 'Cash-Flow Buyers',
+    goal: 'Connecting with SaaS cash-flow underwriters, credit founders, and recurring-revenue buyers',
+    query: 'recurring revenue exchange cash flow underwriting fintech founder institutional credit',
+  },
 ];
 
 function initialsOf(name: string): string {
@@ -68,24 +80,22 @@ export default function OnboardingScreen() {
   const {
     authSession,
     mind,
-    apiOnline,
-    byokConfig,
-    updateByokConfig,
-    vaultIdentity,
     requestSmsCode,
     verifySmsSession,
     saveTwinName,
+    updateProfile,
+    recordSearchEvent,
   } = useTwin();
 
   const hasVerifiedStep1 = Boolean(
     authSession?.verified && authSession?.email?.trim() && authSession?.phoneVerified,
   );
 
-  const [step, setStep] = useState<1 | 2 | 3>(() =>
+  const [step, setStep] = useState<1 | 2>(() =>
     hasVerifiedStep1 && !authSession?.twinNamed ? 2 : 1,
   );
 
-  // Step 1 — Mandatory Email + Mobile Phone SMS Verification
+  // Step 1 — Mandatory Email + Mobile Phone SMS OTP Verification
   const [email, setEmail] = useState(authSession?.email || '');
   const [countryCode, setCountryCode] = useState('+1');
   const [phoneDigits, setPhoneDigits] = useState(() => {
@@ -103,18 +113,11 @@ export default function OnboardingScreen() {
   const [statusNote, setStatusNote] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Step 2 — Name Your 1:1 Twin
+  // Step 2 — Name Your 1:1 Twin + Optional First-Meet Picker
   const [twinName, setTwinName] = useState(authSession?.twinName || mind.twinName || 'Nora');
+  const [selectedFirstMeetId, setSelectedFirstMeetId] = useState<string | null>(null);
   const [savingTwin, setSavingTwin] = useState(false);
   const [step2Error, setStep2Error] = useState('');
-
-  // Step 3 — Optional Model API Key
-  const [quickProvider, setQuickProvider] = useState<Exclude<ByokProvider, 'auto'>>(
-    byokConfig.provider === 'auto' ? 'openai' : byokConfig.provider,
-  );
-  const [quickApiKey, setQuickApiKey] = useState(byokConfig.apiKey || '');
-  const [testingKey, setTestingKey] = useState(false);
-  const [keyError, setKeyError] = useState('');
 
   useEffect(() => {
     if (hasVerifiedStep1 && !authSession?.twinNamed && step === 1) {
@@ -124,7 +127,14 @@ export default function OnboardingScreen() {
       }
       setStep(2);
     }
-  }, [authSession?.email, authSession?.phone, authSession?.twinNamed, countryCode, hasVerifiedStep1, step]);
+  }, [
+    authSession?.email,
+    authSession?.phone,
+    authSession?.twinNamed,
+    countryCode,
+    hasVerifiedStep1,
+    step,
+  ]);
 
   // 60-second SMS resend cooldown timer
   useEffect(() => {
@@ -161,7 +171,7 @@ export default function OnboardingScreen() {
 
     const digits = phoneDigits.replace(/[^0-9]/g, '');
     if (digits.length < 6 || digits.length > 15) {
-      setErrorMsg('Please enter a valid mobile phone number (6–15 digits).');
+      setErrorMsg('Please enter a valid mobile number (6–15 digits).');
       return;
     }
 
@@ -236,48 +246,17 @@ export default function OnboardingScreen() {
         setStep2Error(res.message || 'Could not save Twin name. Please retry.');
         return;
       }
-      if (hasDirectLlmConfigured(byokConfig)) {
-        router.replace('/(tabs)');
-      } else {
-        setStep(3);
+
+      const chosen = FIRST_MEET_CHIPS.find(c => c.id === selectedFirstMeetId);
+      if (chosen) {
+        updateProfile({ currentGoal: chosen.goal });
+        recordSearchEvent(chosen.query);
       }
+
+      router.replace('/(tabs)');
     } finally {
       setSavingTwin(false);
     }
-  };
-
-  const handleTestKeyAndEnter = async () => {
-    setKeyError('');
-    const cleanKey = quickApiKey.trim();
-    if (!cleanKey && quickProvider !== 'ollama') {
-      setKeyError('Paste your API key or tap "Skip for now" to explore first.');
-      return;
-    }
-    tapHaptic();
-    const preset = DIRECT_LLM_PRESETS[quickProvider];
-    const nextCfg = {
-      provider: quickProvider,
-      apiKey: cleanKey,
-      baseUrl: preset.baseUrl,
-      model: preset.defaultModel,
-    };
-    updateByokConfig(nextCfg);
-    setTestingKey(true);
-    try {
-      const probe = await testDirectLlmConnection(nextCfg);
-      if (!probe.ok) {
-        setKeyError(probe.detail);
-        return;
-      }
-      router.replace('/(tabs)');
-    } finally {
-      setTestingKey(false);
-    }
-  };
-
-  const handleSkipApiKey = () => {
-    tapHaptic();
-    router.replace('/(tabs)');
   };
 
   const isLiveCarrierSms = deliveryStatus === 'sent';
@@ -285,18 +264,10 @@ export default function OnboardingScreen() {
   return (
     <View style={styles.root}>
       <SafeAreaView style={styles.safe}>
-        {/* Minimal Ceramic Top Bar */}
+        {/* Minimal Editorial Top Bar */}
         <View style={styles.topbar}>
-          <View style={styles.brandRow}>
-            <Text style={styles.brandTitle}>LokaChat</Text>
-            <View style={styles.statusChip}>
-              <View style={styles.liveDot} />
-              <Text style={styles.statusChipText}>
-                {apiOnline ? 'Server Live' : 'Standalone'}
-              </Text>
-            </View>
-          </View>
-          <Text style={styles.stepBadge}>Step {step} of 3</Text>
+          <Text style={styles.brandTitle}>LokaChat</Text>
+          <Text style={styles.stepCounter}>{step === 1 ? '01 / 02' : '02 / 02'}</Text>
         </View>
 
         <KeyboardAvoidingView
@@ -308,105 +279,105 @@ export default function OnboardingScreen() {
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            {/* 3-Bar Ceramic Progress Indicator */}
+            {/* Whisper-Thin 2-Step Progress Hairline */}
             <View style={styles.progressTrackRow}>
               <View style={[styles.progressBar, styles.progressBarActive]} />
-              <View style={[styles.progressBar, step >= 2 && styles.progressBarActive]} />
-              <View style={[styles.progressBar, step === 3 && styles.progressBarActive]} />
+              <View style={[styles.progressBar, step === 2 && styles.progressBarActive]} />
             </View>
 
-            {/* ==================== STEP 1: MANDATORY EMAIL + PHONE SMS VERIFICATION ==================== */}
+            {/* ==================== STEP 1: EMAIL + PHONE SMS VERIFICATION ==================== */}
             {step === 1 ? (
               <View style={styles.stepWrap}>
                 <View style={styles.headerBlock}>
-                  <Text style={styles.eyebrow}>STEP 1 · EMAIL &amp; SMS REGISTRATION</Text>
                   <Text style={styles.title}>Verify your account</Text>
                   <Text style={styles.subtitle}>
-                    Submit your email and verify your mobile phone via SMS to activate your 1:1 AI
-                    Twin and 100x Open-Web Superconnector.
+                    Confirm your email and mobile number via SMS to create your private 1:1 AI Twin.
                   </Text>
                 </View>
 
                 <View style={styles.card}>
-                  {/* Required Email Field */}
-                  <Text style={styles.fieldLabel}>WORK OR PERSONAL EMAIL *</Text>
-                  <View style={styles.inputRow}>
-                    <Mail color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
-                    <TextInput
-                      value={email}
-                      onChangeText={val => {
-                        setEmail(val);
-                        setErrorMsg('');
-                      }}
-                      placeholder="you@company.com"
-                      placeholderTextColor={Colors.inkTertiary}
-                      keyboardType="email-address"
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      textContentType="emailAddress"
-                      returnKeyType="next"
-                      style={styles.textInput}
-                    />
+                  {/* Required Email */}
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Email</Text>
+                    <View style={styles.inputRow}>
+                      <Mail color={Colors.inkTertiary} size={16} strokeWidth={1.8} />
+                      <TextInput
+                        value={email}
+                        onChangeText={val => {
+                          setEmail(val);
+                          setErrorMsg('');
+                        }}
+                        placeholder="you@company.com"
+                        placeholderTextColor={Colors.inkTertiary}
+                        keyboardType="email-address"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        textContentType="emailAddress"
+                        returnKeyType="next"
+                        style={styles.textInput}
+                      />
+                    </View>
                   </View>
 
-                  {/* Country Code Selector Pills */}
-                  <Text style={styles.fieldLabel}>MOBILE PHONE (SMS VERIFICATION) *</Text>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.countryPillsRow}
-                  >
-                    {COUNTRY_CODES.map(item => {
-                      const active = countryCode === item.code;
-                      return (
-                        <Pressable
-                          key={item.code}
-                          onPress={() => {
-                            tapHaptic();
-                            setCountryCode(item.code);
-                            setErrorMsg('');
-                          }}
-                          style={({ pressed }) => [
-                            styles.countryPill,
-                            active && styles.countryPillActive,
-                            pressed && styles.btnPressed,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.countryPillText,
-                              active && styles.countryPillTextActive,
+                  {/* Required Mobile Phone */}
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Mobile phone</Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.countryPillsRow}
+                    >
+                      {COUNTRY_CODES.map(item => {
+                        const active = countryCode === item.code;
+                        return (
+                          <Pressable
+                            key={item.code}
+                            onPress={() => {
+                              tapHaptic();
+                              setCountryCode(item.code);
+                              setErrorMsg('');
+                            }}
+                            style={({ pressed }) => [
+                              styles.countryPill,
+                              active && styles.countryPillActive,
+                              pressed && styles.btnPressed,
                             ]}
                           >
-                            {item.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
+                            <Text
+                              style={[
+                                styles.countryPillText,
+                                active && styles.countryPillTextActive,
+                              ]}
+                            >
+                              {item.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
 
-                  {/* Mobile Phone Input */}
-                  <View style={styles.inputRow}>
-                    <Smartphone color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
-                    <Text style={styles.ccPrefixText}>{countryCode}</Text>
-                    <View style={styles.ccDivider} />
-                    <TextInput
-                      value={phoneDigits}
-                      onChangeText={val => {
-                        setPhoneDigits(val.replace(/[^0-9\s-]/g, '').slice(0, 18));
-                        setErrorMsg('');
-                      }}
-                      placeholder={countryCode === '+86' ? '138 0013 8000' : '415 555 0199'}
-                      placeholderTextColor={Colors.inkTertiary}
-                      keyboardType="phone-pad"
-                      textContentType="telephoneNumber"
-                      returnKeyType="done"
-                      onSubmitEditing={handleSendSmsCode}
-                      style={styles.textInput}
-                    />
+                    <View style={styles.inputRow}>
+                      <Smartphone color={Colors.inkTertiary} size={16} strokeWidth={1.8} />
+                      <Text style={styles.ccPrefixText}>{countryCode}</Text>
+                      <View style={styles.ccDivider} />
+                      <TextInput
+                        value={phoneDigits}
+                        onChangeText={val => {
+                          setPhoneDigits(val.replace(/[^0-9\s-]/g, '').slice(0, 18));
+                          setErrorMsg('');
+                        }}
+                        placeholder={countryCode === '+86' ? '138 0013 8000' : '415 555 0199'}
+                        placeholderTextColor={Colors.inkTertiary}
+                        keyboardType="phone-pad"
+                        textContentType="telephoneNumber"
+                        returnKeyType="done"
+                        onSubmitEditing={handleSendSmsCode}
+                        style={styles.textInput}
+                      />
+                    </View>
                   </View>
 
-                  {/* Primary Obsidian Send SMS Verification Code CTA */}
+                  {/* Primary Send SMS CTA */}
                   <Pressable
                     onPress={handleSendSmsCode}
                     disabled={sendingCode || resendCooldown > 0}
@@ -419,20 +390,20 @@ export default function OnboardingScreen() {
                     {sendingCode ? (
                       <ActivityIndicator size="small" color={Colors.ctaInk} />
                     ) : (
-                      <MessageSquare color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                      <MessageSquare color={Colors.ctaInk} size={15} strokeWidth={2} />
                     )}
                     <Text style={styles.primaryBtnText}>
                       {sendingCode
-                        ? 'Sending SMS Code…'
+                        ? 'Sending code…'
                         : resendCooldown > 0
-                          ? `Resend SMS in ${resendCooldown}s`
+                          ? `Resend in ${resendCooldown}s`
                           : codeSent
-                            ? 'Resend SMS Verification Code'
-                            : 'Send SMS Verification Code'}
+                            ? 'Resend verification code'
+                            : 'Send SMS code'}
                     </Text>
                   </Pressable>
 
-                  {/* Honest SMS Delivery Status Card */}
+                  {/* Honest SMS Delivery Notice (Carrier vs Dev/Preview) */}
                   {statusNote ? (
                     <View
                       style={[
@@ -454,10 +425,10 @@ export default function OnboardingScreen() {
                             ]}
                           >
                             {isLiveCarrierSms
-                              ? 'LIVE SMS SENT'
+                              ? 'SMS Sent'
                               : deliveryStatus === 'dev_fallback'
-                                ? 'DEV SMS FALLBACK · NO CARRIER'
-                                : 'STANDALONE PREVIEW · NO CARRIER'}
+                                ? 'Test Mode · No Carrier SMS'
+                                : 'Preview Mode · No Carrier SMS'}
                           </Text>
                         </View>
                         {maskedPhoneDisplay ? (
@@ -468,31 +439,31 @@ export default function OnboardingScreen() {
                     </View>
                   ) : null}
 
-                  {/* Honest Dev / Preview Code Banner with 1-Tap Fill Code */}
+                  {/* Honest Test / Preview Code Helper with 1-Tap Fill */}
                   {codeSent && devCode ? (
                     <Pressable
                       onPress={handleFillDevCode}
                       style={({ pressed }) => [styles.devCodeBanner, pressed && styles.btnPressed]}
                     >
                       <View style={styles.devCodeLeft}>
-                        <Sparkles color={Colors.inkPrimary} size={14} strokeWidth={2} />
+                        <Sparkles color={Colors.inkPrimary} size={14} strokeWidth={1.9} />
                         <Text style={styles.devCodeText}>
-                          {deliveryStatus === 'dev_fallback' ? 'Test SMS code:' : 'Preview code:'}{' '}
+                          {deliveryStatus === 'dev_fallback' ? 'Test code:' : 'Preview code:'}{' '}
                           <Text style={styles.devCodeStrong}>{devCode}</Text>
                         </Text>
                       </View>
                       <View style={styles.devFillPill}>
-                        <Text style={styles.devFillPillText}>Fill Code</Text>
+                        <Text style={styles.devFillPillText}>Fill</Text>
                       </View>
                     </Pressable>
                   ) : null}
 
-                  {/* 6-Digit SMS Code Input + Verify SMS & Continue */}
+                  {/* 6-Digit SMS Code Input + Verify & Continue */}
                   {codeSent ? (
                     <View style={styles.verifyBlock}>
-                      <Text style={styles.fieldLabel}>6-DIGIT SMS VERIFICATION CODE</Text>
+                      <Text style={styles.fieldLabel}>6-digit verification code</Text>
                       <View style={styles.inputRow}>
-                        <KeyRound color={Colors.inkTertiary} size={15} strokeWidth={1.9} />
+                        <KeyRound color={Colors.inkTertiary} size={15} strokeWidth={1.8} />
                         <TextInput
                           value={code}
                           onChangeText={val => {
@@ -522,8 +493,8 @@ export default function OnboardingScreen() {
                           <ActivityIndicator size="small" color={Colors.ctaInk} />
                         ) : (
                           <>
-                            <Text style={styles.primaryBtnText}>Verify SMS &amp; Continue</Text>
-                            <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                            <Text style={styles.primaryBtnText}>Verify &amp; continue</Text>
+                            <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.1} />
                           </>
                         )}
                       </Pressable>
@@ -537,11 +508,10 @@ export default function OnboardingScreen() {
                   ) : null}
                 </View>
 
-                <View style={styles.securityNote}>
+                <View style={styles.privacyNote}>
                   <ShieldCheck color={Colors.signalLive} size={14} strokeWidth={2} />
-                  <Text style={styles.securityNoteText}>
-                    E2EE Nostr Keypair · {vaultIdentity.npub.slice(0, 16)}… · Epoch #
-                    {vaultIdentity.keyEpoch}
+                  <Text style={styles.privacyNoteText}>
+                    Private by design · Your contact info is never shared without approval.
                   </Text>
                 </View>
               </View>
@@ -551,30 +521,15 @@ export default function OnboardingScreen() {
             {step === 2 ? (
               <View style={styles.stepWrap}>
                 <View style={styles.headerBlock}>
-                  <Text style={styles.eyebrow}>STEP 2 · NAME YOUR 1:1 TWIN</Text>
                   <Text style={styles.title}>Name your 1:1 Twin</Text>
                   <Text style={styles.subtitle}>
-                    Your verified 1:1 AI Twin scouts across X, LinkedIn, Reddit, GitHub &amp; 2,174
-                    founders and pre-screens matches before Double Opt-In intros.
+                    Your Twin scouts the open web and pre-screens people on your behalf before any
+                    introduction.
                   </Text>
                 </View>
 
-                {/* Pure White Ceramic Twin Nameplate Preview with Email ✓ + Phone SMS ✓ Badges */}
+                {/* Airy Twin Nameplate Preview */}
                 <View style={styles.nameplateCard}>
-                  <View style={styles.nameplateTop}>
-                    <View style={styles.verifiedBadgesRow}>
-                      <View style={styles.verifiedPill}>
-                        <CheckCircle2 color={Colors.signalLive} size={11.5} strokeWidth={2.3} />
-                        <Text style={styles.verifiedPillText}>Email ✓</Text>
-                      </View>
-                      <View style={styles.verifiedPill}>
-                        <CheckCircle2 color={Colors.signalLive} size={11.5} strokeWidth={2.3} />
-                        <Text style={styles.verifiedPillText}>Phone SMS ✓</Text>
-                      </View>
-                    </View>
-                    <Text style={styles.nameplateEpoch}>EPOCH #{vaultIdentity.keyEpoch}</Text>
-                  </View>
-
                   <View style={styles.nameplateBody}>
                     <View style={styles.monogramRing}>
                       <Text style={styles.monogramText}>{initialsOf(displayName)}</Text>
@@ -583,7 +538,6 @@ export default function OnboardingScreen() {
                       <Text style={styles.nameplateName} numberOfLines={1}>
                         {displayName}
                       </Text>
-                      <Text style={styles.nameplateTagline}>1:1 AI Superconnector Twin</Text>
                       <Text style={styles.nameplateEmail} numberOfLines={1}>
                         {verifiedEmailDisplay}
                         {verifiedPhoneDisplay ? ` · ${verifiedPhoneDisplay}` : ''}
@@ -591,58 +545,103 @@ export default function OnboardingScreen() {
                     </View>
                   </View>
 
-                  <View style={styles.nameplateFooter}>
-                    <ShieldCheck color={Colors.signalLive} size={13} strokeWidth={2} />
-                    <Text style={styles.nameplateFooterText}>
-                      Verified account bound to your local BIP-340 Nostr identity
-                    </Text>
+                  <View style={styles.verifiedBadgesRow}>
+                    <View style={styles.verifiedPill}>
+                      <CheckCircle2 color={Colors.signalLive} size={12} strokeWidth={2.2} />
+                      <Text style={styles.verifiedPillText}>Email verified</Text>
+                    </View>
+                    <View style={styles.verifiedPill}>
+                      <CheckCircle2 color={Colors.signalLive} size={12} strokeWidth={2.2} />
+                      <Text style={styles.verifiedPillText}>Phone verified</Text>
+                    </View>
                   </View>
                 </View>
 
-                {/* Name Input + Quick Select Presets */}
+                {/* Twin Name + Optional First-Meet Picker */}
                 <View style={styles.card}>
-                  <Text style={styles.fieldLabel}>TWIN NAME</Text>
-                  <View style={styles.inputRow}>
-                    <Sparkles color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
-                    <TextInput
-                      value={twinName}
-                      onChangeText={setTwinName}
-                      placeholder="Nora, Atlas, Sora…"
-                      placeholderTextColor={Colors.inkTertiary}
-                      maxLength={24}
-                      returnKeyType="done"
-                      onSubmitEditing={handleSaveTwin}
-                      style={[styles.textInput, styles.twinNameInput]}
-                    />
-                  </View>
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Twin name</Text>
+                    <View style={styles.inputRow}>
+                      <Sparkles color={Colors.inkTertiary} size={16} strokeWidth={1.8} />
+                      <TextInput
+                        value={twinName}
+                        onChangeText={setTwinName}
+                        placeholder="Nora, Atlas, Sora…"
+                        placeholderTextColor={Colors.inkTertiary}
+                        maxLength={24}
+                        returnKeyType="done"
+                        onSubmitEditing={handleSaveTwin}
+                        style={[styles.textInput, styles.twinNameInput]}
+                      />
+                    </View>
 
-                  <View style={styles.presetsRow}>
-                    {TWIN_NAME_PRESETS.map(preset => {
-                      const active = displayName.toLowerCase() === preset.toLowerCase();
-                      return (
-                        <Pressable
-                          key={preset}
-                          onPress={() => {
-                            tapHaptic();
-                            setTwinName(preset);
-                          }}
-                          style={({ pressed }) => [
-                            styles.presetChip,
-                            active && styles.presetChipActive,
-                            pressed && styles.btnPressed,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.presetChipText,
-                              active && styles.presetChipTextActive,
+                    <View style={styles.presetsRow}>
+                      {TWIN_NAME_PRESETS.map(preset => {
+                        const active = displayName.toLowerCase() === preset.toLowerCase();
+                        return (
+                          <Pressable
+                            key={preset}
+                            onPress={() => {
+                              tapHaptic();
+                              setTwinName(preset);
+                            }}
+                            style={({ pressed }) => [
+                              styles.presetChip,
+                              active && styles.presetChipActive,
+                              pressed && styles.btnPressed,
                             ]}
                           >
-                            {preset}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
+                            <Text
+                              style={[
+                                styles.presetChipText,
+                                active && styles.presetChipTextActive,
+                              ]}
+                            >
+                              {preset}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  {/* Quiet Optional 4-Chip Picker */}
+                  <View style={styles.firstMeetSection}>
+                    <View style={styles.firstMeetHeader}>
+                      <Text style={styles.fieldLabel}>Who do you want to meet first?</Text>
+                      <Text style={styles.optionalTag}>Optional</Text>
+                    </View>
+                    <View style={styles.firstMeetGrid}>
+                      {FIRST_MEET_CHIPS.map(chip => {
+                        const active = selectedFirstMeetId === chip.id;
+                        return (
+                          <Pressable
+                            key={chip.id}
+                            onPress={() => {
+                              tapHaptic();
+                              setSelectedFirstMeetId(prev => (prev === chip.id ? null : chip.id));
+                            }}
+                            style={({ pressed }) => [
+                              styles.firstMeetChip,
+                              active && styles.firstMeetChipActive,
+                              pressed && styles.btnPressed,
+                            ]}
+                          >
+                            {active ? (
+                              <Check color={Colors.signalLive} size={13} strokeWidth={2.5} />
+                            ) : null}
+                            <Text
+                              style={[
+                                styles.firstMeetChipText,
+                                active && styles.firstMeetChipTextActive,
+                              ]}
+                            >
+                              {chip.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
                   </View>
 
                   <View style={styles.step2Actions}>
@@ -670,107 +669,23 @@ export default function OnboardingScreen() {
                         <ActivityIndicator size="small" color={Colors.ctaInk} />
                       ) : (
                         <>
-                          <Text style={styles.primaryBtnText}>Continue with {displayName}</Text>
-                          <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                          <Text style={styles.primaryBtnText}>Enter with {displayName}</Text>
+                          <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.1} />
                         </>
                       )}
                     </Pressable>
                   </View>
+
                   {step2Error ? (
                     <View style={styles.errorBox}>
                       <Text style={styles.errorText}>{step2Error}</Text>
                     </View>
                   ) : null}
                 </View>
-              </View>
-            ) : null}
 
-            {/* ==================== STEP 3: OPTIONAL MODEL API KEY ==================== */}
-            {step === 3 ? (
-              <View style={styles.stepWrap}>
-                <View style={styles.headerBlock}>
-                  <Text style={styles.eyebrow}>STEP 3 · CONNECT LIVE MODEL (OPTIONAL)</Text>
-                  <Text style={styles.title}>Paste a Model API key</Text>
-                  <Text style={styles.subtitle}>
-                    Add an LLM API key to unlock live 4-round Twin-to-Twin pre-screening &amp;
-                    100-Point Chemistry Reports right away—or skip and add it later in Twin Hub.
-                  </Text>
-                </View>
-
-                <View style={styles.card}>
-                  <Text style={styles.fieldLabel}>MODEL PROVIDER</Text>
-                  <View style={styles.providerGrid}>
-                    {QUICK_MODEL_PROVIDERS.map(p => {
-                      const active = quickProvider === p.id;
-                      return (
-                        <Pressable
-                          key={p.id}
-                          onPress={() => {
-                            tapHaptic();
-                            setQuickProvider(p.id);
-                            setKeyError('');
-                          }}
-                          style={[styles.providerChip, active && styles.providerChipActive]}
-                        >
-                          <Text
-                            style={[
-                              styles.providerChipText,
-                              active && styles.providerChipTextActive,
-                            ]}
-                          >
-                            {p.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-
-                  <Text style={styles.fieldLabel}>API KEY (STORED ON-DEVICE ONLY)</Text>
-                  <View style={styles.inputRow}>
-                    <Cpu color={Colors.inkTertiary} size={16} strokeWidth={1.9} />
-                    <TextInput
-                      value={quickApiKey}
-                      onChangeText={val => {
-                        setQuickApiKey(val);
-                        setKeyError('');
-                      }}
-                      placeholder={DIRECT_LLM_PRESETS[quickProvider].keyPlaceholder}
-                      placeholderTextColor={Colors.inkTertiary}
-                      secureTextEntry
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      style={styles.textInput}
-                    />
-                  </View>
-
-                  {keyError ? (
-                    <View style={styles.errorBox}>
-                      <Text style={styles.errorText}>{keyError}</Text>
-                    </View>
-                  ) : null}
-
-                  <Pressable
-                    onPress={handleTestKeyAndEnter}
-                    disabled={testingKey}
-                    style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
-                  >
-                    {testingKey ? (
-                      <ActivityIndicator size="small" color={Colors.ctaInk} />
-                    ) : (
-                      <>
-                        <Text style={styles.primaryBtnText}>Test &amp; Enter LokaChat 2.0</Text>
-                        <ArrowRight color={Colors.ctaInk} size={15} strokeWidth={2.2} />
-                      </>
-                    )}
-                  </Pressable>
-
-                  <Pressable
-                    onPress={handleSkipApiKey}
-                    style={({ pressed }) => [styles.ceramicBtn, pressed && styles.btnPressed]}
-                  >
-                    <Text style={styles.ceramicBtnText}>Skip for now · Enter LokaChat 2.0</Text>
-                  </Pressable>
-                </View>
+                <Text style={styles.modelsHintText}>
+                  You can connect your own AI model key anytime in the Models tab.
+                </Text>
               </View>
             ) : null}
           </ScrollView>
@@ -795,59 +710,31 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    backgroundColor: Colors.bgChassis,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.borderSubtle,
-  },
-  brandRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+    paddingHorizontal: 22,
+    paddingTop: 14,
+    paddingBottom: 10,
   },
   brandTitle: {
-    fontSize: 19,
+    fontSize: 20,
     fontWeight: '700',
     letterSpacing: -0.5,
     color: Colors.inkPrimary,
   },
-  statusChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-  },
-  liveDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 99,
-    backgroundColor: Colors.signalLive,
-  },
-  statusChipText: {
-    fontSize: 11,
+  stepCounter: {
+    fontSize: 12.5,
     fontWeight: '600',
-    color: Colors.inkSecondary,
-  },
-  stepBadge: {
-    fontSize: 12,
-    fontWeight: '600',
+    letterSpacing: 0.6,
     color: Colors.inkTertiary,
     fontVariant: ['tabular-nums'],
   },
   scrollContent: {
     paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 42,
-    maxWidth: 520,
+    paddingTop: 10,
+    paddingBottom: 44,
+    maxWidth: 500,
     width: '100%',
     alignSelf: 'center',
-    gap: 18,
+    gap: 20,
   },
   progressTrackRow: {
     flexDirection: 'row',
@@ -855,57 +742,54 @@ const styles = StyleSheet.create({
   },
   progressBar: {
     flex: 1,
-    height: 4,
+    height: 3,
     borderRadius: Radii.pill,
-    backgroundColor: 'rgba(15, 23, 42, 0.10)',
+    backgroundColor: 'rgba(15, 23, 42, 0.08)',
   },
   progressBarActive: {
     backgroundColor: Colors.ctaBg,
   },
   stepWrap: {
-    gap: 16,
+    gap: 18,
   },
   headerBlock: {
     gap: 6,
-  },
-  eyebrow: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    color: Colors.inkTertiary,
+    paddingHorizontal: 2,
   },
   title: {
-    fontSize: 27,
+    fontSize: 28,
     fontWeight: '700',
-    letterSpacing: -0.7,
+    letterSpacing: -0.75,
     color: Colors.inkPrimary,
   },
   subtitle: {
-    fontSize: 13.5,
-    lineHeight: 20,
+    fontSize: 14.5,
+    lineHeight: 21,
     color: Colors.inkSecondary,
   },
   card: {
-    padding: 18,
-    borderRadius: Radii.lg,
+    padding: 20,
+    borderRadius: Radii.xl,
     backgroundColor: Colors.bgChassis,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
-    gap: 12,
+    gap: 16,
     ...Shadows.card,
   },
+  fieldGroup: {
+    gap: 8,
+  },
   fieldLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.05,
-    color: Colors.inkTertiary,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
   },
   countryPillsRow: {
     gap: 6,
-    paddingVertical: 1,
+    paddingBottom: 2,
   },
   countryPill: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgScreen,
@@ -917,8 +801,8 @@ const styles = StyleSheet.create({
     borderColor: Colors.ctaBg,
   },
   countryPillText: {
-    fontSize: 11.5,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     color: Colors.inkSecondary,
   },
   countryPillTextActive: {
@@ -928,7 +812,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    height: 46,
+    height: 48,
     paddingHorizontal: 14,
     borderRadius: Radii.md,
     backgroundColor: Colors.bgScreen,
@@ -936,8 +820,8 @@ const styles = StyleSheet.create({
     borderColor: Colors.borderSubtle,
   },
   ccPrefixText: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 14.5,
+    fontWeight: '600',
     color: Colors.inkPrimary,
     fontVariant: ['tabular-nums'],
   },
@@ -948,7 +832,7 @@ const styles = StyleSheet.create({
   },
   textInput: {
     flex: 1,
-    fontSize: 14.5,
+    fontSize: 15,
     color: Colors.inkPrimary,
   },
   codeInput: {
@@ -962,7 +846,7 @@ const styles = StyleSheet.create({
   },
   primaryBtn: {
     height: 48,
-    paddingHorizontal: 18,
+    paddingHorizontal: 20,
     borderRadius: Radii.pill,
     backgroundColor: Colors.ctaBg,
     flexDirection: 'row',
@@ -972,37 +856,19 @@ const styles = StyleSheet.create({
     ...Shadows.buttonDark,
   },
   primaryBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 14.5,
+    fontWeight: '600',
     color: Colors.ctaInk,
-  },
-  ceramicBtn: {
-    height: 44,
-    paddingHorizontal: 16,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.bgChassis,
-    borderWidth: 1,
-    borderColor: Colors.borderActive,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    ...Shadows.buttonLight,
-  },
-  ceramicBtnText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: Colors.inkPrimary,
   },
   btnPressed: {
     opacity: 0.78,
     transform: [{ scale: 0.985 }],
   },
   btnDisabled: {
-    opacity: 0.5,
+    opacity: 0.48,
   },
   deliveryCard: {
-    padding: 12,
+    padding: 13,
     borderRadius: Radii.md,
     borderWidth: 1,
     gap: 6,
@@ -1013,7 +879,7 @@ const styles = StyleSheet.create({
   },
   deliveryCardDev: {
     backgroundColor: Colors.bgScreen,
-    borderColor: Colors.borderActive,
+    borderColor: Colors.borderSubtle,
   },
   deliveryStatusHeader: {
     flexDirection: 'row',
@@ -1022,7 +888,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   deliveryStatusBadge: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: Radii.pill,
     borderWidth: 1,
@@ -1033,33 +899,32 @@ const styles = StyleSheet.create({
   },
   deliveryBadgeDev: {
     backgroundColor: Colors.bgChassis,
-    borderColor: Colors.borderActive,
+    borderColor: Colors.borderSubtle,
   },
   deliveryStatusBadgeText: {
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 0.7,
+    fontSize: 11,
+    fontWeight: '600',
     color: Colors.inkSecondary,
   },
   deliveryStatusBadgeTextLive: {
     color: Colors.signalLive,
   },
   maskedPhoneText: {
-    fontSize: 11.5,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     color: Colors.inkPrimary,
     fontVariant: ['tabular-nums'],
   },
   statusNote: {
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 12.5,
+    lineHeight: 18,
     color: Colors.inkSecondary,
   },
   devCodeBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     paddingVertical: 10,
     borderRadius: Radii.md,
     backgroundColor: Colors.bgScreen,
@@ -1072,97 +937,65 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   devCodeText: {
-    fontSize: 12.5,
+    fontSize: 13,
     color: Colors.inkSecondary,
   },
   devCodeStrong: {
-    fontWeight: '800',
+    fontWeight: '700',
     color: Colors.inkPrimary,
     letterSpacing: 2,
     fontVariant: ['tabular-nums'],
   },
   devFillPill: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: Radii.pill,
     backgroundColor: Colors.ctaBg,
   },
   devFillPillText: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 11.5,
+    fontWeight: '600',
     color: Colors.ctaInk,
   },
   verifyBlock: {
-    gap: 10,
-    paddingTop: 6,
-    borderTopWidth: 1,
+    gap: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Colors.borderSubtle,
   },
   errorBox: {
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
     borderRadius: Radii.sm,
     backgroundColor: Colors.signalDangerBg,
     borderWidth: 1,
     borderColor: Colors.signalDangerBorder,
   },
   errorText: {
-    fontSize: 12,
-    lineHeight: 17,
-    fontWeight: '600',
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontWeight: '500',
     color: Colors.signalDanger,
   },
-  securityNote: {
+  privacyNote: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
   },
-  securityNoteText: {
-    fontSize: 11.5,
+  privacyNoteText: {
+    fontSize: 12,
     color: Colors.inkTertiary,
   },
   nameplateCard: {
     padding: 18,
-    borderRadius: Radii.lg,
+    borderRadius: Radii.xl,
     backgroundColor: Colors.bgChassis,
     borderWidth: 1,
-    borderColor: Colors.borderActive,
+    borderColor: Colors.borderSubtle,
     gap: 14,
     ...Shadows.card,
-  },
-  nameplateTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  verifiedBadgesRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  verifiedPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3.5,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.signalLiveBg,
-    borderWidth: 1,
-    borderColor: Colors.signalLiveBorder,
-  },
-  verifiedPillText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: Colors.signalLive,
-  },
-  nameplateEpoch: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: Colors.inkTertiary,
   },
   nameplateBody: {
     flexDirection: 'row',
@@ -1170,23 +1003,22 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   monogramRing: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     backgroundColor: Colors.ctaBg,
     alignItems: 'center',
     justifyContent: 'center',
-    ...Shadows.buttonDark,
   },
   monogramText: {
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: '700',
     color: Colors.ctaInk,
-    letterSpacing: -0.5,
+    letterSpacing: -0.4,
   },
   nameplateMeta: {
     flex: 1,
-    gap: 2,
+    gap: 3,
   },
   nameplateName: {
     fontSize: 20,
@@ -1194,28 +1026,33 @@ const styles = StyleSheet.create({
     letterSpacing: -0.4,
     color: Colors.inkPrimary,
   },
-  nameplateTagline: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: Colors.inkPrimary,
-  },
   nameplateEmail: {
-    fontSize: 11.5,
-    color: Colors.inkTertiary,
+    fontSize: 12.5,
+    color: Colors.inkSecondary,
   },
-  nameplateFooter: {
+  verifiedBadgesRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 8,
     paddingTop: 12,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Colors.borderSubtle,
   },
-  nameplateFooterText: {
-    flex: 1,
+  verifiedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  verifiedPillText: {
     fontSize: 11.5,
-    lineHeight: 16,
-    color: Colors.inkSecondary,
+    fontWeight: '600',
+    color: Colors.signalLive,
   },
   presetsRow: {
     flexDirection: 'row',
@@ -1223,33 +1060,75 @@ const styles = StyleSheet.create({
   },
   presetChip: {
     flex: 1,
-    height: 40,
+    height: 38,
     borderRadius: Radii.pill,
-    backgroundColor: Colors.bgChassis,
+    backgroundColor: Colors.bgScreen,
     borderWidth: 1,
-    borderColor: Colors.borderActive,
+    borderColor: Colors.borderSubtle,
     alignItems: 'center',
     justifyContent: 'center',
-    ...Shadows.buttonLight,
   },
   presetChipActive: {
     backgroundColor: Colors.ctaBg,
     borderColor: Colors.ctaBg,
-    ...Shadows.buttonDark,
   },
   presetChipText: {
     fontSize: 13.5,
-    fontWeight: '700',
-    color: Colors.inkPrimary,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
   },
   presetChipTextActive: {
     color: Colors.ctaInk,
+  },
+  firstMeetSection: {
+    gap: 10,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Colors.borderSubtle,
+  },
+  firstMeetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  optionalTag: {
+    fontSize: 11.5,
+    color: Colors.inkTertiary,
+  },
+  firstMeetGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  firstMeetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  firstMeetChipActive: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  firstMeetChipText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: Colors.inkSecondary,
+  },
+  firstMeetChipTextActive: {
+    color: Colors.signalLive,
+    fontWeight: '600',
   },
   step2Actions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginTop: 4,
+    marginTop: 2,
   },
   backBtn: {
     height: 48,
@@ -1262,37 +1141,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    ...Shadows.buttonLight,
   },
   backBtnText: {
-    fontSize: 13.5,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
     color: Colors.inkPrimary,
   },
-  providerGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  providerChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-  },
-  providerChipActive: {
-    backgroundColor: Colors.ctaBg,
-    borderColor: Colors.ctaBg,
-  },
-  providerChipText: {
+  modelsHintText: {
+    textAlign: 'center',
     fontSize: 12,
-    fontWeight: '600',
-    color: Colors.inkSecondary,
-  },
-  providerChipTextActive: {
-    color: Colors.ctaInk,
-    fontWeight: '700',
+    color: Colors.inkTertiary,
+    paddingHorizontal: 12,
   },
 });

@@ -1,56 +1,56 @@
-/* LokaChat Ceramic White Luxury Design System — Apple Store × Dieter Rams Braun White */
+/* LokaChat Editorial Minimalist Design System — Boardy × Happenstance × Linear */
 
 export const Colors = {
-  // Primary Pure White Ceramic Palette
-  bgCanvas: '#F5F6F8',
+  // Warm Architectural Ivory Palette
+  bgCanvas: '#F7F6F2',
   bgChassis: '#FFFFFF',
-  bgScreen: '#FAFBFD',
+  bgScreen: '#FAF9F6',
   surfaceGlass: '#FFFFFF',
-  surfaceActive: '#F1F3F6',
+  surfaceActive: '#F0EFEA',
 
-  // Hairline Borders
+  // Whisper-Thin Hairline Borders
   borderSubtle: 'rgba(15, 23, 42, 0.08)',
-  borderActive: 'rgba(15, 23, 42, 0.22)',
+  borderActive: 'rgba(15, 23, 42, 0.16)',
   borderOnAir: '#111318',
 
-  // Typography Ink Hierarchy
-  inkPrimary: '#0F1115',
-  inkSecondary: '#525866',
-  inkTertiary: '#8A92A0',
-  inkMuted: '#CBD5E1',
+  // Obsidian Typography Ink Hierarchy
+  inkPrimary: '#111318',
+  inkSecondary: '#545864',
+  inkTertiary: '#8C919C',
+  inkMuted: '#D6D4CD',
 
-  // High-Contrast Monochrome Primary CTA
+  // Obsidian Primary CTA
   ctaBg: '#111318',
   ctaInk: '#FFFFFF',
 
-  // Strictly 2 Restrained Micro-Signal Colors
-  signalLive: '#10B981',
-  signalDanger: '#EF4444',
-  signalLiveBg: 'rgba(16, 185, 129, 0.10)',
-  signalLiveBorder: 'rgba(16, 185, 129, 0.28)',
-  signalDangerBg: 'rgba(239, 68, 68, 0.10)',
-  signalDangerBorder: 'rgba(239, 68, 68, 0.28)',
+  // Calm Forest Emerald & Restrained Danger Micro-Signals
+  signalLive: '#059669',
+  signalDanger: '#DC2626',
+  signalLiveBg: '#ECFDF5',
+  signalLiveBorder: 'rgba(5, 150, 105, 0.22)',
+  signalDangerBg: '#FEF2F2',
+  signalDangerBorder: 'rgba(220, 38, 38, 0.22)',
 
-  // Compatibility aliases mapped strictly to Ceramic White
-  bgStart: '#F5F6F8',
-  bgMid: '#FAFBFD',
-  bgEnd: '#F5F6F8',
+  // Compatibility aliases mapped to Warm Architectural Ivory
+  bgStart: '#F7F6F2',
+  bgMid: '#FAF9F6',
+  bgEnd: '#F7F6F2',
   surfacePure: '#FFFFFF',
   surfaceElevated: '#FFFFFF',
-  surfaceSoft: '#FAFBFD',
-  surfaceSubtle: '#F1F3F6',
+  surfaceSoft: '#FAF9F6',
+  surfaceSubtle: '#F0EFEA',
   navy: '#111318',
-  navyPressed: '#1F242D',
-  editorial: '#0F1115',
-  pillBlueBg: '#F1F3F6',
-  verified: '#10B981',
-  verifiedBg: 'rgba(16, 185, 129, 0.10)',
-  verifiedBorder: 'rgba(16, 185, 129, 0.28)',
-  caution: '#525866',
-  cautionBg: '#F1F3F6',
-  cautionBorder: 'rgba(15, 23, 42, 0.16)',
+  navyPressed: '#1F232B',
+  editorial: '#111318',
+  pillBlueBg: '#F0EFEA',
+  verified: '#059669',
+  verifiedBg: '#ECFDF5',
+  verifiedBorder: 'rgba(5, 150, 105, 0.22)',
+  caution: '#545864',
+  cautionBg: '#F0EFEA',
+  cautionBorder: 'rgba(15, 23, 42, 0.14)',
   hairline: 'rgba(15, 23, 42, 0.08)',
-  hairlineStrong: 'rgba(15, 23, 42, 0.22)',
+  hairlineStrong: 'rgba(15, 23, 42, 0.16)',
 };
 
 export const Radii = {
@@ -64,38 +64,38 @@ export const Radii = {
 
 export const Shadows = {
   card: {
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.055,
-    shadowRadius: 16,
-    elevation: 2,
+    shadowColor: '#111318',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.035,
+    shadowRadius: 10,
+    elevation: 1,
   },
   composer: {
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.08,
-    shadowRadius: 24,
-    elevation: 4,
+    shadowColor: '#111318',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 14,
+    elevation: 2,
   },
   buttonDark: {
-    shadowColor: '#0B0D12',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.22,
-    shadowRadius: 12,
-    elevation: 4,
-  },
-  buttonLight: {
-    shadowColor: '#0F172A',
+    shadowColor: '#111318',
     shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.07,
+    shadowOpacity: 0.14,
     shadowRadius: 8,
     elevation: 2,
   },
+  buttonLight: {
+    shadowColor: '#111318',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 4,
+    elevation: 1,
+  },
   segmentThumb: {
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.09,
-    shadowRadius: 6,
-    elevation: 2,
+    shadowColor: '#111318',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+    elevation: 1,
   },
 };
