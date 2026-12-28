@@ -8,6 +8,7 @@
    - Strict zero-fake honesty rule:
      NEVER fabricates Twin-to-Twin dialogue when no Model API key is configured. */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ByokLlmConfig, DimKey, TwinBias, TwinMindState } from '../types/twin';
 import { callDirectLlm, hasDirectLlmConfigured, resolveDirectProvider } from './directLlm';
 import {
@@ -111,16 +112,22 @@ export interface TwinPreChatTurn {
 
 export type PreMatchVerdict = 'strong_match' | 'worth_exploring' | 'pass';
 
+export type PreChatDecisionStatus = 'pending_review' | 'approved' | 'passed' | 'connected';
+
+export type PreChatApprovedChannel = 'email' | 'x' | 'linkedin' | 'reddit';
+
 export interface TwinPreMatchResult {
   ok: boolean;
   requiresApiKey?: boolean;
   error?: string;
+  sessionId?: string;
   candidateKey: string;
   candidateName: string;
   turns: TwinPreChatTurn[];
   mutualFitScore: number;
   verdict: PreMatchVerdict;
   synergySummary: string;
+  synergyBullets?: string[];
   recommendedChannel: 'email' | 'x' | 'linkedin' | 'github' | 'reddit';
   warmIntroEmail: {
     subject: string;
@@ -129,11 +136,29 @@ export interface TwinPreMatchResult {
   };
   warmIntroXDm: string;
   warmIntroLinkedinDm: string;
+  decisionStatus?: PreChatDecisionStatus;
+  approvedChannel?: PreChatApprovedChannel;
+  outreachSentAt?: string;
   provider?: string;
   model?: string;
   source: 'api' | 'direct_llm' | 'error';
   completedAt: number;
 }
+
+export type TwinPreChatResult = TwinPreMatchResult;
+
+export interface PersistedPreChatDecision {
+  sessionId: string;
+  candidateKey: string;
+  decisionStatus: PreChatDecisionStatus;
+  approvedChannel?: PreChatApprovedChannel;
+  outreachSentAt?: string;
+  updatedAt: string;
+  candidateSnapshot?: HuntedCandidate;
+  preMatchSnapshot?: TwinPreMatchResult;
+}
+
+const PRECHAT_DECISIONS_STORAGE_KEY = 'lokachat_prechat_decisions_v1';
 
 export interface RunTwinPreChatInput {
   intent: string;
@@ -1127,6 +1152,37 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   return null;
 }
 
+function buildSynergyBullets(
+  rawBullets: unknown,
+  synergySummary: string,
+  turns: TwinPreChatTurn[],
+  candidate: HuntedCandidate,
+): string[] {
+  if (Array.isArray(rawBullets)) {
+    const clean = rawBullets
+      .map(b => String(b || '').trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    if (clean.length > 0) return clean;
+  }
+  const derived: string[] = [];
+  if (synergySummary.trim()) {
+    derived.push(synergySummary.trim());
+  }
+  const r2 = turns.find(t => t.round === 2)?.text?.trim();
+  if (r2 && derived.length < 3) {
+    derived.push(r2.length > 130 ? `${r2.slice(0, 127)}…` : r2);
+  }
+  const r4 = turns.find(t => t.round === 4)?.text?.trim();
+  if (r4 && derived.length < 3) {
+    derived.push(r4.length > 130 ? `${r4.slice(0, 127)}…` : r4);
+  }
+  if (derived.length < 3 && candidate.role && candidate.organization) {
+    derived.push(`Verified role: ${candidate.role} at ${candidate.organization} (${candidate.sourcePlatform}).`);
+  }
+  return derived.slice(0, 3);
+}
+
 /**
  * Runs a real 4-round Twin-to-Twin pre-qualification negotiation.
  * - Uses backend `/api/v1/matchmaker/prechat` if API is connected.
@@ -1282,15 +1338,27 @@ export async function runTwinPreChatMobile(
               ? recRaw
               : fallbackChannel;
 
+          const backendSessionId = String(
+            d.session_id ?? d.sessionId ?? `api_pre_${Date.now().toString(36)}_${candidate.key.slice(0, 12)}`,
+          );
+          const backendSummary = String(
+            a.synergy_summary ?? a.synergySummary ?? d.synergy_summary ?? d.synergySummary ?? '',
+          );
+
           return {
             ok: true,
+            sessionId: backendSessionId,
             candidateKey: candidate.key,
             candidateName: candidate.name,
             turns,
             mutualFitScore: score,
             verdict: normalizeVerdict(a.verdict ?? d.verdict, score),
-            synergySummary: String(
-              a.synergy_summary ?? a.synergySummary ?? d.synergy_summary ?? d.synergySummary ?? '',
+            synergySummary: backendSummary,
+            synergyBullets: buildSynergyBullets(
+              a.synergy_bullets ?? a.synergyBullets ?? d.synergy_bullets ?? d.synergyBullets,
+              backendSummary,
+              turns,
+              candidate,
             ),
             recommendedChannel,
             warmIntroEmail: {
@@ -1308,6 +1376,7 @@ export async function runTwinPreChatMobile(
                 d.warmIntroLinkedinDm ??
                 '',
             ),
+            decisionStatus: 'pending_review',
             provider: typeof d.provider === 'string' ? d.provider : undefined,
             model: typeof d.model === 'string' ? d.model : undefined,
             source: 'api',
@@ -1377,6 +1446,7 @@ export async function runTwinPreChatMobile(
     '  "mutualFitScore": 84,',
     '  "verdict": "strong_match",',
     '  "synergySummary": "1-2 crisp sentences on exact mutual fit or why to pass.",',
+    '  "synergyBullets": ["Concrete synergy #1", "Concrete synergy #2", "Key qualification / next step #3"],',
     `  "recommendedChannel": "${fallbackChannel}",`,
     '  "warmIntroEmail": { "subject": "under 60 chars", "body": "3 crisp peer sentences referencing the specific synergy" },',
     '  "warmIntroXDm": "under 210 chars crisp direct X DM",',
@@ -1484,14 +1554,18 @@ export async function runTwinPreChatMobile(
     String(parsed.warmIntroLinkedinDm || '').trim() ||
     `Hi ${firstName}, ${synergySummary.slice(0, 190)} Would love to connect.`;
 
+  const localSessionId = `local_pre_${Date.now().toString(36)}_${candidate.key.replace(/[^a-z0-9]/gi, '').slice(0, 12)}`;
+
   return {
     ok: true,
+    sessionId: localSessionId,
     candidateKey: candidate.key,
     candidateName: candidate.name,
     turns,
     mutualFitScore,
     verdict,
     synergySummary,
+    synergyBullets: buildSynergyBullets(parsed.synergyBullets, synergySummary, turns, candidate),
     recommendedChannel,
     warmIntroEmail: {
       subject: emailSubject,
@@ -1500,6 +1574,7 @@ export async function runTwinPreChatMobile(
     },
     warmIntroXDm,
     warmIntroLinkedinDm,
+    decisionStatus: 'pending_review',
     provider: llmRes.provider,
     model: llmRes.model,
     source: 'direct_llm',
@@ -1589,4 +1664,122 @@ export async function runBatchTwinPreMatchMobile(
     error: sorted.every(r => !r.ok) ? sorted[0]?.error || 'Batch pre-match failed.' : undefined,
     results: sorted,
   };
+}
+
+/**
+ * Loads all persisted Double Opt-In pre-chat decisions (`approved`, `passed`, `connected`)
+ * from AsyncStorage (`lokachat_prechat_decisions_v1`).
+ */
+export async function loadPersistedPreChatDecisionsMobile(): Promise<
+  Record<string, PersistedPreChatDecision>
+> {
+  try {
+    const raw = await AsyncStorage.getItem(PRECHAT_DECISIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, PersistedPreChatDecision>;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Persists a Double Opt-In decision (`approved` | `passed` | `connected` | `pending_review`)
+ * locally in AsyncStorage (`lokachat_prechat_decisions_v1`) AND syncs to backend
+ * `POST /api/v1/matchmaker/sessions/${sessionId}/decision` when online.
+ */
+export async function savePreChatDecisionMobile(
+  sessionId: string,
+  candidateKey: string,
+  decision: PreChatDecisionStatus,
+  channel?: PreChatApprovedChannel,
+  snapshots?: {
+    candidate?: HuntedCandidate;
+    preMatch?: TwinPreMatchResult;
+  },
+): Promise<{
+  ok: boolean;
+  syncedToBackend: boolean;
+  record: PersistedPreChatDecision;
+}> {
+  const nowIso = new Date().toISOString();
+  const existingMap = await loadPersistedPreChatDecisionsMobile();
+  const prev = existingMap[candidateKey];
+
+  const resolvedSessionId =
+    (sessionId || '').trim() ||
+    prev?.sessionId ||
+    `local_pre_${Date.now().toString(36)}_${candidateKey.replace(/[^a-z0-9]/gi, '').slice(0, 10)}`;
+
+  const resolvedChannel = channel ?? prev?.approvedChannel;
+  const outreachSentAt =
+    decision === 'connected'
+      ? nowIso
+      : prev?.outreachSentAt;
+
+  const updatedPreMatch = snapshots?.preMatch
+    ? {
+        ...snapshots.preMatch,
+        sessionId: resolvedSessionId,
+        decisionStatus: decision,
+        approvedChannel: resolvedChannel,
+        outreachSentAt,
+      }
+    : prev?.preMatchSnapshot
+      ? {
+          ...prev.preMatchSnapshot,
+          sessionId: resolvedSessionId,
+          decisionStatus: decision,
+          approvedChannel: resolvedChannel,
+          outreachSentAt,
+        }
+      : undefined;
+
+  const record: PersistedPreChatDecision = {
+    sessionId: resolvedSessionId,
+    candidateKey,
+    decisionStatus: decision,
+    approvedChannel: resolvedChannel,
+    outreachSentAt,
+    updatedAt: nowIso,
+    candidateSnapshot: snapshots?.candidate ?? prev?.candidateSnapshot,
+    preMatchSnapshot: updatedPreMatch,
+  };
+
+  const nextMap: Record<string, PersistedPreChatDecision> = {
+    ...existingMap,
+    [candidateKey]: record,
+  };
+
+  try {
+    await AsyncStorage.setItem(PRECHAT_DECISIONS_STORAGE_KEY, JSON.stringify(nextMap));
+  } catch {
+    // ignore storage quota/write failure
+  }
+
+  let syncedToBackend = false;
+  const apiBase = getCachedApiBaseUrl();
+  if (apiBase && resolvedSessionId && !resolvedSessionId.startsWith('local_pre_')) {
+    const token = getSessionBearerToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const backendRes = await fetchJsonAbortable<Record<string, unknown>>(
+      `${apiBase}/api/v1/matchmaker/sessions/${encodeURIComponent(resolvedSessionId)}/decision`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          candidate_key: candidateKey,
+          decision,
+          channel: resolvedChannel || '',
+        }),
+      },
+      6000,
+    );
+    syncedToBackend = backendRes.ok;
+  }
+
+  return { ok: true, syncedToBackend, record };
 }

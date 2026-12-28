@@ -17,15 +17,18 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
   Bell,
+  Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
   Filter,
   KeyRound,
+  Layers,
   Lock,
   Mail,
   MessageSquare,
   Phone,
+  PhoneCall,
   Plus,
   Search,
   Send,
@@ -42,6 +45,7 @@ import {
   MoonshotIdea,
 } from '../../src/data/moonshotIdeas';
 import { LegendProfile, matchLegendsForIdea } from '../../src/data/legends';
+import { hasDirectLlmConfigured } from '../../src/services/directLlm';
 import { buildMailtoUrl } from '../../src/services/standaloneOutreach';
 import {
   buildLiveXRayLinks,
@@ -50,18 +54,22 @@ import {
   HuntPlatform,
   huntPeopleInfiniteMobile,
   LiveXRayLinks,
+  loadPersistedPreChatDecisionsMobile,
+  PersistedPreChatDecision,
+  PreChatApprovedChannel,
   runBatchTwinPreMatchMobile,
   runTwinPreChatMobile,
+  savePreChatDecisionMobile,
   SourcePlatformBadge,
   SwarmMode,
   SwarmReport,
   TwinPreMatchResult,
-  verdictSortRank,
 } from '../../src/services/twinMatchmaker';
 import { biasLabelOf, RoundtableParticipant, useTwin } from '../../src/store/TwinContext';
 import { TwinBias, TwinTone } from '../../src/types/twin';
 
 type SinglePlatform = Exclude<HuntPlatform, 'all'>;
+type PipelineStage = 'scouting' | 'decide' | 'matched';
 
 const ALL_PLATFORMS: SinglePlatform[] = ['x', 'linkedin', 'reddit', 'github', 'graph'];
 
@@ -73,10 +81,10 @@ const PLATFORM_TOGGLE_ITEMS: Array<{ id: SinglePlatform; label: string }> = [
   { id: 'graph', label: 'Graph' },
 ];
 
-const SWARM_DEPTH_OPTIONS: Array<{ id: SwarmMode; label: string; ctaLabel: string }> = [
-  { id: 'standard', label: '1x', ctaLabel: 'Hunt 1x' },
-  { id: '10x', label: '10x', ctaLabel: 'Hunt 10x' },
-  { id: '100x', label: '100x Swarm', ctaLabel: 'Hunt 100x' },
+const SWARM_DEPTH_OPTIONS: Array<{ id: SwarmMode; label: string }> = [
+  { id: 'standard', label: '1x' },
+  { id: '10x', label: '10x' },
+  { id: '100x', label: '100x' },
 ];
 
 const QUICK_HUNT_PRESETS: Array<{ id: string; label: string; query: string }> = [
@@ -141,32 +149,36 @@ function sourceBadgeColors(badge: SourcePlatformBadge) {
   };
 }
 
-function verdictMeta(res: TwinPreMatchResult) {
-  if (res.verdict === 'strong_match') {
+function chemistryBadgeColors(score: number) {
+  if (score >= 80) {
     return {
-      label: `🔥 ${res.mutualFitScore}% Mutual Fit · Strong Match`,
       bg: Colors.signalLiveBg,
       border: Colors.signalLiveBorder,
       text: Colors.signalLive,
     };
   }
-  if (res.verdict === 'worth_exploring') {
+  if (score >= 62) {
     return {
-      label: `${res.mutualFitScore}% Mutual Fit · Worth Exploring`,
       bg: Colors.surfaceActive,
       border: Colors.borderActive,
       text: Colors.inkPrimary,
     };
   }
   return {
-    label: `${res.mutualFitScore}% Fit · Pass`,
     bg: Colors.bgScreen,
     border: Colors.borderSubtle,
     text: Colors.inkTertiary,
   };
 }
 
-/* Spacious, slow-gliding multi-line porcelain intent card track */
+function toApprovedChannel(
+  ch?: TwinPreMatchResult['recommendedChannel'],
+): PreChatApprovedChannel {
+  if (ch === 'x' || ch === 'linkedin' || ch === 'reddit' || ch === 'email') return ch;
+  return 'email';
+}
+
+/* Spacious, slow-gliding multi-line porcelain intent card track (inside collapsible Deal Intents drawer) */
 function DanmakuTrack({
   items,
   selectedId,
@@ -256,6 +268,8 @@ function DanmakuTrack({
 export default function BroadcastScreen() {
   const router = useRouter();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+
   const {
     mind,
     byokConfig,
@@ -268,22 +282,30 @@ export default function BroadcastScreen() {
     recordSearchEvent,
   } = useTwin();
 
-  const [selectedIdea, setSelectedIdea] = useState<MoonshotIdea>(MOONSHOT_IDEAS[0]);
-  const [tuneOpen, setTuneOpen] = useState(false);
+  const twinName = mind.twinName || 'Nora';
+  const hasModelKeyReady = apiOnline || hasDirectLlmConfigured(byokConfig);
 
-  // 100x People Finder Command state
+  // Zone 1: Boardy Concierge Card state
+  const [selectedIdea, setSelectedIdea] = useState<MoonshotIdea>(MOONSHOT_IDEAS[0]);
   const [searchDraft, setSearchDraft] = useState('');
   const [customIntentQuery, setCustomIntentQuery] = useState<string | null>(null);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [swarmMode, setSwarmMode] = useState<SwarmMode>('100x');
   const [enabledPlatforms, setEnabledPlatforms] = useState<SinglePlatform[]>(ALL_PLATFORMS);
+  const [tuneOpen, setTuneOpen] = useState(false);
+  const [intentsDrawerOpen, setIntentsDrawerOpen] = useState(false);
+
+  // Zone 2: Biseoting Virtual Twin Lounge & Collapsible 4-Platform Matrix state
+  const [matrixOpen, setMatrixOpen] = useState(true);
+
+  // Zone 3: 3-Stage Biseoting Pipeline Tabs
+  const [activeStage, setActiveStage] = useState<PipelineStage>('scouting');
 
   // Infinite Multi-Platform Hunter state
   const [hunting, setHunting] = useState(true);
   const [expandingHunt, setExpandingHunt] = useState(false);
   const [huntPage, setHuntPage] = useState(1);
   const [hasMoreHunt, setHasMoreHunt] = useState(true);
-  const [huntSource, setHuntSource] = useState<'api' | 'hybrid' | 'local'>('local');
   const [huntNote, setHuntNote] = useState<string | null>(null);
   const [totalIndexed, setTotalIndexed] = useState<number>(2174);
   const [candidates, setCandidates] = useState<HuntedCandidate[]>([]);
@@ -297,14 +319,17 @@ export default function BroadcastScreen() {
       liveXRay: buildLiveXRayLinks(MOONSHOT_IDEAS[0].query),
       pool: [],
       returned: [],
-      queriesExecuted: 14,
+      queriesExecuted: 9,
       candidatesScanned: 2174,
       platformQueries: { x: 3, linkedin: 3, reddit: 2, github: 3 },
     }),
   );
 
-  // Twin-to-Twin Pre-Qualification Orderbook state
+  // Twin-to-Twin Pre-Screen + Persisted Double Opt-In Decisions
   const [preMatchesByKey, setPreMatchesByKey] = useState<Record<string, TwinPreMatchResult>>({});
+  const [persistedDecisions, setPersistedDecisions] = useState<
+    Record<string, PersistedPreChatDecision>
+  >({});
   const [preMatchingKeys, setPreMatchingKeys] = useState<Record<string, boolean>>({});
   const [batchPreMatching, setBatchPreMatching] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
@@ -312,12 +337,70 @@ export default function BroadcastScreen() {
   const [preMatchBannerError, setPreMatchBannerError] = useState<string | null>(null);
   const [expandedTranscriptKeys, setExpandedTranscriptKeys] = useState<Record<string, boolean>>({});
   const [openReachKey, setOpenReachKey] = useState<string | null>(null);
+  const [highlightedMatchedKey, setHighlightedMatchedKey] = useState<string | null>(null);
 
   // Async session guard: increments whenever intent, platform set, or swarm depth changes
   const intentSessionRef = useRef(0);
 
   const [legendOffset, setLegendOffset] = useState(0);
   const [simulatingCall, setSimulatingCall] = useState(false);
+  const [ringingKey, setRingingKey] = useState<string | null>(null);
+
+  // Hydrate Double Opt-In approved / passed / connected decisions across launches
+  useEffect(() => {
+    let alive = true;
+    loadPersistedPreChatDecisionsMobile()
+      .then(saved => {
+        if (!alive) return;
+        setPersistedDecisions(saved);
+        // Rehydrate any saved preMatch snapshots so ② Decide & ③ Matched restore cleanly
+        const restoredPreMatches: Record<string, TwinPreMatchResult> = {};
+        for (const [key, rec] of Object.entries(saved)) {
+          if (rec.preMatchSnapshot && rec.preMatchSnapshot.ok) {
+            restoredPreMatches[key] = {
+              ...rec.preMatchSnapshot,
+              sessionId: rec.sessionId,
+              decisionStatus: rec.decisionStatus,
+              approvedChannel: rec.approvedChannel,
+              outreachSentAt: rec.outreachSentAt,
+            };
+          }
+        }
+        if (Object.keys(restoredPreMatches).length > 0) {
+          setPreMatchesByKey(prev => ({ ...restoredPreMatches, ...prev }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Gentle pulse animation on the Virtual Twin Lounge status dot while scouting or pre-screening
+  useEffect(() => {
+    if (!hunting && !batchPreMatching) {
+      pulseAnim.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 0.3,
+          duration: 650,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 650,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [batchPreMatching, hunting, pulseAnim]);
 
   const platformsParam = useMemo<HuntPlatform[] | HuntPlatform>(() => {
     if (enabledPlatforms.length === ALL_PLATFORMS.length) return 'all';
@@ -340,12 +423,7 @@ export default function BroadcastScreen() {
     [customIntentQuery, selectedIdea.query],
   );
 
-  const currentSwarmCta = useMemo(
-    () => SWARM_DEPTH_OPTIONS.find(o => o.id === swarmMode)?.ctaLabel || 'Hunt 100x',
-    [swarmMode],
-  );
-
-  // Split all 15 high-value intents into 2 spacious slow-gliding porcelain lanes below
+  // Split all 15 high-value intents into 2 spacious slow-gliding porcelain lanes inside the collapsible drawer
   const intentLanes = useMemo(() => {
     const lane0: MoonshotIdea[] = [];
     const lane1: MoonshotIdea[] = [];
@@ -372,41 +450,47 @@ export default function BroadcastScreen() {
       setActivePresetId(null);
       setSearchDraft(idea.title);
       setLegendOffset(0);
-      setPreMatchesByKey({});
-      setExpandedTranscriptKeys({});
+      setIntentsDrawerOpen(false);
       setOpenReachKey(null);
       setRequiresApiKeyPrompt(false);
       setPreMatchBannerError(null);
+      setActiveStage('scouting');
       scrollRef.current?.scrollTo({ y: 0, animated: true });
     },
     [bumpIntentSession],
   );
 
-  const handleAmplifyHunt = useCallback(() => {
+  const handleDeployTwin = useCallback(() => {
     const clean = searchDraft.trim();
-    if (!clean) return;
     bumpIntentSession();
-    setCustomIntentQuery(clean);
     setActivePresetId(null);
-    setPreMatchesByKey({});
-    setExpandedTranscriptKeys({});
     setOpenReachKey(null);
     setRequiresApiKeyPrompt(false);
     setPreMatchBannerError(null);
-    recordSearchEvent(clean);
-  }, [bumpIntentSession, recordSearchEvent, searchDraft]);
+    setActiveStage('scouting');
+    if (clean) {
+      setCustomIntentQuery(clean);
+      recordSearchEvent(clean);
+    } else {
+      setCustomIntentQuery(null);
+      recordSearchEvent(selectedIdea.query);
+    }
+  }, [bumpIntentSession, recordSearchEvent, searchDraft, selectedIdea.query]);
 
   const handleSelectPreset = useCallback(
     (preset: { id: string; label: string; query: string }) => {
       bumpIntentSession();
-      setSearchDraft(preset.label === 'Cash-Flow' ? 'SaaS ARR cash-flow underwriters & exchange founders' : preset.query);
+      setSearchDraft(
+        preset.label === 'Cash-Flow'
+          ? 'SaaS ARR cash-flow underwriters & exchange founders'
+          : preset.query,
+      );
       setCustomIntentQuery(preset.query);
       setActivePresetId(preset.id);
-      setPreMatchesByKey({});
-      setExpandedTranscriptKeys({});
       setOpenReachKey(null);
       setRequiresApiKeyPrompt(false);
       setPreMatchBannerError(null);
+      setActiveStage('scouting');
       recordSearchEvent(preset.query);
     },
     [bumpIntentSession, recordSearchEvent],
@@ -417,8 +501,6 @@ export default function BroadcastScreen() {
     setSearchDraft('');
     setCustomIntentQuery(null);
     setActivePresetId(null);
-    setPreMatchesByKey({});
-    setExpandedTranscriptKeys({});
     setOpenReachKey(null);
   }, [bumpIntentSession]);
 
@@ -442,6 +524,7 @@ export default function BroadcastScreen() {
     (platform: SinglePlatform) => {
       bumpIntentSession();
       setOpenReachKey(null);
+      setActiveStage('scouting');
       setEnabledPlatforms(prev =>
         prev.length === 1 && prev[0] === platform ? ALL_PLATFORMS : [platform],
       );
@@ -465,7 +548,7 @@ export default function BroadcastScreen() {
     [bumpIntentSession, swarmMode],
   );
 
-  // Automatically hunt live across X, LinkedIn, Reddit, GitHub & 2,174 Founders
+  // Live 100x Open-Web Swarm Hunt
   useEffect(() => {
     let alive = true;
     const sid = intentSessionRef.current + 1;
@@ -489,7 +572,6 @@ export default function BroadcastScreen() {
       .then(res => {
         if (!alive || intentSessionRef.current !== sid) return;
         setCandidates(res.candidates);
-        setHuntSource(res.source);
         setHasMoreHunt(res.hasMore);
         setTotalIndexed(res.totalIndexed);
         setLiveXRay(res.liveXRay);
@@ -532,7 +614,6 @@ export default function BroadcastScreen() {
         setHuntPage(nextPage);
       }
       setHasMoreHunt(res.hasMore && res.candidates.length > 0);
-      setHuntSource(res.source);
       setSwarmReport(prev => ({
         ...res.swarmReport,
         queriesExecuted: prev.queriesExecuted + res.swarmReport.queriesExecuted,
@@ -556,18 +637,69 @@ export default function BroadcastScreen() {
     swarmMode,
   ]);
 
-  // Sort candidates into Automated Deal Orderbook whenever Twin pre-match verdicts arrive
-  const orderedCandidates = useMemo(() => {
-    return [...candidates].sort((a, b) => {
-      const pmA = preMatchesByKey[a.key];
-      const pmB = preMatchesByKey[b.key];
-      const rankDiff = verdictSortRank(pmB?.verdict) - verdictSortRank(pmA?.verdict);
-      if (rankDiff !== 0) return rankDiff;
-      const scoreA = pmA?.ok ? pmA.mutualFitScore : a.matchPct;
-      const scoreB = pmB?.ok ? pmB.mutualFitScore : b.matchPct;
-      return scoreB - scoreA;
+  // Unified lookup map for candidate objects (current hunt + persisted snapshots)
+  const candidateLookup = useMemo(() => {
+    const map = new Map<string, HuntedCandidate>();
+    for (const rec of Object.values(persistedDecisions)) {
+      if (rec.candidateSnapshot) {
+        map.set(rec.candidateKey, rec.candidateSnapshot);
+      }
+    }
+    for (const c of candidates) {
+      map.set(c.key, c);
+    }
+    return map;
+  }, [candidates, persistedDecisions]);
+
+  const getDecisionStatus = useCallback(
+    (key: string): PersistedPreChatDecision['decisionStatus'] | undefined => {
+      return persistedDecisions[key]?.decisionStatus ?? preMatchesByKey[key]?.decisionStatus;
+    },
+    [persistedDecisions, preMatchesByKey],
+  );
+
+  // ① Scouting List: active hunted candidates not silently passed and not yet approved/connected
+  const scoutingCandidates = useMemo(() => {
+    return candidates.filter(c => {
+      const status = getDecisionStatus(c.key);
+      return status !== 'passed' && status !== 'approved' && status !== 'connected';
     });
-  }, [candidates, preMatchesByKey]);
+  }, [candidates, getDecisionStatus]);
+
+  // ② Decide List: pre-screened candidates awaiting Double Opt-In decision (`pending_review`)
+  const decideItems = useMemo(() => {
+    const list: Array<{ candidate: HuntedCandidate; preMatch: TwinPreMatchResult }> = [];
+    for (const [key, pm] of Object.entries(preMatchesByKey)) {
+      if (!pm.ok) continue;
+      const status = getDecisionStatus(key);
+      if (status === 'passed' || status === 'approved' || status === 'connected') continue;
+      const cand = candidateLookup.get(key);
+      if (!cand) continue;
+      list.push({ candidate: cand, preMatch: pm });
+    }
+    return list.sort((a, b) => b.preMatch.mutualFitScore - a.preMatch.mutualFitScore);
+  }, [candidateLookup, getDecisionStatus, preMatchesByKey]);
+
+  // ③ Matched List: Double Opt-In approved or connected matches (persisted across app launches)
+  const matchedItems = useMemo(() => {
+    const list: Array<{
+      candidate: HuntedCandidate;
+      preMatch?: TwinPreMatchResult;
+      decision: PersistedPreChatDecision;
+    }> = [];
+
+    for (const rec of Object.values(persistedDecisions)) {
+      if (rec.decisionStatus !== 'approved' && rec.decisionStatus !== 'connected') continue;
+      const cand = candidateLookup.get(rec.candidateKey) || rec.candidateSnapshot;
+      if (!cand) continue;
+      const pm = preMatchesByKey[rec.candidateKey] || rec.preMatchSnapshot;
+      list.push({ candidate: cand, preMatch: pm, decision: rec });
+    }
+
+    return list.sort(
+      (a, b) => Date.parse(b.decision.updatedAt || '') - Date.parse(a.decision.updatedAt || ''),
+    );
+  }, [candidateLookup, persistedDecisions, preMatchesByKey]);
 
   const inviterDisplayName = useMemo(() => {
     const emailPrefix = authSession?.email?.split('@')[0];
@@ -588,7 +720,7 @@ export default function BroadcastScreen() {
         const res = await runTwinPreChatMobile({
           intent: activeIntentText,
           myTwin: {
-            twinName: mind.twinName,
+            twinName,
             role: mind.role,
             currentGoal: mind.currentGoal,
             bias: mind.bias,
@@ -605,6 +737,7 @@ export default function BroadcastScreen() {
 
         if (res.requiresApiKey) {
           setRequiresApiKeyPrompt(true);
+          setActiveStage('decide');
           return;
         }
         if (!res.ok) {
@@ -612,31 +745,59 @@ export default function BroadcastScreen() {
           return;
         }
 
-        setPreMatchesByKey(prev => ({ ...prev, [candidate.key]: res }));
-        setExpandedTranscriptKeys(prev => ({ ...prev, [candidate.key]: true }));
+        const withPending: TwinPreMatchResult = { ...res, decisionStatus: 'pending_review' };
+        setPreMatchesByKey(prev => ({ ...prev, [candidate.key]: withPending }));
+        // Clear any prior persisted pass so user can review freshly
+        if (persistedDecisions[candidate.key]?.decisionStatus === 'passed') {
+          const saved = await savePreChatDecisionMobile(
+            withPending.sessionId || '',
+            candidate.key,
+            'pending_review',
+            undefined,
+            { candidate, preMatch: withPending },
+          );
+          if (intentSessionRef.current === sid) {
+            setPersistedDecisions(prev => ({ ...prev, [candidate.key]: saved.record }));
+          }
+        }
+        setActiveStage('decide');
       } finally {
         if (intentSessionRef.current === sid) {
           setPreMatchingKeys(prev => ({ ...prev, [candidate.key]: false }));
         }
       }
     },
-    [activeIntentText, byokConfig, inviterDisplayName, mind, preMatchingKeys],
+    [
+      activeIntentText,
+      byokConfig,
+      inviterDisplayName,
+      mind.bias,
+      mind.currentGoal,
+      mind.hypothesis,
+      mind.remembered,
+      mind.role,
+      mind.tone,
+      persistedDecisions,
+      preMatchingKeys,
+      twinName,
+    ],
   );
 
-  const handleAutoPreMatchBatch = useCallback(async () => {
-    if (batchPreMatching || orderedCandidates.length === 0) return;
+  const handleAutoPreScreenTop4 = useCallback(async () => {
+    if (batchPreMatching || scoutingCandidates.length === 0) return;
     const sid = intentSessionRef.current;
     setRequiresApiKeyPrompt(false);
     setPreMatchBannerError(null);
     setBatchPreMatching(true);
-    const targets = orderedCandidates.slice(0, 5);
+    const targets = scoutingCandidates.slice(0, 4);
     setBatchProgress({ done: 0, total: targets.length });
 
+    let anySuccess = false;
     try {
       const batch = await runBatchTwinPreMatchMobile({
         intent: activeIntentText,
         myTwin: {
-          twinName: mind.twinName,
+          twinName,
           role: mind.role,
           currentGoal: mind.currentGoal,
           bias: mind.bias,
@@ -647,13 +808,17 @@ export default function BroadcastScreen() {
         candidates: targets,
         byokConfig,
         inviterName: inviterDisplayName,
-        maxCandidates: 5,
+        maxCandidates: 4,
         concurrency: 2,
         onUpdate: (result, done, total) => {
           if (intentSessionRef.current !== sid) return;
           setBatchProgress({ done, total });
           if (result.ok) {
-            setPreMatchesByKey(prev => ({ ...prev, [result.candidateKey]: result }));
+            anySuccess = true;
+            setPreMatchesByKey(prev => ({
+              ...prev,
+              [result.candidateKey]: { ...result, decisionStatus: 'pending_review' },
+            }));
           }
         },
       });
@@ -662,8 +827,11 @@ export default function BroadcastScreen() {
 
       if (batch.requiresApiKey) {
         setRequiresApiKeyPrompt(true);
+        setActiveStage('decide');
       } else if (!batch.ok && batch.error) {
         setPreMatchBannerError(batch.error);
+      } else if (anySuccess || batch.ok) {
+        setActiveStage('decide');
       }
     } finally {
       if (intentSessionRef.current === sid) {
@@ -671,7 +839,65 @@ export default function BroadcastScreen() {
         setBatchProgress(null);
       }
     }
-  }, [activeIntentText, batchPreMatching, byokConfig, inviterDisplayName, mind, orderedCandidates]);
+  }, [
+    activeIntentText,
+    batchPreMatching,
+    byokConfig,
+    inviterDisplayName,
+    mind.bias,
+    mind.currentGoal,
+    mind.hypothesis,
+    mind.remembered,
+    mind.role,
+    mind.tone,
+    scoutingCandidates,
+    twinName,
+  ]);
+
+  // Double Opt-In Decision Handlers: Silent Pass & Approve + Warm Intro
+  const handlePassMatch = useCallback(
+    async (candidate: HuntedCandidate, preMatch: TwinPreMatchResult) => {
+      const saved = await savePreChatDecisionMobile(
+        preMatch.sessionId || '',
+        candidate.key,
+        'passed',
+        undefined,
+        { candidate, preMatch },
+      );
+      setPersistedDecisions(prev => ({ ...prev, [candidate.key]: saved.record }));
+      setPreMatchesByKey(prev => ({
+        ...prev,
+        [candidate.key]: { ...preMatch, decisionStatus: 'passed' },
+      }));
+    },
+    [],
+  );
+
+  const handleApproveMatch = useCallback(
+    async (candidate: HuntedCandidate, preMatch: TwinPreMatchResult) => {
+      const bestChannel = toApprovedChannel(preMatch.recommendedChannel);
+      const saved = await savePreChatDecisionMobile(
+        preMatch.sessionId || '',
+        candidate.key,
+        'approved',
+        bestChannel,
+        { candidate, preMatch },
+      );
+      setPersistedDecisions(prev => ({ ...prev, [candidate.key]: saved.record }));
+      setPreMatchesByKey(prev => ({
+        ...prev,
+        [candidate.key]: {
+          ...preMatch,
+          decisionStatus: 'approved',
+          approvedChannel: bestChannel,
+        },
+      }));
+      setHighlightedMatchedKey(candidate.key);
+      setOpenReachKey(candidate.key);
+      setActiveStage('matched');
+    },
+    [],
+  );
 
   const buildReachCopy = useCallback(
     (person: HuntedCandidate, pm?: TwinPreMatchResult) => {
@@ -705,9 +931,32 @@ export default function BroadcastScreen() {
     async (
       person: HuntedCandidate,
       channel: 'email' | 'x' | 'linkedin' | 'github' | 'reddit' | 'share',
+      markConnected = false,
     ) => {
       const pm = preMatchesByKey[person.key];
       const copy = buildReachCopy(person, pm);
+
+      if (markConnected && (channel === 'email' || channel === 'x' || channel === 'linkedin' || channel === 'reddit')) {
+        const saved = await savePreChatDecisionMobile(
+          pm?.sessionId || persistedDecisions[person.key]?.sessionId || '',
+          person.key,
+          'connected',
+          channel,
+          { candidate: person, preMatch: pm },
+        );
+        setPersistedDecisions(prev => ({ ...prev, [person.key]: saved.record }));
+        if (pm) {
+          setPreMatchesByKey(prev => ({
+            ...prev,
+            [person.key]: {
+              ...pm,
+              decisionStatus: 'connected',
+              approvedChannel: channel,
+              outreachSentAt: saved.record.outreachSentAt,
+            },
+          }));
+        }
+      }
 
       if (channel === 'email') {
         await copyTextBestEffort(`${copy.emailSubject}\n\n${copy.emailBody}`);
@@ -755,7 +1004,7 @@ export default function BroadcastScreen() {
         message: `${copy.emailSubject}\n\n${copy.emailBody}\n\nX / LinkedIn DM:\n${copy.xDm}`,
       }).catch(() => {});
     },
-    [buildReachCopy, preMatchesByKey],
+    [buildReachCopy, persistedDecisions, preMatchesByKey],
   );
 
   const matchedLegends = useMemo(
@@ -775,7 +1024,7 @@ export default function BroadcastScreen() {
     [customIntentQuery, legendOffset, selectedIdea],
   );
   const topLegend = matchedLegends[0];
-  const topTwoBuilders = useMemo(() => orderedCandidates.slice(0, 2), [orderedCandidates]);
+  const topTwoBuilders = useMemo(() => scoutingCandidates.slice(0, 2), [scoutingCandidates]);
 
   const builderParticipantsBackup = useMemo<RoundtableParticipant[]>(
     () =>
@@ -818,22 +1067,28 @@ export default function BroadcastScreen() {
     });
   }, []);
 
-  const handleSimulateCall = useCallback(async () => {
-    if (simulatingCall) return;
-    setSimulatingCall(true);
-    try {
-      await triggerSimulatedCall({
-        callerName: orderedCandidates[0]?.name || selectedIdea.suggestedCaller.name,
-        callerRole: orderedCandidates[0]?.role || selectedIdea.suggestedCaller.role,
-        callerOrg: orderedCandidates[0]?.organization || selectedIdea.suggestedCaller.org,
-        topic: customIntentQuery || selectedIdea.title,
-        ideaId: selectedIdea.id,
-        ideaSubtitle: customIntentQuery || selectedIdea.lookingFor,
-      });
-    } finally {
-      setSimulatingCall(false);
-    }
-  }, [customIntentQuery, orderedCandidates, selectedIdea, simulatingCall, triggerSimulatedCall]);
+  const handleSimulateCall = useCallback(
+    async (person?: HuntedCandidate) => {
+      if (simulatingCall || ringingKey) return;
+      if (person) setRingingKey(person.key);
+      else setSimulatingCall(true);
+      try {
+        const target = person || scoutingCandidates[0];
+        await triggerSimulatedCall({
+          callerName: target?.name || selectedIdea.suggestedCaller.name,
+          callerRole: target?.role || selectedIdea.suggestedCaller.role,
+          callerOrg: target?.organization || selectedIdea.suggestedCaller.org,
+          topic: customIntentQuery || selectedIdea.title,
+          ideaId: selectedIdea.id,
+          ideaSubtitle: customIntentQuery || selectedIdea.lookingFor,
+        });
+      } finally {
+        setSimulatingCall(false);
+        setRingingKey(null);
+      }
+    },
+    [customIntentQuery, ringingKey, scoutingCandidates, selectedIdea, simulatingCall, triggerSimulatedCall],
+  );
 
   const handleStartCall = useCallback(
     async (overrideBuilder?: HuntedCandidate) => {
@@ -860,7 +1115,7 @@ export default function BroadcastScreen() {
       ];
       await startDirectCall({
         peerName: unifiedCast.map(u => u.name).join(' & '),
-        peerRole: 'Dealmaking Voice Roundtable',
+        peerRole: 'Warm Intro Voice Room',
         peerOrg: top ? top.organization : selectedIdea.suggestedCaller.org,
         topic: customIntentQuery || selectedIdea.title,
         ideaSubtitle: customIntentQuery || selectedIdea.lookingFor,
@@ -978,31 +1233,32 @@ export default function BroadcastScreen() {
     topTwoBuilders,
   ]);
 
-  const preMatchedCount = useMemo(
-    () => Object.values(preMatchesByKey).filter(r => r.ok).length,
-    [preMatchesByKey],
-  );
-
-  const totalReachableChannels = useMemo(() => {
+  const loungeStatusText = useMemo(() => {
     const rc = swarmReport.reachableChannels;
-    return rc.x + rc.linkedin + rc.github + rc.reddit;
-  }, [swarmReport.reachableChannels]);
+    if (batchPreMatching && batchProgress) {
+      return `${twinName} is pre-screening ${batchProgress.done}/${batchProgress.total} counterparties in Virtual Lounge…`;
+    }
+    if (hunting) {
+      return `${twinName} is running ${swarmMode} open-web swarm across X, LinkedIn, Reddit, GitHub & Graph…`;
+    }
+    return `${swarmReport.queriesExecuted} Queries · ${swarmReport.candidatesScanned.toLocaleString()} Scanned · X (${rc.x}) · LinkedIn (${rc.linkedin}) · GitHub (${rc.github})${rc.reddit > 0 ? ` · Reddit (${rc.reddit})` : ''}`;
+  }, [batchPreMatching, batchProgress, hunting, swarmMode, swarmReport, twinName]);
 
   return (
     <View style={styles.root}>
       <SafeAreaView style={styles.safe} edges={['top']}>
-        {/* Compact Top Bar */}
+        {/* Minimal Ceramic White Header */}
         <View style={styles.header}>
           <View style={styles.brandRow}>
             <Text style={styles.brandTitle}>LokaChat</Text>
             <Pressable
               onPress={() => router.push('/(tabs)/brain')}
               style={({ pressed }) => [styles.twinBadgeBtn, pressed && styles.pressed]}
-              accessibilityLabel={`Open ${mind.twinName || 'Nora'} Twin Hub`}
+              accessibilityLabel={`Open ${twinName} Twin Hub`}
             >
               <View style={[styles.liveDot, !apiOnline && styles.liveDotMuted]} />
               <Text style={styles.twinBadgeText} numberOfLines={1}>
-                {mind.twinName || 'Nora'}
+                {twinName}
               </Text>
             </Pressable>
             <Pressable
@@ -1016,7 +1272,7 @@ export default function BroadcastScreen() {
 
           <View style={styles.headerActions}>
             <Pressable
-              onPress={handleSimulateCall}
+              onPress={() => handleSimulateCall()}
               style={({ pressed }) => [
                 styles.iconCircleBtn,
                 simulatingCall && styles.iconCircleBtnActive,
@@ -1050,20 +1306,16 @@ export default function BroadcastScreen() {
           keyboardShouldPersistTaps="handled"
         >
           {/* =====================================================================
-              SECTION 1 (TOP OF SCREEN): 100x PEOPLE FINDER COMMAND CARD
+              ZONE 1 — BOARDY CONCIERGE CARD
              ===================================================================== */}
-          <View style={styles.finderCommandCard}>
-            <View style={styles.finderHeaderRow}>
-              <View style={styles.finderTitleCol}>
-                <View style={styles.finderTitleLine}>
-                  <Text style={styles.finderTitle}>100x People Finder</Text>
-                  <View style={styles.swarmLiveBadge}>
-                    <View style={styles.sourceDotLive} />
-                    <Text style={styles.swarmLiveBadgeText}>{swarmMode.toUpperCase()}</Text>
-                  </View>
-                </View>
-                <Text style={styles.finderSubtitle}>
-                  X · LinkedIn · Reddit · GitHub · {totalIndexed.toLocaleString()} Graph → Twin ↔ Twin Pre-Match
+          <View style={styles.conciergeCard}>
+            <View style={styles.conciergeHeaderRow}>
+              <View style={styles.conciergeTitleCol}>
+                <Text style={styles.conciergeHeadline}>
+                  Tell {twinName} who you need to meet
+                </Text>
+                <Text style={styles.conciergeSubtitle}>
+                  100x Open-Web Swarm (X · LinkedIn · Reddit · GitHub · {totalIndexed.toLocaleString()} Graph)
                 </Text>
               </View>
 
@@ -1080,19 +1332,18 @@ export default function BroadcastScreen() {
                   size={12}
                   strokeWidth={2}
                 />
-                <Text style={[styles.tuneMiniText, tuneOpen && styles.tuneTextActive]}>Tune</Text>
               </Pressable>
             </View>
 
-            {/* Input Box + Hunt 100x CTA */}
+            {/* Concierge Input + Obsidian Deploy Twin CTA */}
             <View style={styles.amplifierBar}>
               <Search color={Colors.inkTertiary} size={15} strokeWidth={2} />
               <TextInput
                 value={searchDraft}
                 onChangeText={setSearchDraft}
-                onSubmitEditing={handleAmplifyHunt}
+                onSubmitEditing={handleDeployTwin}
                 returnKeyType="search"
-                placeholder="Who do you need to find? (investors, CTOs, buyers...)"
+                placeholder="Investors, founding CTOs, SaaS cash-flow buyers..."
                 placeholderTextColor={Colors.inkTertiary}
                 style={styles.amplifierInput}
               />
@@ -1106,18 +1357,17 @@ export default function BroadcastScreen() {
                 </Pressable>
               ) : null}
               <Pressable
-                onPress={handleAmplifyHunt}
-                style={({ pressed }) => [styles.huntCtaBtn, pressed && styles.pressed]}
-                accessibilityLabel="Launch 100x multi-platform people hunt"
+                onPress={handleDeployTwin}
+                style={({ pressed }) => [styles.deployTwinBtn, pressed && styles.pressed]}
+                accessibilityLabel={`Deploy ${twinName} to scout`}
               >
-                <Zap color={Colors.ctaInk} size={12.5} strokeWidth={2.2} />
-                <Text style={styles.huntCtaText}>{currentSwarmCta}</Text>
+                <Zap color={Colors.ctaInk} size={12} strokeWidth={2.3} />
+                <Text style={styles.deployTwinBtnText}>Deploy Twin</Text>
               </Pressable>
             </View>
 
-            {/* Swarm Depth Toggle: 1x · 10x · 100x Swarm */}
-            <View style={styles.controlRow}>
-              <Text style={styles.controlRowLabel}>DEPTH</Text>
+            {/* Depth Toggle (1x / 10x / 100x) + Collapsible Deal Intents (15) Pill */}
+            <View style={styles.depthAndIntentsRow}>
               <View style={styles.depthSegment}>
                 {SWARM_DEPTH_OPTIONS.map(opt => {
                   const active = swarmMode === opt.id;
@@ -1138,9 +1388,37 @@ export default function BroadcastScreen() {
                   );
                 })}
               </View>
+
+              <Pressable
+                onPress={() => setIntentsDrawerOpen(prev => !prev)}
+                style={({ pressed }) => [
+                  styles.dealIntentsTogglePill,
+                  intentsDrawerOpen && styles.dealIntentsTogglePillOpen,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Layers
+                  color={intentsDrawerOpen ? Colors.ctaInk : Colors.inkPrimary}
+                  size={12}
+                  strokeWidth={2}
+                />
+                <Text
+                  style={[
+                    styles.dealIntentsToggleText,
+                    intentsDrawerOpen && styles.dealIntentsToggleTextOpen,
+                  ]}
+                >
+                  Deal Intents ({MOONSHOT_IDEAS.length})
+                </Text>
+                {intentsDrawerOpen ? (
+                  <ChevronUp color={Colors.ctaInk} size={12.5} strokeWidth={2.2} />
+                ) : (
+                  <ChevronDown color={Colors.inkSecondary} size={12.5} strokeWidth={2.2} />
+                )}
+              </Pressable>
             </View>
 
-            {/* Interactive Platform Toggle Chips: All · X · LinkedIn · Reddit · GitHub · Graph */}
+            {/* 5 Interactive Platform Toggle Chips */}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -1183,7 +1461,6 @@ export default function BroadcastScreen() {
                       style={[
                         styles.platformToggleDot,
                         active ? styles.platformToggleDotOn : styles.platformToggleDotOff,
-                        isExclusive && styles.platformToggleDotInverse,
                       ]}
                     />
                     <Text
@@ -1200,43 +1477,38 @@ export default function BroadcastScreen() {
               })}
             </ScrollView>
 
-            {/* Quick-Hunt Preset Chips: Cash-Flow · Seed VCs · Founding CTO · Enterprise */}
-            <View style={styles.presetsRow}>
-              <Text style={styles.controlRowLabel}>QUICK</Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.presetsScroll}
-              >
-                {QUICK_HUNT_PRESETS.map(preset => {
-                  const active = activePresetId === preset.id;
-                  return (
-                    <Pressable
-                      key={preset.id}
-                      onPress={() => handleSelectPreset(preset)}
-                      style={({ pressed }) => [
-                        styles.presetChip,
-                        active && styles.presetChipActive,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Text
-                        style={[styles.presetChipText, active && styles.presetChipTextActive]}
-                      >
-                        {preset.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
+            {/* 4 Quick-Scenario Chips */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.presetsScroll}
+            >
+              {QUICK_HUNT_PRESETS.map(preset => {
+                const active = activePresetId === preset.id;
+                return (
+                  <Pressable
+                    key={preset.id}
+                    onPress={() => handleSelectPreset(preset)}
+                    style={({ pressed }) => [
+                      styles.presetChip,
+                      active && styles.presetChipActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text style={[styles.presetChipText, active && styles.presetChipTextActive]}>
+                      {preset.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
 
             {/* Optional Twin Lens Tune Drawer */}
             {tuneOpen ? (
               <View style={styles.tuneInlineDrawer}>
                 <View style={styles.tuneHeader}>
                   <Text style={styles.tuneEyebrow}>
-                    TWIN LENS · {mind.twinName.toUpperCase()} ({biasLabelOf(mind.bias).toUpperCase()})
+                    TWIN LENS · {twinName.toUpperCase()} ({biasLabelOf(mind.bias).toUpperCase()})
                   </Text>
                   <Text style={styles.tuneHint}>Re-ranks matches</Text>
                 </View>
@@ -1272,144 +1544,61 @@ export default function BroadcastScreen() {
                 </View>
               </View>
             ) : null}
+
+            {/* Collapsible Deal Intents (15) — 2-Lane Slow Porcelain Feed */}
+            {intentsDrawerOpen ? (
+              <View style={styles.dealIntentsDrawer}>
+                <View style={styles.drawerHeaderRow}>
+                  <Text style={styles.drawerEyebrow}>
+                    LIVE DEAL INTENTS · TAP ANY CARD TO DEPLOY {twinName.toUpperCase()}
+                  </Text>
+                  <Pressable onPress={() => setIntentsDrawerOpen(false)}>
+                    <Text style={styles.drawerCloseText}>Close</Text>
+                  </Pressable>
+                </View>
+                <View style={styles.marqueeStack}>
+                  <DanmakuTrack
+                    items={intentLanes[0]}
+                    selectedId={customIntentQuery ? '' : selectedIdea.id}
+                    durationMs={92000}
+                    onSelect={handleSelectIdea}
+                  />
+                  <DanmakuTrack
+                    items={intentLanes[1]}
+                    selectedId={customIntentQuery ? '' : selectedIdea.id}
+                    durationMs={108000}
+                    reverse
+                    onSelect={handleSelectIdea}
+                  />
+                </View>
+              </View>
+            ) : null}
           </View>
 
           {/* =====================================================================
-              SECTION 2 (DIRECTLY BELOW SEARCH): 4-PLATFORM 100x SOURCING MATRIX
-              + SWARM TELEMETRY + LIVE MATCHED PEOPLE ORDERBOOK
+              ZONE 2 — BISEOTING VIRTUAL TWIN LOUNGE STRIP
              ===================================================================== */}
-          <View style={styles.sourcingSectionCard}>
-            <View style={styles.matrixHeaderRow}>
-              <Text style={styles.sectionEyebrowInline}>4-PLATFORM 100X SOURCING MATRIX</Text>
-              <Text style={styles.matrixSubMeta}>
-                {hunting ? 'Sweeping…' : `${swarmReport.queriesExecuted} parallel queries`}
-              </Text>
-            </View>
-
-            {/* 2x2 Compact Ceramic Matrix: X/Twitter, LinkedIn, Reddit, GitHub */}
-            <View style={styles.matrixGrid}>
-              {swarmReport.platformMatrix.map(entry => {
-                const isFocused =
-                  enabledPlatforms.length === 1 && enabledPlatforms[0] === entry.id;
-                const isEnabled = enabledPlatforms.includes(entry.id);
-                return (
-                  <View
-                    key={entry.id}
-                    style={[
-                      styles.matrixCard,
-                      isFocused && styles.matrixCardFocused,
-                      !isEnabled && styles.matrixCardMuted,
-                    ]}
-                  >
-                    <View style={styles.matrixCardTop}>
-                      <Text style={styles.matrixPlatformTitle} numberOfLines={1}>
-                        {entry.label}
-                      </Text>
-                      <View
-                        style={[
-                          styles.matrixCountPill,
-                          entry.reachableCount > 0 && styles.matrixCountPillLive,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.matrixCountText,
-                            entry.reachableCount > 0 && styles.matrixCountTextLive,
-                          ]}
-                        >
-                          {entry.reachableCount > 0 ? `${entry.reachableCount} hit` : 'Live'}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <Text style={styles.matrixQueryPreview} numberOfLines={2}>
-                      {entry.expandedQueryPreview}
-                    </Text>
-
-                    <View style={styles.matrixCardActions}>
-                      <Pressable
-                        onPress={() => handleFocusSinglePlatform(entry.id)}
-                        style={({ pressed }) => [
-                          styles.matrixFilterBtn,
-                          isFocused && styles.matrixFilterBtnActive,
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        <Filter
-                          color={isFocused ? Colors.ctaInk : Colors.inkPrimary}
-                          size={10}
-                          strokeWidth={2.2}
-                        />
-                        <Text
-                          style={[
-                            styles.matrixFilterText,
-                            isFocused && styles.matrixFilterTextActive,
-                          ]}
-                        >
-                          {isFocused ? 'All' : 'Filter'}
-                        </Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={() => Linking.openURL(entry.liveSweepUrl).catch(() => {})}
-                        style={({ pressed }) => [styles.matrixSweepBtn, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.matrixSweepText}>Live Sweep</Text>
-                        <ExternalLink color={Colors.inkSecondary} size={10} strokeWidth={2.1} />
-                      </Pressable>
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
-
-            {/* Live Swarm Telemetry Strip */}
-            <View style={styles.telemetryStrip}>
-              <Zap color={Colors.signalLive} size={13} strokeWidth={2.3} />
-              <Text style={styles.telemetryText} numberOfLines={2}>
-                <Text style={styles.telemetryStrong}>
-                  {swarmReport.queriesExecuted} Parallel Queries
+          <View style={styles.loungeCard}>
+            <View style={styles.loungeTopStrip}>
+              <Animated.View style={[styles.loungePulseDot, { opacity: pulseAnim }]} />
+              <View style={styles.loungeStatusCol}>
+                <Text style={styles.loungeEyebrow}>
+                  VIRTUAL TWIN LOUNGE · {twinName.toUpperCase()}
                 </Text>
-                {' · '}
-                <Text style={styles.telemetryStrong}>
-                  {swarmReport.candidatesScanned.toLocaleString()}+ Scanned
-                </Text>
-                {' · '}
-                <Text style={styles.telemetryStrong}>
-                  {Math.max(orderedCandidates.length, totalReachableChannels)} Reachable
-                </Text>
-                {` (X ${swarmReport.reachableChannels.x} · LI ${swarmReport.reachableChannels.linkedin} · GH ${swarmReport.reachableChannels.github} · RD ${swarmReport.reachableChannels.reddit})`}
-              </Text>
-            </View>
-
-            {/* Active Intent Context Pill */}
-            <View style={styles.activeIntentContextRow}>
-              <Text style={styles.activeIntentLabel} numberOfLines={1}>
-                TARGET: {customIntentQuery || selectedIdea.title}
-              </Text>
-              <View style={styles.sourcePill}>
-                <View
-                  style={[
-                    styles.sourceDot,
-                    huntSource !== 'local' ? styles.sourceDotLive : styles.sourceDotLocal,
-                  ]}
-                />
-                <Text style={styles.sourcePillText}>
-                  {preMatchedCount > 0
-                    ? `${preMatchedCount} Pre-Matched`
-                    : `${orderedCandidates.length} Shown`}
+                <Text style={styles.loungeStatusText} numberOfLines={2}>
+                  {loungeStatusText}
                 </Text>
               </View>
             </View>
 
-            {/* Primary Twin-to-Twin Orderbook Action Row */}
-            <View style={styles.orderbookActionsRow}>
+            {/* Primary Pre-Screen CTA + Collapsible 2x2 4-Platform Matrix Toggle */}
+            <View style={styles.loungeActionsRow}>
               <Pressable
-                onPress={handleAutoPreMatchBatch}
-                disabled={batchPreMatching || orderedCandidates.length === 0}
+                onPress={handleAutoPreScreenTop4}
+                disabled={batchPreMatching || scoutingCandidates.length === 0}
                 style={({ pressed }) => [
-                  styles.preMatchPrimaryBtn,
-                  (batchPreMatching || orderedCandidates.length === 0) && styles.btnDisabled,
+                  styles.preScreenPrimaryBtn,
+                  (batchPreMatching || scoutingCandidates.length === 0) && styles.btnDisabled,
                   pressed && styles.pressed,
                 ]}
               >
@@ -1418,53 +1607,185 @@ export default function BroadcastScreen() {
                 ) : (
                   <Sparkles color={Colors.ctaInk} size={13.5} strokeWidth={2.2} />
                 )}
-                <Text style={styles.preMatchPrimaryBtnText} numberOfLines={1}>
+                <Text style={styles.preScreenPrimaryBtnText} numberOfLines={1}>
                   {batchPreMatching && batchProgress
-                    ? `Pre-Matching ${batchProgress.done}/${batchProgress.total}…`
-                    : 'Auto Pre-Match (Twin ↔ Twin)'}
+                    ? `Pre-Screening ${batchProgress.done}/${batchProgress.total}…`
+                    : 'Auto Pre-Screen Top 4'}
                 </Text>
               </Pressable>
 
               <Pressable
-                onPress={handleExpandHunt}
-                disabled={expandingHunt || hunting || !hasMoreHunt}
+                onPress={() => setMatrixOpen(prev => !prev)}
+                style={({ pressed }) => [styles.matrixToggleBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.matrixToggleBtnText}>4-Platform Matrix</Text>
+                {matrixOpen ? (
+                  <ChevronUp color={Colors.inkSecondary} size={13} strokeWidth={2.1} />
+                ) : (
+                  <ChevronDown color={Colors.inkSecondary} size={13} strokeWidth={2.1} />
+                )}
+              </Pressable>
+            </View>
+
+            {/* Collapsible 2x2 4-Platform 100x Matrix (X, LinkedIn, Reddit, GitHub) */}
+            {matrixOpen ? (
+              <View style={styles.matrixGrid}>
+                {swarmReport.platformMatrix.map(entry => {
+                  const isFocused =
+                    enabledPlatforms.length === 1 && enabledPlatforms[0] === entry.id;
+                  const isEnabled = enabledPlatforms.includes(entry.id);
+                  return (
+                    <View
+                      key={entry.id}
+                      style={[
+                        styles.matrixCard,
+                        isFocused && styles.matrixCardFocused,
+                        !isEnabled && styles.matrixCardMuted,
+                      ]}
+                    >
+                      <View style={styles.matrixCardTop}>
+                        <Text style={styles.matrixPlatformTitle} numberOfLines={1}>
+                          {entry.label}
+                        </Text>
+                        <View
+                          style={[
+                            styles.matrixCountPill,
+                            entry.reachableCount > 0 && styles.matrixCountPillLive,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.matrixCountText,
+                              entry.reachableCount > 0 && styles.matrixCountTextLive,
+                            ]}
+                          >
+                            {entry.reachableCount > 0 ? `${entry.reachableCount}` : 'Live'}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <Text style={styles.matrixQueryPreview} numberOfLines={2}>
+                        {entry.expandedQueryPreview}
+                      </Text>
+
+                      <View style={styles.matrixCardActions}>
+                        <Pressable
+                          onPress={() => handleFocusSinglePlatform(entry.id)}
+                          style={({ pressed }) => [
+                            styles.matrixFilterBtn,
+                            isFocused && styles.matrixFilterBtnActive,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Filter
+                            color={isFocused ? Colors.ctaInk : Colors.inkPrimary}
+                            size={10}
+                            strokeWidth={2.2}
+                          />
+                          <Text
+                            style={[
+                              styles.matrixFilterText,
+                              isFocused && styles.matrixFilterTextActive,
+                            ]}
+                          >
+                            {isFocused ? 'All' : 'Filter'}
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          onPress={() => Linking.openURL(entry.liveSweepUrl).catch(() => {})}
+                          style={({ pressed }) => [styles.matrixSweepBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.matrixSweepText}>Live Sweep</Text>
+                          <ExternalLink color={Colors.inkSecondary} size={10} strokeWidth={2.1} />
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+          </View>
+
+          {/* =====================================================================
+              ZONE 3 — 3-STAGE BISEOTING PIPELINE TABS
+              ① Scouting (N) · ② Decide (M) · ③ Matched (K)
+             ===================================================================== */}
+          <View style={styles.pipelineCard}>
+            {/* 3-Stage Segmented Tabs */}
+            <View style={styles.stageTabsBar}>
+              <Pressable
+                onPress={() => setActiveStage('scouting')}
                 style={({ pressed }) => [
-                  styles.expandHuntBtn,
-                  (expandingHunt || !hasMoreHunt) && styles.btnDisabled,
+                  styles.stageTab,
+                  activeStage === 'scouting' && styles.stageTabActive,
                   pressed && styles.pressed,
                 ]}
               >
-                {expandingHunt ? (
-                  <ActivityIndicator size="small" color={Colors.inkPrimary} />
-                ) : (
-                  <Plus color={Colors.inkPrimary} size={13} strokeWidth={2.2} />
-                )}
-                <Text style={styles.expandHuntBtnText}>
-                  {hasMoreHunt ? 'Expand (+8)' : 'All Loaded'}
+                <Text
+                  style={[
+                    styles.stageTabText,
+                    activeStage === 'scouting' && styles.stageTabTextActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  ① Scouting ({scoutingCandidates.length})
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setActiveStage('decide')}
+                style={({ pressed }) => [
+                  styles.stageTab,
+                  activeStage === 'decide' && styles.stageTabActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.stageTabText,
+                    activeStage === 'decide' && styles.stageTabTextActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  ② Decide ({decideItems.length})
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setActiveStage('matched')}
+                style={({ pressed }) => [
+                  styles.stageTab,
+                  activeStage === 'matched' && styles.stageTabActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.stageTabText,
+                    activeStage === 'matched' && styles.stageTabTextActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  ③ Matched ({matchedItems.length})
                 </Text>
               </Pressable>
             </View>
 
-            {/* Strict Zero-Fake Inline API Key Prompt */}
-            {requiresApiKeyPrompt ? (
-              <View style={styles.apiKeyAlertCard}>
-                <View style={styles.apiKeyAlertTop}>
-                  <KeyRound color={Colors.inkPrimary} size={15} strokeWidth={2} />
-                  <Text style={styles.apiKeyAlertTitle}>Model API Key Required</Text>
-                </View>
-                <Text style={styles.apiKeyAlertBody}>
-                  Twin-to-Twin pre-qualification runs real 4-round Agent-to-Agent negotiations and
-                  never fakes dialogue. Add your OpenAI, DeepSeek, OpenRouter, Gemini, or Anthropic
-                  key in Twin Hub to unlock Auto Pre-Match.
-                </Text>
+            {/* Active Target Context */}
+            <View style={styles.targetContextRow}>
+              <Text style={styles.targetContextText} numberOfLines={1}>
+                MISSION: {customIntentQuery || selectedIdea.title}
+              </Text>
+              {activeStage === 'scouting' ? (
                 <Pressable
-                  onPress={() => router.push('/(tabs)/brain')}
-                  style={({ pressed }) => [styles.apiKeyAlertCta, pressed && styles.pressed]}
+                  onPress={() => Linking.openURL(liveXRay.xLiveUrl).catch(() => {})}
+                  style={styles.xrayQuickChip}
                 >
-                  <Text style={styles.apiKeyAlertCtaText}>Open Twin Hub to Add Key →</Text>
+                  <Text style={styles.xrayQuickChipText}>X-Ray ↗</Text>
                 </Pressable>
-              </View>
-            ) : null}
+              ) : null}
+            </View>
 
             {preMatchBannerError ? (
               <View style={styles.errorBanner}>
@@ -1472,423 +1793,671 @@ export default function BroadcastScreen() {
               </View>
             ) : null}
 
-            {huntNote ? (
-              <View style={styles.noteBanner}>
-                <Text style={styles.noteBannerText}>{huntNote}</Text>
-              </View>
-            ) : null}
+            {/* ---------------- TAB ①: SCOUTING ---------------- */}
+            {activeStage === 'scouting' ? (
+              <View style={styles.stageBody}>
+                {huntNote ? (
+                  <View style={styles.noteBanner}>
+                    <Text style={styles.noteBannerText}>{huntNote}</Text>
+                  </View>
+                ) : null}
 
-            {/* Live Matched Candidate Cards (People FIRST!) */}
-            <View style={styles.inlineCardsStack}>
-              {hunting && orderedCandidates.length === 0 ? (
-                <View style={styles.matchingSkeleton}>
-                  <ActivityIndicator size="small" color={Colors.inkSecondary} />
-                  <Text style={styles.matchingSkeletonText}>
-                    Running {swarmMode} hunt across X, LinkedIn, Reddit, GitHub & 2,174 Graph…
-                  </Text>
-                </View>
-              ) : (
-                orderedCandidates.map(person => {
-                  const badgeStyle = sourceBadgeColors(person.sourcePlatform);
-                  const pm = preMatchesByKey[person.key];
-                  const isPreMatching = Boolean(preMatchingKeys[person.key]);
-                  const transcriptOpen = Boolean(expandedTranscriptKeys[person.key]);
-                  const reachOpen = openReachKey === person.key;
-                  const vMeta = pm?.ok ? verdictMeta(pm) : null;
-                  const reachCopy = reachOpen ? buildReachCopy(person, pm) : null;
-
-                  return (
-                    <View
-                      key={person.key}
-                      style={[
-                        styles.candidateOrderCard,
-                        pm?.ok && pm.verdict === 'strong_match' && styles.candidateOrderCardStrong,
-                      ]}
+                {hunting && scoutingCandidates.length === 0 ? (
+                  <View style={styles.matchingSkeleton}>
+                    <ActivityIndicator size="small" color={Colors.inkSecondary} />
+                    <Text style={styles.matchingSkeletonText}>
+                      {twinName} is scouting {swarmMode} across X, LinkedIn, Reddit, GitHub & Graph…
+                    </Text>
+                  </View>
+                ) : scoutingCandidates.length === 0 ? (
+                  <View style={styles.emptyStageCard}>
+                    <Text style={styles.emptyStageTitle}>All scouted profiles reviewed</Text>
+                    <Text style={styles.emptyStageBody}>
+                      Expand your 100x hunt for 8 fresh profiles, or switch to ② Decide / ③ Matched.
+                    </Text>
+                    <Pressable
+                      onPress={handleExpandHunt}
+                      style={({ pressed }) => [styles.emptyPrimaryCta, pressed && styles.pressed]}
                     >
-                      <View style={styles.candidateMainRow}>
-                        <View style={styles.inlineBuilderLeft}>
-                          <View style={[styles.matchAvatar, { overflow: 'hidden' }]}>
-                            {person.avatarUrl ? (
-                              <Image
-                                source={{ uri: person.avatarUrl }}
-                                style={{ width: '100%', height: '100%' }}
-                                resizeMode="cover"
-                              />
-                            ) : (
-                              <Text style={styles.matchAvatarText}>{person.initials}</Text>
-                            )}
-                          </View>
-                          <View style={styles.inlineBuilderInfo}>
-                            <View style={styles.inlineNameRow}>
-                              <Text style={styles.matchName} numberOfLines={1}>
-                                {person.name}
-                              </Text>
-                              <View
-                                style={[
-                                  styles.platformBadgePill,
-                                  {
-                                    backgroundColor: badgeStyle.bg,
-                                    borderColor: badgeStyle.border,
-                                  },
-                                ]}
-                              >
-                                <Text
-                                  style={[styles.platformBadgeText, { color: badgeStyle.text }]}
-                                >
-                                  {person.sourcePlatform}
-                                </Text>
-                              </View>
-                              <View style={styles.matchScorePill}>
-                                <Text style={styles.matchScoreText}>{person.matchPct}%</Text>
-                              </View>
+                      <Plus color={Colors.ctaInk} size={13} strokeWidth={2.2} />
+                      <Text style={styles.emptyPrimaryCtaText}>Expand Hunt (+8 More)</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  scoutingCandidates.map(person => {
+                    const badgeStyle = sourceBadgeColors(person.sourcePlatform);
+                    const pm = preMatchesByKey[person.key];
+                    const isPreMatching = Boolean(preMatchingKeys[person.key]);
+                    const reachOpen = openReachKey === person.key;
+                    const reachCopy = reachOpen ? buildReachCopy(person, pm) : null;
+
+                    return (
+                      <View key={person.key} style={styles.candidateOrderCard}>
+                        <View style={styles.candidateMainRow}>
+                          <View style={styles.inlineBuilderLeft}>
+                            <View style={[styles.matchAvatar, { overflow: 'hidden' }]}>
+                              {person.avatarUrl ? (
+                                <Image
+                                  source={{ uri: person.avatarUrl }}
+                                  style={{ width: '100%', height: '100%' }}
+                                  resizeMode="cover"
+                                />
+                              ) : (
+                                <Text style={styles.matchAvatarText}>{person.initials}</Text>
+                              )}
                             </View>
-                            <Text style={styles.matchSub} numberOfLines={1}>
-                              {person.role} · {person.organization}
-                            </Text>
-                            <Text style={styles.candidateBioText} numberOfLines={2}>
-                              {person.bio}
-                            </Text>
+                            <View style={styles.inlineBuilderInfo}>
+                              <View style={styles.inlineNameRow}>
+                                <Text style={styles.matchName} numberOfLines={1}>
+                                  {person.name}
+                                </Text>
+                                <View
+                                  style={[
+                                    styles.platformBadgePill,
+                                    {
+                                      backgroundColor: badgeStyle.bg,
+                                      borderColor: badgeStyle.border,
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[styles.platformBadgeText, { color: badgeStyle.text }]}
+                                  >
+                                    {person.sourcePlatform}
+                                  </Text>
+                                </View>
+                                <View style={styles.matchScorePill}>
+                                  <Text style={styles.matchScoreText}>{person.matchPct}%</Text>
+                                </View>
+                              </View>
+                              <Text style={styles.matchSub} numberOfLines={1}>
+                                {person.role} · {person.organization}
+                              </Text>
+                              <Text style={styles.candidateBioText} numberOfLines={2}>
+                                {person.bio}
+                              </Text>
+                            </View>
                           </View>
                         </View>
-                      </View>
 
-                      {/* Twin-to-Twin Pre-Match Verdict + Synergy + Expandable Transcript */}
-                      {pm?.ok && vMeta ? (
-                        <View style={styles.preMatchBox}>
-                          <View style={styles.preMatchTopRow}>
-                            <View
-                              style={[
-                                styles.verdictPill,
-                                {
-                                  backgroundColor: vMeta.bg,
-                                  borderColor: vMeta.border,
-                                },
-                              ]}
-                            >
-                              <Text style={[styles.verdictPillText, { color: vMeta.text }]}>
-                                {vMeta.label}
-                              </Text>
-                            </View>
-                            <Text style={styles.recChannelText}>
-                              Best: {pm.recommendedChannel.toUpperCase()}
+                        {pm?.ok ? (
+                          <Pressable
+                            onPress={() => setActiveStage('decide')}
+                            style={styles.readyToDecideBanner}
+                          >
+                            <Text style={styles.readyToDecideText}>
+                              Chemistry Report Ready ({pm.mutualFitScore}/100) · Review in ② Decide →
                             </Text>
-                          </View>
+                          </Pressable>
+                        ) : null}
 
-                          <Text style={styles.synergyText}>{pm.synergySummary}</Text>
+                        {/* Actions: Twin Pre-Chat · Quick Reach · Call */}
+                        <View style={styles.candidateActionsRow}>
+                          <Pressable
+                            onPress={() => handleRunSinglePreChat(person)}
+                            disabled={isPreMatching}
+                            style={({ pressed }) => [
+                              styles.candActionBtnSecondary,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            {isPreMatching ? (
+                              <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                            ) : (
+                              <MessageSquare color={Colors.inkPrimary} size={12} strokeWidth={2} />
+                            )}
+                            <Text style={styles.candActionTextSecondary} numberOfLines={1}>
+                              {isPreMatching
+                                ? 'Pre-Chatting…'
+                                : pm?.ok
+                                  ? 'Re-Screen'
+                                  : 'Twin Pre-Chat'}
+                            </Text>
+                          </Pressable>
 
                           <Pressable
                             onPress={() =>
-                              setExpandedTranscriptKeys(prev => ({
-                                ...prev,
-                                [person.key]: !prev[person.key],
-                              }))
+                              setOpenReachKey(prev => (prev === person.key ? null : person.key))
                             }
-                            style={styles.transcriptToggleBtn}
+                            style={({ pressed }) => [
+                              styles.candActionBtnSecondary,
+                              reachOpen && styles.candActionBtnActive,
+                              pressed && styles.pressed,
+                            ]}
                           >
-                            <Text style={styles.transcriptToggleText}>
-                              {transcriptOpen
-                                ? 'Hide Twin-to-Twin Transcript'
-                                : `View ${pm.turns.length}-Round Twin Transcript`}
+                            <Send
+                              color={reachOpen ? Colors.ctaInk : Colors.inkPrimary}
+                              size={12}
+                              strokeWidth={2}
+                            />
+                            <Text
+                              style={[
+                                styles.candActionTextSecondary,
+                                reachOpen && styles.candActionTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              Quick Reach
                             </Text>
-                            {transcriptOpen ? (
-                              <ChevronUp color={Colors.inkSecondary} size={13} strokeWidth={2} />
-                            ) : (
-                              <ChevronDown color={Colors.inkSecondary} size={13} strokeWidth={2} />
-                            )}
                           </Pressable>
 
-                          {transcriptOpen ? (
-                            <View style={styles.transcriptList}>
-                              {pm.turns.map(turn => (
-                                <View
-                                  key={`${person.key}_r${turn.round}`}
-                                  style={[
-                                    styles.transcriptBubble,
-                                    turn.speaker === 'my_twin'
-                                      ? styles.transcriptBubbleMine
-                                      : styles.transcriptBubblePeer,
-                                  ]}
-                                >
-                                  <Text style={styles.transcriptSpeaker}>
-                                    R{turn.round} · {turn.speakerName}
-                                  </Text>
-                                  <Text style={styles.transcriptBody}>{turn.text}</Text>
-                                </View>
-                              ))}
-                            </View>
-                          ) : null}
-                        </View>
-                      ) : null}
-
-                      {/* Candidate Actions: Twin Pre-Chat · Reach (Email / X / LI) · Call */}
-                      <View style={styles.candidateActionsRow}>
-                        <Pressable
-                          onPress={() => handleRunSinglePreChat(person)}
-                          disabled={isPreMatching}
-                          style={({ pressed }) => [
-                            styles.candActionBtnSecondary,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          {isPreMatching ? (
-                            <ActivityIndicator size="small" color={Colors.inkPrimary} />
-                          ) : (
-                            <MessageSquare color={Colors.inkPrimary} size={12} strokeWidth={2} />
-                          )}
-                          <Text style={styles.candActionTextSecondary} numberOfLines={1}>
-                            {isPreMatching
-                              ? 'Negotiating…'
-                              : pm?.ok
-                                ? 'Re-Match'
-                                : 'Twin Pre-Chat'}
-                          </Text>
-                        </Pressable>
-
-                        <Pressable
-                          onPress={() =>
-                            setOpenReachKey(prev => (prev === person.key ? null : person.key))
-                          }
-                          style={({ pressed }) => [
-                            styles.candActionBtnSecondary,
-                            reachOpen && styles.candActionBtnActive,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <Send
-                            color={reachOpen ? Colors.ctaInk : Colors.inkPrimary}
-                            size={12}
-                            strokeWidth={2}
-                          />
-                          <Text
-                            style={[
-                              styles.candActionTextSecondary,
-                              reachOpen && styles.candActionTextActive,
-                            ]}
-                            numberOfLines={1}
+                          <Pressable
+                            onPress={() => handleStartCall(person)}
+                            style={({ pressed }) => [styles.candActionBtnCall, pressed && styles.pressed]}
+                            accessibilityLabel={`Call ${person.name}`}
                           >
-                            Reach
-                          </Text>
-                        </Pressable>
+                            <Phone color={Colors.ctaInk} size={12} strokeWidth={2.2} />
+                            <Text style={styles.candActionTextCall}>Call</Text>
+                          </Pressable>
+                        </View>
 
-                        <Pressable
-                          onPress={() => handleStartCall(person)}
-                          style={({ pressed }) => [styles.candActionBtnCall, pressed && styles.pressed]}
-                          accessibilityLabel={`Call ${person.name}`}
-                        >
-                          <Phone color={Colors.ctaInk} size={12} strokeWidth={2.2} />
-                          <Text style={styles.candActionTextCall}>Call</Text>
-                        </Pressable>
-                      </View>
-
-                      {/* Inline Reach Drawer */}
-                      {reachOpen && reachCopy ? (
-                        <View style={styles.reachDrawer}>
-                          <Text style={styles.reachDrawerLabel}>
-                            {pm?.ok
-                              ? 'TWIN-NEGOTIATED INTRO COPY (READY TO LAUNCH)'
-                              : 'DIRECT OUTREACH COPY (RUN TWIN PRE-CHAT TO PERSONALIZE)'}
-                          </Text>
-                          <Text style={styles.reachCopyPreview} numberOfLines={3}>
-                            {reachCopy.xDm}
-                          </Text>
-                          <View style={styles.reachBtnsRow}>
-                            <Pressable
-                              onPress={() => handleOpenReachChannel(person, 'email')}
-                              style={({ pressed }) => [styles.reachChipBtn, pressed && styles.pressed]}
-                            >
-                              <Mail color={Colors.inkPrimary} size={11.5} strokeWidth={2} />
-                              <Text style={styles.reachChipText}>Email</Text>
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() => handleOpenReachChannel(person, 'x')}
-                              style={({ pressed }) => [styles.reachChipBtn, pressed && styles.pressed]}
-                            >
-                              <ExternalLink color={Colors.inkPrimary} size={11.5} strokeWidth={2} />
-                              <Text style={styles.reachChipText}>
-                                {person.twitterUrl ? 'X Profile' : 'X Search'}
-                              </Text>
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() => handleOpenReachChannel(person, 'linkedin')}
-                              style={({ pressed }) => [styles.reachChipBtn, pressed && styles.pressed]}
-                            >
-                              <ExternalLink color={Colors.inkPrimary} size={11.5} strokeWidth={2} />
-                              <Text style={styles.reachChipText}>
-                                {person.linkedinUrl ? 'LinkedIn' : 'LI X-Ray'}
-                              </Text>
-                            </Pressable>
-
-                            {person.githubUrl ? (
+                        {reachOpen && reachCopy ? (
+                          <View style={styles.reachDrawer}>
+                            <Text style={styles.reachDrawerLabel}>
+                              QUICK REACH · DIRECT OUTREACH COPY
+                            </Text>
+                            <Text style={styles.reachCopyPreview} numberOfLines={3}>
+                              {reachCopy.xDm}
+                            </Text>
+                            <View style={styles.reachBtnsRow}>
                               <Pressable
-                                onPress={() => handleOpenReachChannel(person, 'github')}
+                                onPress={() => handleOpenReachChannel(person, 'email')}
+                                style={({ pressed }) => [styles.reachChipBtn, pressed && styles.pressed]}
+                              >
+                                <Mail color={Colors.inkPrimary} size={11.5} strokeWidth={2} />
+                                <Text style={styles.reachChipText}>Email</Text>
+                              </Pressable>
+
+                              <Pressable
+                                onPress={() => handleOpenReachChannel(person, 'x')}
                                 style={({ pressed }) => [styles.reachChipBtn, pressed && styles.pressed]}
                               >
                                 <ExternalLink color={Colors.inkPrimary} size={11.5} strokeWidth={2} />
-                                <Text style={styles.reachChipText}>GitHub</Text>
+                                <Text style={styles.reachChipText}>
+                                  {person.twitterUrl ? 'X Profile' : 'X Search'}
+                                </Text>
                               </Pressable>
-                            ) : null}
 
-                            {person.redditUrl ? (
                               <Pressable
-                                onPress={() => handleOpenReachChannel(person, 'reddit')}
+                                onPress={() => handleOpenReachChannel(person, 'linkedin')}
                                 style={({ pressed }) => [styles.reachChipBtn, pressed && styles.pressed]}
                               >
                                 <ExternalLink color={Colors.inkPrimary} size={11.5} strokeWidth={2} />
-                                <Text style={styles.reachChipText}>Reddit</Text>
+                                <Text style={styles.reachChipText}>
+                                  {person.linkedinUrl ? 'LinkedIn' : 'LI X-Ray'}
+                                </Text>
                               </Pressable>
-                            ) : null}
 
-                            <Pressable
-                              onPress={() => handleOpenReachChannel(person, 'share')}
-                              style={({ pressed }) => [styles.reachChipBtnDark, pressed && styles.pressed]}
-                            >
-                              <Share2 color={Colors.ctaInk} size={11.5} strokeWidth={2} />
-                              <Text style={styles.reachChipTextDark}>Share Copy</Text>
-                            </Pressable>
+                              {person.githubUrl ? (
+                                <Pressable
+                                  onPress={() => handleOpenReachChannel(person, 'github')}
+                                  style={({ pressed }) => [styles.reachChipBtn, pressed && styles.pressed]}
+                                >
+                                  <ExternalLink color={Colors.inkPrimary} size={11.5} strokeWidth={2} />
+                                  <Text style={styles.reachChipText}>GitHub</Text>
+                                </Pressable>
+                              ) : null}
+
+                              {person.redditUrl ? (
+                                <Pressable
+                                  onPress={() => handleOpenReachChannel(person, 'reddit')}
+                                  style={({ pressed }) => [styles.reachChipBtn, pressed && styles.pressed]}
+                                >
+                                  <ExternalLink color={Colors.inkPrimary} size={11.5} strokeWidth={2} />
+                                  <Text style={styles.reachChipText}>Reddit</Text>
+                                </Pressable>
+                              ) : null}
+
+                              <Pressable
+                                onPress={() => handleOpenReachChannel(person, 'share')}
+                                style={({ pressed }) => [styles.reachChipBtnDark, pressed && styles.pressed]}
+                              >
+                                <Share2 color={Colors.ctaInk} size={11.5} strokeWidth={2} />
+                                <Text style={styles.reachChipTextDark}>Share</Text>
+                              </Pressable>
+                            </View>
                           </View>
-                        </View>
-                      ) : null}
-                    </View>
-                  );
-                })
-              )}
-
-              {/* Compact Legend Advisor + 1-Tap Live Voice Roundtable */}
-              {topLegend ? (
-                <View key={topLegend.id} style={[styles.inlineBuilderCard, styles.legendCastCard]}>
-                  <View style={styles.candidateMainRow}>
-                    <View style={styles.inlineBuilderLeft}>
-                      <View style={[styles.matchAvatar, styles.legendAvatar, { overflow: 'hidden' }]}>
-                        <Image
-                          source={topLegend.avatar}
-                          style={{ width: '100%', height: '100%' }}
-                          resizeMode="cover"
-                        />
+                        ) : null}
                       </View>
-                      <View style={styles.inlineBuilderInfo}>
-                        <View style={styles.inlineNameRow}>
-                          <Text style={styles.matchName} numberOfLines={1}>
-                            {topLegend.name}
-                          </Text>
-                          <View style={styles.legendBadgePill}>
-                            <Text style={styles.legendBadgeText}>LEGEND AI</Text>
-                          </View>
-                        </View>
-                        <Text style={styles.matchSub} numberOfLines={1}>
-                          {topLegend.role} · {topLegend.era}
-                        </Text>
-                      </View>
-                    </View>
+                    );
+                  })
+                )}
 
-                    <Pressable
-                      onPress={() => handleStartLegendCall(topLegend)}
-                      style={({ pressed }) => [styles.inlineCallBtn, pressed && styles.pressed]}
-                      accessibilityLabel={`Start live voice with ${topLegend.name}`}
-                    >
-                      <Phone color={Colors.ctaInk} size={12} strokeWidth={2.2} />
-                      <Text style={styles.inlineCallBtnText}>Voice</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ) : null}
-            </View>
-
-            {/* Voice Roundtable Primary Footer */}
-            <View style={styles.bpActionsRow}>
-              <Pressable
-                onPress={handleStartLiveVoice}
-                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
-              >
-                <Phone color={Colors.ctaInk} size={15} strokeWidth={2.2} />
-                <Text style={styles.primaryBtnText}>Start Live Voice</Text>
-              </Pressable>
-
-              <Pressable
-                onPress={handleShuffleCast}
-                style={({ pressed }) => [styles.shuffleBtn, pressed && styles.pressed]}
-              >
-                <Shuffle color={Colors.inkPrimary} size={14} strokeWidth={2} />
-                <Text style={styles.shuffleBtnText}>Shuffle</Text>
-              </Pressable>
-            </View>
-          </View>
-
-          {/* =====================================================================
-              SECTION 3 (BELOW PEOPLE FINDER): COMPACT 2-LANE SLOW INTENT FEED
-             ===================================================================== */}
-          <View style={styles.danmakuSection}>
-            <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionEyebrow}>
-                LIVE DEAL & PEOPLE INTENTS · TAP TO LAUNCH 100X HUNT
-              </Text>
-              <Sparkles color={Colors.inkTertiary} size={13} strokeWidth={1.8} />
-            </View>
-
-            <View style={styles.marqueeStack}>
-              <DanmakuTrack
-                items={intentLanes[0]}
-                selectedId={customIntentQuery ? '' : selectedIdea.id}
-                durationMs={92000}
-                onSelect={handleSelectIdea}
-              />
-              <DanmakuTrack
-                items={intentLanes[1]}
-                selectedId={customIntentQuery ? '' : selectedIdea.id}
-                durationMs={108000}
-                reverse
-                onSelect={handleSelectIdea}
-              />
-            </View>
-          </View>
-
-          {/* Browse Directory of All 15 Live Intents */}
-          <View style={styles.indexSection}>
-            <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionEyebrow}>
-                ALL {MOONSHOT_IDEAS.length} DEALMAKING INTENTS
-              </Text>
-              <Pressable
-                onPress={() => Linking.openURL(liveXRay.githubLiveUrl).catch(() => {})}
-                style={({ pressed }) => [styles.xrayMiniLink, pressed && styles.pressed]}
-              >
-                <Text style={styles.xrayMiniLinkText}>GitHub X-Ray</Text>
-                <ExternalLink color={Colors.inkTertiary} size={10.5} strokeWidth={2} />
-              </Pressable>
-            </View>
-            <View style={styles.indexList}>
-              {MOONSHOT_IDEAS.map(idea => {
-                const active = !customIntentQuery && idea.id === selectedIdea.id;
-                return (
+                {/* Expand Hunt + Compact Legend AI Voice Advisor */}
+                <View style={styles.scoutingFooterRow}>
                   <Pressable
-                    key={idea.id}
-                    onPress={() => handleSelectIdea(idea)}
+                    onPress={handleExpandHunt}
+                    disabled={expandingHunt || hunting || !hasMoreHunt}
                     style={({ pressed }) => [
-                      styles.indexRow,
-                      active && styles.indexRowActive,
+                      styles.expandFullBtn,
+                      (expandingHunt || !hasMoreHunt) && styles.btnDisabled,
                       pressed && styles.pressed,
                     ]}
                   >
-                    <Text style={[styles.indexNum, active && styles.indexNumActive]}>
-                      {idea.indexLabel}
+                    {expandingHunt ? (
+                      <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                    ) : (
+                      <Plus color={Colors.inkPrimary} size={13.5} strokeWidth={2.2} />
+                    )}
+                    <Text style={styles.expandFullBtnText}>
+                      {hasMoreHunt ? 'Expand Hunt (+8 More)' : 'All Matches Loaded'}
                     </Text>
-                    <View style={styles.indexTextCol}>
-                      <View style={styles.indexMetaRow}>
-                        <Text style={styles.indexBadgeInline}>{idea.intentBadge}</Text>
-                        <Text style={styles.indexDealInline}>{idea.dealTarget}</Text>
+                  </Pressable>
+                </View>
+
+                {topLegend ? (
+                  <View style={[styles.inlineBuilderCard, styles.legendCastCard]}>
+                    <View style={styles.candidateMainRow}>
+                      <View style={styles.inlineBuilderLeft}>
+                        <View style={[styles.matchAvatar, styles.legendAvatar, { overflow: 'hidden' }]}>
+                          <Image
+                            source={topLegend.avatar}
+                            style={{ width: '100%', height: '100%' }}
+                            resizeMode="cover"
+                          />
+                        </View>
+                        <View style={styles.inlineBuilderInfo}>
+                          <View style={styles.inlineNameRow}>
+                            <Text style={styles.matchName} numberOfLines={1}>
+                              {topLegend.name}
+                            </Text>
+                            <View style={styles.legendBadgePill}>
+                              <Text style={styles.legendBadgeText}>LEGEND AI</Text>
+                            </View>
+                          </View>
+                          <Text style={styles.matchSub} numberOfLines={1}>
+                            {topLegend.role} · {topLegend.era}
+                          </Text>
+                        </View>
                       </View>
-                      <Text style={styles.indexTitle} numberOfLines={1}>
-                        {idea.title}
-                      </Text>
-                      <Text style={styles.indexSub} numberOfLines={1}>
-                        {idea.lookingFor}
+
+                      <Pressable
+                        onPress={() => handleStartLegendCall(topLegend)}
+                        style={({ pressed }) => [styles.inlineCallBtn, pressed && styles.pressed]}
+                      >
+                        <Phone color={Colors.ctaInk} size={12} strokeWidth={2.2} />
+                        <Text style={styles.inlineCallBtnText}>Voice</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+
+                <View style={styles.bpActionsRow}>
+                  <Pressable
+                    onPress={handleStartLiveVoice}
+                    style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+                  >
+                    <Phone color={Colors.ctaInk} size={15} strokeWidth={2.2} />
+                    <Text style={styles.primaryBtnText}>Start Live Voice Room</Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={handleShuffleCast}
+                    style={({ pressed }) => [styles.shuffleBtn, pressed && styles.pressed]}
+                  >
+                    <Shuffle color={Colors.inkPrimary} size={14} strokeWidth={2} />
+                    <Text style={styles.shuffleBtnText}>Shuffle</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+
+            {/* ---------------- TAB ②: DECIDE (100-POINT CHEMISTRY REPORT CARDS) ---------------- */}
+            {activeStage === 'decide' ? (
+              <View style={styles.stageBody}>
+                {/* Honest Zero-Fake API Key Prompt */}
+                {requiresApiKeyPrompt || (!hasModelKeyReady && decideItems.length === 0) ? (
+                  <View style={styles.apiKeyAlertCard}>
+                    <View style={styles.apiKeyAlertTop}>
+                      <KeyRound color={Colors.inkPrimary} size={16} strokeWidth={2} />
+                      <Text style={styles.apiKeyAlertTitle}>
+                        Connect a Model API Key to Unlock Chemistry Reports
                       </Text>
                     </View>
-                  </Pressable>
-                );
-              })}
-            </View>
+                    <Text style={styles.apiKeyAlertBody}>
+                      {twinName} runs real 4-round Twin-to-Twin pre-screening negotiations and never
+                      fabricates fake dialogue or synthetic scores. Add your OpenAI, DeepSeek,
+                      OpenRouter, Gemini, or Anthropic key in Twin Hub to generate real 100-Point
+                      Chemistry Reports.
+                    </Text>
+                    <Pressable
+                      onPress={() => router.push('/(tabs)/brain')}
+                      style={({ pressed }) => [styles.apiKeyAlertCta, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.apiKeyAlertCtaText}>Open Twin Hub to Add Key →</Text>
+                    </Pressable>
+                  </View>
+                ) : decideItems.length === 0 ? (
+                  <View style={styles.emptyStageCard}>
+                    <Sparkles color={Colors.inkPrimary} size={18} strokeWidth={2} />
+                    <Text style={styles.emptyStageTitle}>No Chemistry Reports waiting</Text>
+                    <Text style={styles.emptyStageBody}>
+                      Deploy {twinName} to run private 4-round Twin-to-Twin pre-screening on your
+                      top 4 scouted matches. Only high-chemistry counterparties surface here for your
+                      Double Opt-In approval.
+                    </Text>
+                    <Pressable
+                      onPress={handleAutoPreScreenTop4}
+                      disabled={batchPreMatching || scoutingCandidates.length === 0}
+                      style={({ pressed }) => [
+                        styles.emptyPrimaryCta,
+                        (batchPreMatching || scoutingCandidates.length === 0) && styles.btnDisabled,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      {batchPreMatching ? (
+                        <ActivityIndicator size="small" color={Colors.ctaInk} />
+                      ) : (
+                        <Sparkles color={Colors.ctaInk} size={13} strokeWidth={2.2} />
+                      )}
+                      <Text style={styles.emptyPrimaryCtaText}>
+                        {batchPreMatching && batchProgress
+                          ? `Pre-Screening ${batchProgress.done}/${batchProgress.total}…`
+                          : 'Auto Pre-Screen Top 4'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  decideItems.map(({ candidate, preMatch }) => {
+                    const chemStyle = chemistryBadgeColors(preMatch.mutualFitScore);
+                    const badgeStyle = sourceBadgeColors(candidate.sourcePlatform);
+                    const transcriptOpen = Boolean(expandedTranscriptKeys[candidate.key]);
+                    const bullets =
+                      preMatch.synergyBullets && preMatch.synergyBullets.length > 0
+                        ? preMatch.synergyBullets
+                        : [preMatch.synergySummary];
+
+                    return (
+                      <View key={candidate.key} style={styles.chemistryCard}>
+                        {/* Top Header: Avatar + Name + 100-Point Chemistry Badge */}
+                        <View style={styles.chemistryHeaderRow}>
+                          <View style={styles.inlineBuilderLeft}>
+                            <View style={[styles.matchAvatar, { overflow: 'hidden' }]}>
+                              {candidate.avatarUrl ? (
+                                <Image
+                                  source={{ uri: candidate.avatarUrl }}
+                                  style={{ width: '100%', height: '100%' }}
+                                  resizeMode="cover"
+                                />
+                              ) : (
+                                <Text style={styles.matchAvatarText}>{candidate.initials}</Text>
+                              )}
+                            </View>
+                            <View style={styles.inlineBuilderInfo}>
+                              <View style={styles.inlineNameRow}>
+                                <Text style={styles.matchName} numberOfLines={1}>
+                                  {candidate.name}
+                                </Text>
+                                <View
+                                  style={[
+                                    styles.platformBadgePill,
+                                    {
+                                      backgroundColor: badgeStyle.bg,
+                                      borderColor: badgeStyle.border,
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[styles.platformBadgeText, { color: badgeStyle.text }]}
+                                  >
+                                    {candidate.sourcePlatform}
+                                  </Text>
+                                </View>
+                              </View>
+                              <Text style={styles.matchSub} numberOfLines={1}>
+                                {candidate.role} · {candidate.organization}
+                              </Text>
+                            </View>
+                          </View>
+
+                          <View
+                            style={[
+                              styles.chemistryScorePill,
+                              {
+                                backgroundColor: chemStyle.bg,
+                                borderColor: chemStyle.border,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.chemistryScoreNum, { color: chemStyle.text }]}>
+                              {preMatch.mutualFitScore} / 100
+                            </Text>
+                            <Text style={[styles.chemistryScoreLabel, { color: chemStyle.text }]}>
+                              Chemistry
+                            </Text>
+                          </View>
+                        </View>
+
+                        {/* 3 Crisp Synergy Bullets */}
+                        <View style={styles.synergyBulletsBox}>
+                          <Text style={styles.synergyBulletsTitle}>
+                            {twinName.toUpperCase()}’S CHEMISTRY BRIEF · BEST CHANNEL:{' '}
+                            {preMatch.recommendedChannel.toUpperCase()}
+                          </Text>
+                          {bullets.slice(0, 3).map((b, idx) => (
+                            <View key={`${candidate.key}_b${idx}`} style={styles.synergyBulletRow}>
+                              <Text style={styles.synergyBulletDot}>•</Text>
+                              <Text style={styles.synergyBulletText}>{b}</Text>
+                            </View>
+                          ))}
+                        </View>
+
+                        {/* Expandable 4-Round Twin-to-Twin Transcript */}
+                        <Pressable
+                          onPress={() =>
+                            setExpandedTranscriptKeys(prev => ({
+                              ...prev,
+                              [candidate.key]: !prev[candidate.key],
+                            }))
+                          }
+                          style={styles.transcriptToggleBtn}
+                        >
+                          <Text style={styles.transcriptToggleText}>
+                            {transcriptOpen
+                              ? 'Hide 4-Round Twin Transcript'
+                              : `View ${preMatch.turns.length}-Round Twin-to-Twin Transcript`}
+                          </Text>
+                          {transcriptOpen ? (
+                            <ChevronUp color={Colors.inkSecondary} size={13} strokeWidth={2} />
+                          ) : (
+                            <ChevronDown color={Colors.inkSecondary} size={13} strokeWidth={2} />
+                          )}
+                        </Pressable>
+
+                        {transcriptOpen ? (
+                          <View style={styles.transcriptList}>
+                            {preMatch.turns.map(turn => (
+                              <View
+                                key={`${candidate.key}_r${turn.round}`}
+                                style={[
+                                  styles.transcriptBubble,
+                                  turn.speaker === 'my_twin'
+                                    ? styles.transcriptBubbleMine
+                                    : styles.transcriptBubblePeer,
+                                ]}
+                              >
+                                <Text style={styles.transcriptSpeaker}>
+                                  R{turn.round} · {turn.speakerName}
+                                </Text>
+                                <Text style={styles.transcriptBody}>{turn.text}</Text>
+                              </View>
+                            ))}
+                          </View>
+                        ) : null}
+
+                        {/* Big Double Opt-In Buttons: ✕ Pass (silent) & ✓ Approve & Warm Intro */}
+                        <View style={styles.doubleOptInRow}>
+                          <Pressable
+                            onPress={() => handlePassMatch(candidate, preMatch)}
+                            style={({ pressed }) => [styles.passDecisionBtn, pressed && styles.pressed]}
+                          >
+                            <X color={Colors.inkSecondary} size={14} strokeWidth={2.3} />
+                            <Text style={styles.passDecisionText}>Pass</Text>
+                          </Pressable>
+
+                          <Pressable
+                            onPress={() => handleApproveMatch(candidate, preMatch)}
+                            style={({ pressed }) => [
+                              styles.approveDecisionBtn,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <Check color={Colors.ctaInk} size={14} strokeWidth={2.5} />
+                            <Text style={styles.approveDecisionText}>Approve & Warm Intro</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            ) : null}
+
+            {/* ---------------- TAB ③: MATCHED (DOUBLE OPT-IN APPROVED) ---------------- */}
+            {activeStage === 'matched' ? (
+              <View style={styles.stageBody}>
+                {matchedItems.length === 0 ? (
+                  <View style={styles.emptyStageCard}>
+                    <Check color={Colors.inkPrimary} size={18} strokeWidth={2.2} />
+                    <Text style={styles.emptyStageTitle}>No Double Opt-In Matches Yet</Text>
+                    <Text style={styles.emptyStageBody}>
+                      Review {twinName}’s 100-Point Chemistry Reports in ② Decide and tap{' '}
+                      <Text style={{ fontWeight: '700', color: Colors.inkPrimary }}>
+                        ✓ Approve & Warm Intro
+                      </Text>{' '}
+                      to move verified matches here with ready-to-send intros and 1-tap Voice Rooms.
+                    </Text>
+                    <Pressable
+                      onPress={() => setActiveStage('decide')}
+                      style={({ pressed }) => [styles.emptyPrimaryCta, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.emptyPrimaryCtaText}>
+                        Go to ② Decide ({decideItems.length})
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  matchedItems.map(({ candidate, preMatch, decision }) => {
+                    const copy = buildReachCopy(candidate, preMatch);
+                    const isHighlighted = highlightedMatchedKey === candidate.key;
+                    const isConnected = decision.decisionStatus === 'connected';
+                    const isRinging = ringingKey === candidate.key;
+
+                    return (
+                      <View
+                        key={candidate.key}
+                        style={[
+                          styles.matchedCard,
+                          isHighlighted && styles.matchedCardHighlighted,
+                        ]}
+                      >
+                        <View style={styles.chemistryHeaderRow}>
+                          <View style={styles.inlineBuilderLeft}>
+                            <View style={[styles.matchAvatar, { overflow: 'hidden' }]}>
+                              {candidate.avatarUrl ? (
+                                <Image
+                                  source={{ uri: candidate.avatarUrl }}
+                                  style={{ width: '100%', height: '100%' }}
+                                  resizeMode="cover"
+                                />
+                              ) : (
+                                <Text style={styles.matchAvatarText}>{candidate.initials}</Text>
+                              )}
+                            </View>
+                            <View style={styles.inlineBuilderInfo}>
+                              <View style={styles.inlineNameRow}>
+                                <Text style={styles.matchName} numberOfLines={1}>
+                                  {candidate.name}
+                                </Text>
+                                <View style={styles.approvedStatusPill}>
+                                  <Text style={styles.approvedStatusText}>
+                                    {isConnected
+                                      ? `Intro Sent · ${(decision.approvedChannel || 'direct').toUpperCase()}`
+                                      : 'Double Opt-In ✓'}
+                                  </Text>
+                                </View>
+                              </View>
+                              <Text style={styles.matchSub} numberOfLines={1}>
+                                {candidate.role} · {candidate.organization}
+                              </Text>
+                            </View>
+                          </View>
+
+                          {preMatch?.ok ? (
+                            <View style={styles.matchedScoreChip}>
+                              <Text style={styles.matchedScoreText}>
+                                {preMatch.mutualFitScore}/100
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+
+                        {/* Ready-to-Send Warm Intro Tray */}
+                        <View style={styles.warmIntroTray}>
+                          <Text style={styles.warmIntroTrayLabel}>
+                            TWIN-NEGOTIATED WARM INTRO COPY
+                          </Text>
+                          <Text style={styles.warmIntroSubject} numberOfLines={1}>
+                            Subject: {copy.emailSubject}
+                          </Text>
+                          <Text style={styles.warmIntroPreview} numberOfLines={3}>
+                            {copy.emailBody}
+                          </Text>
+                        </View>
+
+                        {/* 1-Tap Channels: Email · X DM · LinkedIn · Voice Room · Ring Alert */}
+                        <View style={styles.matchedActionsGrid}>
+                          <Pressable
+                            onPress={() => handleOpenReachChannel(candidate, 'email', true)}
+                            style={({ pressed }) => [styles.matchedChannelBtn, pressed && styles.pressed]}
+                          >
+                            <Mail color={Colors.inkPrimary} size={12} strokeWidth={2} />
+                            <Text style={styles.matchedChannelText}>Email</Text>
+                          </Pressable>
+
+                          <Pressable
+                            onPress={() => handleOpenReachChannel(candidate, 'x', true)}
+                            style={({ pressed }) => [styles.matchedChannelBtn, pressed && styles.pressed]}
+                          >
+                            <ExternalLink color={Colors.inkPrimary} size={12} strokeWidth={2} />
+                            <Text style={styles.matchedChannelText}>X DM</Text>
+                          </Pressable>
+
+                          <Pressable
+                            onPress={() => handleOpenReachChannel(candidate, 'linkedin', true)}
+                            style={({ pressed }) => [styles.matchedChannelBtn, pressed && styles.pressed]}
+                          >
+                            <ExternalLink color={Colors.inkPrimary} size={12} strokeWidth={2} />
+                            <Text style={styles.matchedChannelText}>LinkedIn</Text>
+                          </Pressable>
+
+                          <Pressable
+                            onPress={() => handleStartCall(candidate)}
+                            style={({ pressed }) => [styles.matchedVoiceBtn, pressed && styles.pressed]}
+                          >
+                            <Phone color={Colors.ctaInk} size={12} strokeWidth={2.2} />
+                            <Text style={styles.matchedVoiceText}>Voice Room</Text>
+                          </Pressable>
+
+                          <Pressable
+                            onPress={() => handleSimulateCall(candidate)}
+                            disabled={isRinging}
+                            style={({ pressed }) => [styles.matchedChannelBtn, pressed && styles.pressed]}
+                          >
+                            {isRinging ? (
+                              <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                            ) : (
+                              <PhoneCall color={Colors.inkPrimary} size={12} strokeWidth={2} />
+                            )}
+                            <Text style={styles.matchedChannelText}>Ring Alert</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            ) : null}
           </View>
         </ScrollView>
       </SafeAreaView>
@@ -2001,11 +2570,11 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingTop: 12,
     paddingBottom: 34,
-    gap: 12,
+    gap: 11,
   },
 
-  /* SECTION 1: 100x People Finder Command Card */
-  finderCommandCard: {
+  /* ZONE 1: BOARDY CONCIERGE CARD */
+  conciergeCard: {
     marginHorizontal: 14,
     padding: 14,
     borderRadius: Radii.lg,
@@ -2015,45 +2584,23 @@ const styles = StyleSheet.create({
     gap: 10,
     ...Shadows.card,
   },
-  finderHeaderRow: {
+  conciergeHeaderRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 8,
   },
-  finderTitleCol: {
+  conciergeTitleCol: {
     flex: 1,
     gap: 3,
   },
-  finderTitleLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  finderTitle: {
+  conciergeHeadline: {
     fontSize: 19,
     fontWeight: '800',
     letterSpacing: -0.45,
     color: Colors.inkPrimary,
   },
-  swarmLiveBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.signalLiveBg,
-    borderWidth: 1,
-    borderColor: Colors.signalLiveBorder,
-  },
-  swarmLiveBadgeText: {
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 0.6,
-    color: Colors.signalLive,
-  },
-  finderSubtitle: {
+  conciergeSubtitle: {
     fontSize: 11.5,
     lineHeight: 16,
     fontWeight: '500',
@@ -2085,7 +2632,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  huntCtaBtn: {
+  deployTwinBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -2095,38 +2642,29 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.ctaBg,
     ...Shadows.buttonDark,
   },
-  huntCtaText: {
+  deployTwinBtnText: {
     fontSize: 12,
     fontWeight: '700',
     color: Colors.ctaInk,
   },
-  controlRow: {
+  depthAndIntentsRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 8,
   },
-  controlRowLabel: {
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 0.85,
-    color: Colors.inkTertiary,
-    width: 40,
-  },
   depthSegment: {
-    flex: 1,
     flexDirection: 'row',
     padding: 3,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
-    gap: 3,
+    gap: 2,
   },
   depthPill: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 4.5,
     borderRadius: Radii.pill,
   },
   depthPillActive: {
@@ -2141,6 +2679,29 @@ const styles = StyleSheet.create({
   depthPillTextActive: {
     color: Colors.ctaInk,
   },
+  dealIntentsTogglePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  dealIntentsTogglePillOpen: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+  },
+  dealIntentsToggleText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  dealIntentsToggleTextOpen: {
+    color: Colors.ctaInk,
+  },
   platformChipsRow: {
     gap: 6,
     paddingVertical: 1,
@@ -2150,7 +2711,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    paddingVertical: 5.5,
+    paddingVertical: 5,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
@@ -2175,9 +2736,6 @@ const styles = StyleSheet.create({
   platformToggleDotOff: {
     backgroundColor: Colors.inkMuted,
   },
-  platformToggleDotInverse: {
-    backgroundColor: Colors.signalLive,
-  },
   platformChipText: {
     fontSize: 11.5,
     fontWeight: '600',
@@ -2190,11 +2748,6 @@ const styles = StyleSheet.create({
   platformChipTextActive: {
     color: Colors.ctaInk,
     fontWeight: '700',
-  },
-  presetsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
   },
   presetsScroll: {
     gap: 6,
@@ -2220,27 +2773,18 @@ const styles = StyleSheet.create({
     color: Colors.ctaInk,
   },
   tuneMiniBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: Radii.pill,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tuneBtnActive: {
     backgroundColor: Colors.ctaBg,
     borderColor: Colors.ctaBg,
-  },
-  tuneMiniText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: Colors.inkSecondary,
-  },
-  tuneTextActive: {
-    color: Colors.ctaInk,
   },
   tuneInlineDrawer: {
     paddingTop: 10,
@@ -2289,10 +2833,111 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
   },
 
-  /* SECTION 2: 4-Platform Sourcing Matrix + Telemetry + Orderbook */
-  sourcingSectionCard: {
+  /* Collapsible Deal Intents (15) Drawer */
+  dealIntentsDrawer: {
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+    gap: 8,
+    marginHorizontal: -14,
+  },
+  drawerHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+  },
+  drawerEyebrow: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.85,
+    color: Colors.inkTertiary,
+  },
+  drawerCloseText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkSecondary,
+  },
+  marqueeStack: {
+    gap: 8,
+  },
+  marqueeRowClip: {
+    overflow: 'hidden',
+    width: '100%',
+  },
+  marqueeTrack: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 10,
+    paddingLeft: 14,
+  },
+  intentCard: {
+    width: 295,
+    minHeight: 96,
+    borderRadius: 16,
+    padding: 12,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    justifyContent: 'space-between',
+    gap: 5,
+  },
+  intentCardActive: {
+    backgroundColor: Colors.surfaceActive,
+    borderColor: Colors.borderOnAir,
+    borderWidth: 1.5,
+  },
+  intentCardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  intentBadgePill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  intentBadgePillActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+  },
+  intentBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    color: Colors.inkPrimary,
+  },
+  intentBadgeTextActive: {
+    color: Colors.ctaInk,
+  },
+  intentDealTarget: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkSecondary,
+    flexShrink: 1,
+    textAlign: 'right',
+  },
+  intentCardTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    lineHeight: 18,
+    letterSpacing: -0.2,
+    color: Colors.inkPrimary,
+  },
+  intentCardLookingFor: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: Colors.inkSecondary,
+  },
+
+  /* ZONE 2: BISEOTING VIRTUAL TWIN LOUNGE STRIP */
+  loungeCard: {
     marginHorizontal: 14,
-    padding: 14,
+    padding: 13,
     borderRadius: Radii.lg,
     backgroundColor: Colors.bgChassis,
     borderWidth: 1,
@@ -2300,22 +2945,71 @@ const styles = StyleSheet.create({
     gap: 10,
     ...Shadows.card,
   },
-  matrixHeaderRow: {
+  loungeTopStrip: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+    alignItems: 'flex-start',
+    gap: 9,
   },
-  sectionEyebrowInline: {
-    fontSize: 10,
+  loungePulseDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 99,
+    backgroundColor: Colors.signalLive,
+    marginTop: 4,
+  },
+  loungeStatusCol: {
+    flex: 1,
+    gap: 2,
+  },
+  loungeEyebrow: {
+    fontSize: 9.5,
     fontWeight: '800',
-    letterSpacing: 0.95,
+    letterSpacing: 0.9,
     color: Colors.inkTertiary,
   },
-  matrixSubMeta: {
-    fontSize: 10.5,
+  loungeStatusText: {
+    fontSize: 11.5,
+    lineHeight: 16.5,
     fontWeight: '600',
-    color: Colors.inkSecondary,
+    color: Colors.inkPrimary,
+  },
+  loungeActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  preScreenPrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 37,
+    paddingHorizontal: 12,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  preScreenPrimaryBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  matrixToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 37,
+    paddingHorizontal: 11,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  matrixToggleBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
   },
   matrixGrid: {
     flexDirection: 'row',
@@ -2326,12 +3020,12 @@ const styles = StyleSheet.create({
   matrixCard: {
     width: '48.6%',
     padding: 10,
-    borderRadius: 14,
+    borderRadius: 13,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
     justifyContent: 'space-between',
-    gap: 6,
+    gap: 5,
   },
   matrixCardFocused: {
     backgroundColor: Colors.surfaceActive,
@@ -2339,7 +3033,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   matrixCardMuted: {
-    opacity: 0.58,
+    opacity: 0.56,
   },
   matrixCardTop: {
     flexDirection: 'row',
@@ -2348,7 +3042,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   matrixPlatformTitle: {
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '800',
     color: Colors.inkPrimary,
     flexShrink: 1,
@@ -2376,9 +3070,8 @@ const styles = StyleSheet.create({
   },
   matrixQueryPreview: {
     fontSize: 10,
-    lineHeight: 14,
+    lineHeight: 13.5,
     color: Colors.inkSecondary,
-    fontWeight: '500',
   },
   matrixCardActions: {
     flexDirection: 'row',
@@ -2428,44 +3121,61 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.inkSecondary,
   },
-  telemetryStrip: {
+
+  /* ZONE 3: 3-STAGE BISEOTING PIPELINE CARD */
+  pipelineCard: {
+    marginHorizontal: 14,
+    padding: 13,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 10,
+    ...Shadows.card,
+  },
+  stageTabsBar: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: Radii.sm,
+    padding: 3.5,
+    borderRadius: 14,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
+    gap: 3,
   },
-  telemetryText: {
+  stageTab: {
     flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    borderRadius: 10.5,
+  },
+  stageTabActive: {
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.segmentThumb,
+  },
+  stageTabText: {
     fontSize: 11,
-    lineHeight: 15.5,
+    fontWeight: '700',
     color: Colors.inkSecondary,
   },
-  telemetryStrong: {
-    fontWeight: '700',
-    color: Colors.inkPrimary,
+  stageTabTextActive: {
+    color: Colors.ctaInk,
   },
-  activeIntentContextRow: {
+  targetContextRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    paddingTop: 2,
   },
-  activeIntentLabel: {
+  targetContextText: {
     flex: 1,
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: '700',
-    color: Colors.inkPrimary,
+    letterSpacing: 0.3,
+    color: Colors.inkTertiary,
   },
-  sourcePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
+  xrayQuickChip: {
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: Radii.pill,
@@ -2473,97 +3183,88 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
   },
-  sourceDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 99,
-  },
-  sourceDotLive: {
-    width: 5,
-    height: 5,
-    borderRadius: 99,
-    backgroundColor: Colors.signalLive,
-  },
-  sourceDotLocal: {
-    backgroundColor: Colors.inkTertiary,
-  },
-  sourcePillText: {
+  xrayQuickChipText: {
     fontSize: 10,
-    fontWeight: '600',
+    fontWeight: '700',
     color: Colors.inkSecondary,
   },
-  orderbookActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  stageBody: {
+    gap: 9,
   },
-  preMatchPrimaryBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    height: 38,
-    paddingHorizontal: 12,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.ctaBg,
-    ...Shadows.buttonDark,
-  },
-  preMatchPrimaryBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: Colors.ctaInk,
-  },
-  expandHuntBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    height: 38,
-    paddingHorizontal: 12,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.bgChassis,
-    borderWidth: 1,
-    borderColor: Colors.borderActive,
-    ...Shadows.buttonLight,
-  },
-  expandHuntBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: Colors.inkPrimary,
-  },
+
+  /* Empty States & Alerts */
   apiKeyAlertCard: {
-    padding: 12,
+    padding: 14,
     borderRadius: Radii.md,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
     borderColor: Colors.borderActive,
-    gap: 7,
+    gap: 8,
   },
   apiKeyAlertTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 7,
   },
   apiKeyAlertTitle: {
-    fontSize: 12.5,
-    fontWeight: '700',
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '800',
     color: Colors.inkPrimary,
   },
   apiKeyAlertBody: {
     fontSize: 12,
-    lineHeight: 17,
+    lineHeight: 17.5,
     color: Colors.inkSecondary,
   },
   apiKeyAlertCta: {
     alignSelf: 'flex-start',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: Radii.pill,
     backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
   },
   apiKeyAlertCtaText: {
-    fontSize: 11.5,
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  emptyStageCard: {
+    padding: 18,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyStageTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.inkPrimary,
+    textAlign: 'center',
+  },
+  emptyStageBody: {
+    fontSize: 12,
+    lineHeight: 17.5,
+    color: Colors.inkSecondary,
+    textAlign: 'center',
+  },
+  emptyPrimaryCta: {
+    marginTop: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    height: 38,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  emptyPrimaryCtaText: {
+    fontSize: 12,
     fontWeight: '700',
     color: Colors.ctaInk,
   },
@@ -2597,7 +3298,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 18,
+    paddingVertical: 20,
     borderRadius: Radii.md,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
@@ -2607,21 +3308,8 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: Colors.inkSecondary,
   },
-  inlineCardsStack: {
-    gap: 9,
-  },
-  inlineBuilderCard: {
-    padding: 11,
-    borderRadius: Radii.md,
-    backgroundColor: Colors.bgScreen,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-  },
-  legendCastCard: {
-    backgroundColor: Colors.bgChassis,
-    borderColor: Colors.borderActive,
-    ...Shadows.buttonLight,
-  },
+
+  /* Scouting Candidate Cards */
   candidateOrderCard: {
     padding: 12,
     borderRadius: Radii.md,
@@ -2629,11 +3317,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
     gap: 9,
-  },
-  candidateOrderCardStrong: {
-    backgroundColor: Colors.bgChassis,
-    borderColor: Colors.signalLiveBorder,
-    ...Shadows.buttonLight,
   },
   candidateMainRow: {
     flexDirection: 'row',
@@ -2683,20 +3366,6 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
     flexShrink: 1,
   },
-  legendBadgePill: {
-    paddingHorizontal: 7,
-    paddingVertical: 1.5,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.bgChassis,
-    borderWidth: 1,
-    borderColor: Colors.borderActive,
-  },
-  legendBadgeText: {
-    fontSize: 9.5,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-    color: Colors.inkPrimary,
-  },
   platformBadgePill: {
     paddingHorizontal: 6.5,
     paddingVertical: 1.5,
@@ -2731,101 +3400,19 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     color: Colors.inkSecondary,
   },
-  inlineCallBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 12,
-    height: 32,
-    borderRadius: Radii.pill,
-    backgroundColor: Colors.ctaBg,
-    ...Shadows.buttonDark,
-  },
-  inlineCallBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: Colors.ctaInk,
-  },
-
-  /* Twin-to-Twin Pre-Match Result Box */
-  preMatchBox: {
-    padding: 10,
+  readyToDecideBanner: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: Radii.sm,
-    backgroundColor: Colors.bgChassis,
+    backgroundColor: Colors.signalLiveBg,
     borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-    gap: 6,
+    borderColor: Colors.signalLiveBorder,
   },
-  preMatchTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  verdictPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: Radii.pill,
-    borderWidth: 1,
-    flexShrink: 1,
-  },
-  verdictPillText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-  },
-  recChannelText: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-    color: Colors.inkTertiary,
-  },
-  synergyText: {
-    fontSize: 12,
-    lineHeight: 17,
-    color: Colors.inkPrimary,
-  },
-  transcriptToggleBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    alignSelf: 'flex-start',
-    paddingVertical: 2,
-  },
-  transcriptToggleText: {
+  readyToDecideText: {
     fontSize: 11,
     fontWeight: '700',
-    color: Colors.inkSecondary,
+    color: Colors.signalLive,
   },
-  transcriptList: {
-    gap: 6,
-    paddingTop: 4,
-  },
-  transcriptBubble: {
-    padding: 8,
-    borderRadius: Radii.sm,
-    borderWidth: 1,
-    gap: 2,
-  },
-  transcriptBubbleMine: {
-    backgroundColor: Colors.bgScreen,
-    borderColor: Colors.borderSubtle,
-  },
-  transcriptBubblePeer: {
-    backgroundColor: Colors.surfaceActive,
-    borderColor: Colors.borderActive,
-  },
-  transcriptSpeaker: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: Colors.inkSecondary,
-  },
-  transcriptBody: {
-    fontSize: 11.5,
-    lineHeight: 16,
-    color: Colors.inkPrimary,
-  },
-
-  /* Candidate Actions */
   candidateActionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2837,7 +3424,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    height: 32,
+    height: 33,
     paddingHorizontal: 8,
     borderRadius: Radii.pill,
     backgroundColor: Colors.bgChassis,
@@ -2861,7 +3448,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    height: 32,
+    height: 33,
     paddingHorizontal: 13,
     borderRadius: Radii.pill,
     backgroundColor: Colors.ctaBg,
@@ -2928,12 +3515,71 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.ctaInk,
   },
-
+  scoutingFooterRow: {
+    paddingTop: 2,
+  },
+  expandFullBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 38,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  expandFullBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  inlineBuilderCard: {
+    padding: 11,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  legendCastCard: {
+    backgroundColor: Colors.bgChassis,
+    borderColor: Colors.borderActive,
+    ...Shadows.buttonLight,
+  },
+  legendBadgePill: {
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  legendBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    color: Colors.inkPrimary,
+  },
+  inlineCallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    height: 32,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  inlineCallBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
   bpActionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingTop: 4,
+    paddingTop: 2,
   },
   primaryBtn: {
     flex: 1,
@@ -2970,173 +3616,252 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
   },
 
-  /* SECTION 3: Compact 2-Lane Slow-Gliding Intent Feed */
-  danmakuSection: {
-    paddingTop: 4,
-    gap: 8,
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-  },
-  sectionEyebrow: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1,
-    color: Colors.inkTertiary,
-  },
-  marqueeStack: {
-    gap: 8,
-  },
-  marqueeRowClip: {
-    overflow: 'hidden',
-    width: '100%',
-  },
-  marqueeTrack: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    gap: 10,
-    paddingLeft: 14,
-  },
-  intentCard: {
-    width: 295,
-    minHeight: 96,
-    borderRadius: 16,
-    padding: 12,
-    backgroundColor: Colors.bgChassis,
-    borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-    justifyContent: 'space-between',
-    gap: 5,
-    ...Shadows.buttonLight,
-  },
-  intentCardActive: {
-    backgroundColor: Colors.surfaceActive,
-    borderColor: Colors.borderOnAir,
-    borderWidth: 1.5,
-  },
-  intentCardTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  intentBadgePill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-    borderRadius: Radii.pill,
+  /* TAB ②: 100-POINT CHEMISTRY REPORT CARDS */
+  chemistryCard: {
+    padding: 13,
+    borderRadius: Radii.md,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
     borderColor: Colors.borderActive,
+    gap: 10,
+    ...Shadows.buttonLight,
   },
-  intentBadgePillActive: {
-    backgroundColor: Colors.ctaBg,
-    borderColor: Colors.ctaBg,
+  chemistryHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
   },
-  intentBadgeText: {
+  chemistryScorePill: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    borderWidth: 1,
+    minWidth: 74,
+  },
+  chemistryScoreNum: {
+    fontSize: 13,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  chemistryScoreLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  synergyBulletsBox: {
+    padding: 10,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 5,
+  },
+  synergyBulletsTitle: {
     fontSize: 9.5,
     fontWeight: '800',
     letterSpacing: 0.7,
+    color: Colors.inkTertiary,
+    marginBottom: 1,
+  },
+  synergyBulletRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+  },
+  synergyBulletDot: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: Colors.inkPrimary,
+    lineHeight: 17,
+  },
+  synergyBulletText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
     color: Colors.inkPrimary,
   },
-  intentBadgeTextActive: {
-    color: Colors.ctaInk,
+  transcriptToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
   },
-  intentDealTarget: {
+  transcriptToggleText: {
     fontSize: 11,
     fontWeight: '700',
     color: Colors.inkSecondary,
-    flexShrink: 1,
-    textAlign: 'right',
   },
-  intentCardTitle: {
-    fontSize: 13.5,
+  transcriptList: {
+    gap: 6,
+  },
+  transcriptBubble: {
+    padding: 8,
+    borderRadius: Radii.sm,
+    borderWidth: 1,
+    gap: 2,
+  },
+  transcriptBubbleMine: {
+    backgroundColor: Colors.bgChassis,
+    borderColor: Colors.borderSubtle,
+  },
+  transcriptBubblePeer: {
+    backgroundColor: Colors.surfaceActive,
+    borderColor: Colors.borderActive,
+  },
+  transcriptSpeaker: {
+    fontSize: 10,
     fontWeight: '700',
-    lineHeight: 18,
-    letterSpacing: -0.2,
+    color: Colors.inkSecondary,
+  },
+  transcriptBody: {
+    fontSize: 11.5,
+    lineHeight: 16,
     color: Colors.inkPrimary,
   },
-  intentCardLookingFor: {
+  doubleOptInRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 2,
+  },
+  passDecisionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    height: 40,
+    paddingHorizontal: 16,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  passDecisionText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: Colors.inkSecondary,
+  },
+  approveDecisionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 40,
+    paddingHorizontal: 14,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  approveDecisionText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+
+  /* TAB ③: MATCHED CARDS */
+  matchedCard: {
+    padding: 13,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+    gap: 9,
+  },
+  matchedCardHighlighted: {
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1.5,
+    ...Shadows.buttonLight,
+  },
+  approvedStatusPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  approvedStatusText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: Colors.signalLive,
+  },
+  matchedScoreChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  matchedScoreText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  warmIntroTray: {
+    padding: 10,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 4,
+  },
+  warmIntroTrayLabel: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    color: Colors.inkTertiary,
+  },
+  warmIntroSubject: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  warmIntroPreview: {
     fontSize: 11.5,
     lineHeight: 16,
     color: Colors.inkSecondary,
   },
-
-  /* Directory Index */
-  indexSection: {
-    paddingTop: 4,
-    gap: 8,
+  matchedActionsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
   },
-  xrayMiniLink: {
+  matchedChannelBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-  },
-  xrayMiniLinkText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: Colors.inkTertiary,
-  },
-  indexList: {
-    marginHorizontal: 14,
-    borderRadius: Radii.lg,
+    gap: 5,
+    paddingHorizontal: 10,
+    height: 32,
+    borderRadius: Radii.pill,
     backgroundColor: Colors.bgChassis,
     borderWidth: 1,
-    borderColor: Colors.borderSubtle,
-    overflow: 'hidden',
+    borderColor: Colors.borderActive,
   },
-  indexRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 11,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.borderSubtle,
-  },
-  indexRowActive: {
-    backgroundColor: Colors.surfaceActive,
-  },
-  indexNum: {
+  matchedChannelText: {
     fontSize: 11.5,
     fontWeight: '700',
-    color: Colors.inkTertiary,
-    fontVariant: ['tabular-nums'],
-    width: 22,
-    marginTop: 2,
-  },
-  indexNumActive: {
     color: Colors.inkPrimary,
   },
-  indexTextCol: {
-    flex: 1,
-    gap: 2.5,
-  },
-  indexMetaRow: {
+  matchedVoiceBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 5,
+    paddingHorizontal: 12,
+    height: 32,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
   },
-  indexBadgeInline: {
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 0.6,
-    color: Colors.inkPrimary,
-  },
-  indexDealInline: {
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: Colors.inkSecondary,
-  },
-  indexTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: Colors.inkPrimary,
-  },
-  indexSub: {
+  matchedVoiceText: {
     fontSize: 11.5,
-    color: Colors.inkTertiary,
+    fontWeight: '700',
+    color: Colors.ctaInk,
   },
 });
