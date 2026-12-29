@@ -30,7 +30,6 @@ import {
   ExternalLink,
   KeyRound,
   Link2,
-  Lock,
   Mail,
   MessageSquare,
   Phone,
@@ -46,43 +45,36 @@ import { Colors, Radii, Shadows } from '../../src/theme/tokens';
 import { LEGEND_PORTRAITS, matchLegendsForIdea } from '../../src/data/legends';
 import { buildMailtoUrl } from '../../src/services/standaloneOutreach';
 import {
-  computeScoreDimensions,
   HuntedCandidate,
   huntPeopleInfiniteMobile,
   loadPersistedPreChatDecisionsMobile,
   PersistedPreChatDecision,
   PreChatApprovedChannel,
-  PreMatchVerdict,
   runBatchTwinPreMatchMobile,
   runTwinPreChatMobile,
   savePreChatDecisionMobile,
   SwarmReport,
   TwinPreMatchResult,
-  TwinScoreDimensions,
 } from '../../src/services/twinMatchmaker';
 import {
   ApprovedMaterialItem,
   askReceptionTwinMobile,
   computeFitPathTiming,
-  computeLedgerMetrics,
   createReceptionLinkMobile,
   fetchInterventionsMobile,
   fetchPlaybooksMobile,
   FitPathTimingScore,
   IntentCard,
   InterventionPoint,
-  LedgerCalibrationMetrics,
   loadApprovedMaterialsMobile,
   loadLedgerBetsMobile,
   loadReceptionLinksMobile,
   lockBetMobile,
   LockedBet,
-  OutcomeReason,
   OutcomeStage,
   PlaybookCard,
   ReceptionLink,
   ReceptionTwinAnswer,
-  ResponderType,
   revokeReceptionLinkMobile,
   saveApprovedMaterialsMobile,
   saveCalibrationMobile,
@@ -93,7 +85,6 @@ import { RoundtableParticipant, useTwin } from '../../src/store/TwinContext';
 type ScreenViewMode = 'home' | 'results' | 'ledger' | 'intros';
 type IntrosSubTab = 'waiting' | 'connected';
 type LoungeDetailTab = 'playbooks' | 'rehearsal';
-type PlaybookSortMode = 'ev' | 'probability';
 
 const HOME_FOUNDER_AVATARS = [
   { id: 'altman', source: LEGEND_PORTRAITS.altman },
@@ -128,23 +119,11 @@ const HOME_PROMPT_CHIPS: Array<{ id: string; label: string; query: string }> = [
 
 const OUTCOME_STAGE_OPTIONS: Array<{ id: OutcomeStage; label: string }> = [
   { id: 'met', label: 'Met' },
-  { id: 'second_meeting', label: '2nd Meeting' },
-  { id: 'written_intent', label: 'Written Intent' },
-  { id: 'wired', label: 'Wired' },
-  { id: 'no_response', label: 'No Response' },
-  { id: 'declined', label: 'Declined' },
-];
-
-const OUTCOME_REASON_OPTIONS: Array<{ id: OutcomeReason; label: string }> = [
-  { id: 'price', label: 'Price' },
-  { id: 'trust', label: 'Trust' },
-  { id: 'timing', label: 'Timing' },
-  { id: 'other', label: 'Other' },
-];
-
-const RESPONDER_OPTIONS: Array<{ id: ResponderType; label: string }> = [
-  { id: 'human', label: 'Human' },
-  { id: 'their_ai', label: 'Their AI' },
+  { id: 'second_meeting', label: '2nd meeting' },
+  { id: 'written_intent', label: 'Moving forward' },
+  { id: 'wired', label: 'Closed' },
+  { id: 'no_response', label: 'No reply' },
+  { id: 'declined', label: 'Not a fit' },
 ];
 
 async function copyTextBestEffort(text: string): Promise<boolean> {
@@ -162,53 +141,6 @@ async function copyTextBestEffort(text: string): Promise<boolean> {
     // ignore web clipboard error
   }
   return false;
-}
-
-function chemistryBadgeStyle(score: number) {
-  if (score >= 80) {
-    return {
-      bg: Colors.signalLiveBg,
-      border: Colors.signalLiveBorder,
-      text: Colors.signalLive,
-    };
-  }
-  if (score >= 62) {
-    return {
-      bg: Colors.surfaceActive,
-      border: Colors.borderSubtle,
-      text: Colors.inkPrimary,
-    };
-  }
-  return {
-    bg: Colors.bgScreen,
-    border: Colors.borderSubtle,
-    text: Colors.inkTertiary,
-  };
-}
-
-function fptProductTone(product: number) {
-  if (product >= 18) {
-    return {
-      bg: Colors.signalLiveBg,
-      border: Colors.signalLiveBorder,
-      text: Colors.signalLive,
-      label: 'High Conviction',
-    };
-  }
-  if (product >= 8) {
-    return {
-      bg: Colors.surfaceActive,
-      border: Colors.borderActive,
-      text: Colors.inkPrimary,
-      label: 'Selective',
-    };
-  }
-  return {
-    bg: Colors.bgScreen,
-    border: Colors.borderSubtle,
-    text: Colors.inkSecondary,
-    label: 'Hold / Sequence',
-  };
 }
 
 function warmPlatformSignal(person: HuntedCandidate): string {
@@ -231,37 +163,6 @@ function warmPlatformSignal(person: HuntedCandidate): string {
   }
 }
 
-function verdictMeta(verdict: PreMatchVerdict, score: number) {
-  if (verdict === 'strong_match' || score >= 82) {
-    return {
-      label: 'Strong Match',
-      bg: Colors.signalLiveBg,
-      border: Colors.signalLiveBorder,
-      text: Colors.signalLive,
-    };
-  }
-  if (verdict === 'worth_exploring' || score >= 62) {
-    return {
-      label: 'Worth Exploring',
-      bg: Colors.surfaceActive,
-      border: Colors.borderSubtle,
-      text: Colors.inkPrimary,
-    };
-  }
-  return {
-    label: 'Selective Fit',
-    bg: Colors.bgScreen,
-    border: Colors.borderSubtle,
-    text: Colors.inkSecondary,
-  };
-}
-
-function dimensionBarColor(val: number): string {
-  if (val >= 82) return Colors.signalLive;
-  if (val >= 66) return Colors.inkPrimary;
-  return Colors.inkTertiary;
-}
-
 function toApprovedChannel(
   ch?: TwinPreMatchResult['recommendedChannel'] | PlaybookCard['channel'],
 ): PreChatApprovedChannel {
@@ -271,11 +172,6 @@ function toApprovedChannel(
 
 function outcomeStageLabel(stage: OutcomeStage): string {
   return OUTCOME_STAGE_OPTIONS.find(o => o.id === stage)?.label || stage;
-}
-
-function outcomeReasonLabel(reason?: OutcomeReason): string {
-  if (!reason) return '';
-  return OUTCOME_REASON_OPTIONS.find(o => o.id === reason)?.label || reason;
 }
 
 function isPositiveOutcomeStage(stage: OutcomeStage): boolean {
@@ -290,6 +186,7 @@ function isPositiveOutcomeStage(stage: OutcomeStage): boolean {
 export default function BroadcastScreen() {
   const router = useRouter();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const homeInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
   const {
@@ -330,18 +227,17 @@ export default function BroadcastScreen() {
   const [swarmReport, setSwarmReport] = useState<SwarmReport | null>(null);
   const [trialBatchLabel, setTrialBatchLabel] = useState<string | null>(null);
 
-  // Inline Expansion, Transcripts & Internal Rehearsal Lounge
+  // Inline Expansion, Transcripts & Private Prep Focus
   const [expandedCandidateKey, setExpandedCandidateKey] = useState<string | null>(null);
   const [expandedTranscriptKeys, setExpandedTranscriptKeys] = useState<Record<string, boolean>>({});
   const [highlightedMatchedKey, setHighlightedMatchedKey] = useState<string | null>(null);
   const [activeLoungeKey, setActiveLoungeKey] = useState<string | null>(null);
   const [loungeDetailTab, setLoungeDetailTab] = useState<LoungeDetailTab>('playbooks');
-  const [playbookSort, setPlaybookSort] = useState<PlaybookSortMode>('ev');
   const [fullPoolExpanded, setFullPoolExpanded] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const userSelectedLoungeRef = useRef(false);
 
-  // LEAP 2: Playbooks + Fit x Path x Timing + Immutable Ledger State
+  // Silent Background Strategy Engine State (Fit x Path x Timing + Playbooks + Tracker)
   const [playbooksByKey, setPlaybooksByKey] = useState<
     Record<string, { fitPathTiming: FitPathTimingScore; playbooks: PlaybookCard[] }>
   >({});
@@ -350,10 +246,8 @@ export default function BroadcastScreen() {
   const [lockingPlaybookId, setLockingPlaybookId] = useState<string | null>(null);
   const [settlingBetId, setSettlingBetId] = useState<string | null>(null);
   const [outcomeDraftStage, setOutcomeDraftStage] = useState<OutcomeStage>('met');
-  const [outcomeDraftReason, setOutcomeDraftReason] = useState<OutcomeReason>('trust');
-  const [outcomeDraftResponder, setOutcomeDraftResponder] = useState<ResponderType>('human');
 
-  // LEAP 3: Approved Materials + Invite-Only Reception Links + Test-Ask State
+  // Guest Reception State (Editable Shared Q&A + Active Invite Pages)
   const [approvedMaterials, setApprovedMaterials] = useState<ApprovedMaterialItem[]>([]);
   const [receptionLinks, setReceptionLinks] = useState<ReceptionLink[]>([]);
   const [creatingLinkForKey, setCreatingLinkForKey] = useState<string | null>(null);
@@ -365,6 +259,9 @@ export default function BroadcastScreen() {
   const [addingMaterial, setAddingMaterial] = useState(false);
   const [newMaterialTitle, setNewMaterialTitle] = useState('');
   const [newMaterialContent, setNewMaterialContent] = useState('');
+  const [editingMaterialId, setEditingMaterialId] = useState<string | null>(null);
+  const [editMaterialTitle, setEditMaterialTitle] = useState('');
+  const [editMaterialContent, setEditMaterialContent] = useState('');
 
   // Twin-to-Twin Pre-Screen + Persisted Double Opt-In Decisions
   const [preMatchesByKey, setPreMatchesByKey] = useState<Record<string, TwinPreMatchResult>>({});
@@ -511,10 +408,16 @@ export default function BroadcastScreen() {
     return interventions[activeInterventionIdx % interventions.length] || interventions[0];
   }, [activeInterventionIdx, interventions]);
 
-  const ledgerMetrics: LedgerCalibrationMetrics = useMemo(
-    () => computeLedgerMetrics(ledgerBets),
-    [ledgerBets],
-  );
+  const trackerCounts = useMemo(() => {
+    const inProgress = ledgerBets.filter(
+      b => !b.outcome || b.outcome.stage === 'written_intent',
+    ).length;
+    const meetings = ledgerBets.filter(
+      b => b.outcome?.stage === 'met' || b.outcome?.stage === 'second_meeting',
+    ).length;
+    const completed = ledgerBets.filter(b => b.outcome?.stage === 'wired').length;
+    return { inProgress, meetings, completed };
+  }, [ledgerBets]);
 
   const activeReceptionLinksCount = useMemo(
     () => receptionLinks.filter(l => l.status === 'active').length,
@@ -542,10 +445,21 @@ export default function BroadcastScreen() {
     [persistedDecisions, preMatchesByKey],
   );
 
-  // Visible thread candidates (hides silently passed profiles)
+  // Visible thread candidates (hides passed profiles & silently sorts by Fit x Path x Timing)
   const visibleResults = useMemo(() => {
-    return candidates.filter(c => getDecisionStatus(c.key) !== 'passed');
-  }, [candidates, getDecisionStatus]);
+    const filtered = candidates.filter(c => getDecisionStatus(c.key) !== 'passed');
+    return [...filtered].sort((a, b) => {
+      const aProduct = (
+        playbooksByKey[a.key]?.fitPathTiming ||
+        computeFitPathTiming(a, activeIntentText, preMatchesByKey[a.key])
+      ).product;
+      const bProduct = (
+        playbooksByKey[b.key]?.fitPathTiming ||
+        computeFitPathTiming(b, activeIntentText, preMatchesByKey[b.key])
+      ).product;
+      return bProduct - aProduct;
+    });
+  }, [activeIntentText, candidates, getDecisionStatus, playbooksByKey, preMatchesByKey]);
 
   // Unscreened candidates eligible for batch rehearsal
   const unscreenedResults = useMemo(() => {
@@ -618,15 +532,11 @@ export default function BroadcastScreen() {
     return preMatchesByKey[activeLoungeCandidate.key];
   }, [activeLoungeCandidate, preMatchesByKey]);
 
-  const activeLoungeDimensions: TwinScoreDimensions | null = useMemo(() => {
-    if (!activeLoungeCandidate || !activeLoungePreMatch?.ok) return null;
-    if (activeLoungePreMatch.dimensions) return activeLoungePreMatch.dimensions;
-    return computeScoreDimensions(
-      activeLoungeCandidate,
-      activeIntentText,
-      activeLoungePreMatch.mutualFitScore,
-    );
-  }, [activeIntentText, activeLoungeCandidate, activeLoungePreMatch]);
+  // Remaining people outside the Top 3 tabs (shown in collapsed "More people" list)
+  const morePeopleResults = useMemo(() => {
+    const top3Keys = new Set(visibleResults.slice(0, 3).map(c => c.key));
+    return visibleResults.filter(c => !top3Keys.has(c.key));
+  }, [visibleResults]);
 
   const activeLoungeStrategy = useMemo(() => {
     if (!activeLoungeCandidate) return null;
@@ -645,17 +555,8 @@ export default function BroadcastScreen() {
   const sortedActivePlaybooks = useMemo(() => {
     const list = activeLoungeStrategy?.playbooks || [];
     if (list.length === 0) return [];
-    const copy = [...list];
-    if (playbookSort === 'probability') {
-      return copy.sort((a, b) => {
-        const aVal = a.probabilityMid ?? -1;
-        const bVal = b.probabilityMid ?? -1;
-        if (bVal !== aVal) return bVal - aVal;
-        return b.expectedValueScore - a.expectedValueScore;
-      });
-    }
-    return copy.sort((a, b) => b.expectedValueScore - a.expectedValueScore);
-  }, [activeLoungeStrategy?.playbooks, playbookSort]);
+    return [...list].sort((a, b) => b.expectedValueScore - a.expectedValueScore);
+  }, [activeLoungeStrategy?.playbooks]);
 
   const activeLoungeLockedBet = useMemo(() => {
     if (!activeLoungeCandidate) return null;
@@ -672,21 +573,6 @@ export default function BroadcastScreen() {
       null
     );
   }, [activeLoungeCandidate, receptionLinks]);
-
-  const hasAnyScreenedInBatch = useMemo(() => {
-    return visibleResults.some(c => Boolean(preMatchesByKey[c.key]?.ok));
-  }, [preMatchesByKey, visibleResults]);
-
-  const hasAnyDecidedInBatch = useMemo(() => {
-    return visibleResults.some(c => {
-      const st = getDecisionStatus(c.key);
-      return (
-        st === 'approved' ||
-        st === 'connected' ||
-        ledgerBets.some(b => b.candidateKey === c.key)
-      );
-    });
-  }, [getDecisionStatus, ledgerBets, visibleResults]);
 
   // Honest Happenstance "Searched" provenance: ONLY non-zero platforms
   const searchedNonZeroPlatforms = useMemo(() => {
@@ -950,8 +836,8 @@ export default function BroadcastScreen() {
 
       if (action === 'accept') {
         setAcceptedIntervention(currentIntervention);
-        setCalibrationToast(`Applied: ${currentIntervention.categoryLabel}`);
-        setTimeout(() => setCalibrationToast(null), 2400);
+        setCalibrationToast(`Using tip: ${currentIntervention.categoryLabel}`);
+        setTimeout(() => setCalibrationToast(null), 2200);
         return;
       }
 
@@ -959,8 +845,8 @@ export default function BroadcastScreen() {
         if (acceptedIntervention?.id === currentIntervention.id) {
           setAcceptedIntervention(null);
         }
-        setCalibrationToast(`Skipped ${currentIntervention.categoryLabel} · Trying next angle`);
-        setTimeout(() => setCalibrationToast(null), 2200);
+        setCalibrationToast('Skipped · Showing another idea');
+        setTimeout(() => setCalibrationToast(null), 2000);
       }
 
       if (interventions.length > 1) {
@@ -1006,8 +892,15 @@ export default function BroadcastScreen() {
       });
     }
     setFollowUpDraft('');
-    runSearch(label, query, { pageSize: 5, trialLabel: '5-Person Trial' });
+    runSearch(label, query, { pageSize: 5, trialLabel: '5-person check' });
   }, [buildCalibratedQuery, currentIntervention, runSearch]);
+
+  const handleEditGoal = useCallback(() => {
+    if (!homeDraft.trim() && intentCard?.rawInput) {
+      setHomeDraft(intentCard.rawInput);
+    }
+    homeInputRef.current?.focus();
+  }, [homeDraft, intentCard?.rawInput]);
 
   const handleHomeSubmit = useCallback(() => {
     const clean = homeDraft.trim();
@@ -1032,7 +925,7 @@ export default function BroadcastScreen() {
   const handleChipPress = useCallback((chip: { id: string; label: string; query: string }) => {
     setHomeDraft(chip.label);
     setAcceptedIntervention(null);
-    setCalibrationToast(`Calibrating for "${chip.label}"`);
+    setCalibrationToast(`Updated goal for "${chip.label}"`);
     setTimeout(() => setCalibrationToast(null), 1800);
   }, []);
 
@@ -1389,21 +1282,21 @@ export default function BroadcastScreen() {
     [activeIntentText, handleApproveMatch, preMatchesByKey],
   );
 
-  // LEAP 2: Settle Outcome on Locked Bet
+  // Silently settle outcome in background ledger
   const handleSaveBetOutcome = useCallback(
     async (betId: string) => {
       const updated = await settleBetOutcomeMobile({
         betId,
         stage: outcomeDraftStage,
-        reason: outcomeDraftReason,
-        responderType: outcomeDraftResponder,
+        reason: 'other',
+        responderType: 'human',
       });
       if (updated) {
         setLedgerBets(prev => prev.map(b => (b.id === betId ? updated : b)));
       }
       setSettlingBetId(null);
     },
-    [outcomeDraftReason, outcomeDraftResponder, outcomeDraftStage],
+    [outcomeDraftStage],
   );
 
   // LEAP 3: Generate Invite-Only Reception Link
@@ -1492,6 +1385,23 @@ export default function BroadcastScreen() {
     setNewMaterialContent('');
     setAddingMaterial(false);
   }, [approvedMaterials, newMaterialContent, newMaterialTitle]);
+
+  const handleSaveEditedMaterial = useCallback(async () => {
+    if (!editingMaterialId) return;
+    const title = editMaterialTitle.trim();
+    const content = editMaterialContent.trim();
+    if (!title || !content) return;
+    const next = approvedMaterials.map(m =>
+      m.id === editingMaterialId
+        ? { ...m, title, content, updatedAt: new Date().toISOString() }
+        : m,
+    );
+    setApprovedMaterials(next);
+    await saveApprovedMaterialsMobile(next);
+    setEditingMaterialId(null);
+    setEditMaterialTitle('');
+    setEditMaterialContent('');
+  }, [approvedMaterials, editMaterialContent, editMaterialTitle, editingMaterialId]);
 
   const buildReachCopy = useCallback(
     (person: HuntedCandidate, pm?: TwinPreMatchResult) => {
@@ -1663,8 +1573,8 @@ export default function BroadcastScreen() {
         <Text style={styles.apiPromptTitle}>Connect a Model API Key</Text>
       </View>
       <Text style={styles.apiPromptBody}>
-        {twinName} runs real 4-round internal rehearsal and never fabricates scores or transcripts.
-        Add an OpenAI, DeepSeek, OpenRouter, Gemini, or Anthropic key in Twin Hub.
+        {twinName} runs private conversation previews using your own model key. Add an OpenAI,
+        DeepSeek, OpenRouter, Gemini, or Anthropic key in Twin Hub.
       </Text>
       <Pressable
         onPress={() => router.push('/(tabs)/brain')}
@@ -1680,7 +1590,7 @@ export default function BroadcastScreen() {
     <View style={styles.root}>
       <SafeAreaView style={styles.safe} edges={['top']}>
         {/* =================================================================
-            MINIMAL HEADER: LokaChat + {twinName} | Ledger + Intros Pills
+            MINIMAL HEADER: LokaChat + {twinName} | Tracker + Intros Pills
            ================================================================= */}
         <View style={styles.header}>
           <View style={styles.headerLeft}>
@@ -1720,7 +1630,7 @@ export default function BroadcastScreen() {
                 viewMode === 'ledger' && styles.headerActionPillActive,
                 pressed && styles.pressed,
               ]}
-              accessibilityLabel="Open Decision Ledger and Reception Links"
+              accessibilityLabel="Open Tracker and Guest Reception"
             >
               <BookOpen
                 color={viewMode === 'ledger' ? Colors.ctaInk : Colors.inkSecondary}
@@ -1733,7 +1643,7 @@ export default function BroadcastScreen() {
                   viewMode === 'ledger' && styles.headerActionPillTextActive,
                 ]}
               >
-                Ledger
+                Tracker
               </Text>
               {ledgerBets.length > 0 ? (
                 <View style={styles.headerCountBadge}>
@@ -1805,13 +1715,14 @@ export default function BroadcastScreen() {
 
                 {/* Calm Subtitle */}
                 <Text style={styles.homeSubtitle}>
-                  {twinName} diagnoses the sharpest angle, runs private rehearsal on Precision Top
-                  3, and only introduces when you lock the bet.
+                  {twinName} finds the 3 best people to meet, previews the conversation privately,
+                  and never reaches out until you say go.
                 </Text>
 
                 {/* Pure White Rounded Pill Search Bar */}
                 <View style={styles.homeSearchPill}>
                   <TextInput
+                    ref={homeInputRef}
                     value={homeDraft}
                     onChangeText={setHomeDraft}
                     onSubmitEditing={handleHomeSubmit}
@@ -1832,7 +1743,7 @@ export default function BroadcastScreen() {
                   <Pressable
                     onPress={handleHomeSubmit}
                     style={({ pressed }) => [styles.sendCircleBtn, pressed && styles.pressed]}
-                    accessibilityLabel="Find Precision Top 3"
+                    accessibilityLabel="Find top 3"
                   >
                     <ArrowUp color={Colors.ctaInk} size={16} strokeWidth={2.3} />
                   </Pressable>
@@ -1867,7 +1778,7 @@ export default function BroadcastScreen() {
               </View>
 
               {/* ===============================================================
-                  LEAP 1: GUESSED INTENT CARD + ONE-AT-A-TIME AXIOM INTERVENTION
+                  YOUR GOAL CARD + SINGLE SIMPLE TIP CARD
                  =============================================================== */}
               <View style={styles.strategyHomeStack}>
                 {calibrationToast ? (
@@ -1877,78 +1788,83 @@ export default function BroadcastScreen() {
                   </View>
                 ) : null}
 
-                {/* Guessed Intent Card */}
+                {/* Your Goal Card */}
                 {intentCard ? (
                   <View style={styles.intentCard}>
                     <View style={styles.intentCardTop}>
-                      <View style={styles.eyebrowRow}>
-                        <Sparkles color={Colors.signalLive} size={12} strokeWidth={2.2} />
-                        <Text style={styles.strategyEyebrow}>GUESSED INTENT</Text>
+                      <Text style={styles.goalCardTitle}>Your goal</Text>
+                      <View style={styles.goalHeaderLinks}>
+                        <Pressable
+                          onPress={handleEditGoal}
+                          style={({ pressed }) => [styles.goalHeaderAction, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.goalHeaderActionText}>Edit</Text>
+                        </Pressable>
+                        <Text style={styles.goalHeaderDot}>·</Text>
+                        <Pressable
+                          onPress={handleFivePersonTrial}
+                          style={({ pressed }) => [styles.goalHeaderAction, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.goalHeaderActionText}>5-person check</Text>
+                        </Pressable>
                       </View>
-                      <View style={styles.confidencePill}>
-                        <Text style={styles.confidencePillText}>
-                          {intentCard.confidence === 'high' ? 'High signal' : 'Calibrating'}
+                    </View>
+
+                    <View style={styles.goalLinesStack}>
+                      <View style={styles.goalLineRow}>
+                        <Text style={styles.goalLineLabel}>Looking for</Text>
+                        <Text style={styles.goalLineValue}>{intentCard.targetArchetype}</Text>
+                      </View>
+                      <View style={styles.goalLineRow}>
+                        <Text style={styles.goalLineLabel}>Avoiding</Text>
+                        <Text style={styles.goalLineValue}>
+                          Cold mass blasts &amp; low-context intros
+                        </Text>
+                      </View>
+                      <View style={styles.goalLineRow}>
+                        <Text style={styles.goalLineLabel}>Approach</Text>
+                        <Text style={styles.goalLineValue}>
+                          {acceptedIntervention
+                            ? acceptedIntervention.title
+                            : intentCard.guessedObjective}
                         </Text>
                       </View>
                     </View>
-                    <Text style={styles.intentObjectiveText}>{intentCard.guessedObjective}</Text>
-                    <View style={styles.intentMetaRow}>
-                      <Text style={styles.intentArchetypeText} numberOfLines={1}>
-                        Target: {intentCard.targetArchetype}
+
+                    <Pressable
+                      onPress={handleFindPrecisionTop3}
+                      style={({ pressed }) => [styles.precisionTop3Btn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.precisionTop3BtnText} numberOfLines={1}>
+                        Find top 3 →
                       </Text>
-                      {acceptedIntervention ? (
-                        <View style={styles.emeraldCuePill}>
-                          <Check color={Colors.signalLive} size={10.5} strokeWidth={2.5} />
-                          <Text style={styles.emeraldCueText}>
-                            {acceptedIntervention.categoryLabel}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
+                    </Pressable>
                   </View>
                 ) : null}
 
-                {/* One-at-a-Time Axiom Intervention Card (Strictly 4 Lines) */}
+                {/* Single Quiet Tip Card */}
                 {currentIntervention ? (
                   <View style={styles.interventionCard}>
                     <View style={styles.interventionHeader}>
-                      <Text style={styles.strategyEyebrow}>
-                        AXIOM INTERVENTION · {activeInterventionIdx + 1}/{interventions.length}
-                      </Text>
                       <View style={styles.categoryChip}>
                         <Text style={styles.categoryChipText}>
-                          {currentIntervention.categoryLabel}
+                          Tip · {currentIntervention.categoryLabel}
                         </Text>
                       </View>
+                      {acceptedIntervention?.id === currentIntervention.id ? (
+                        <View style={styles.emeraldCuePill}>
+                          <Check color={Colors.signalLive} size={10.5} strokeWidth={2.5} />
+                          <Text style={styles.emeraldCueText}>Using</Text>
+                        </View>
+                      ) : null}
                     </View>
 
-                    <Text style={styles.interventionTitle}>{currentIntervention.title}</Text>
+                    <Text style={styles.tipSentenceText}>{currentIntervention.whereToMove}</Text>
+                    <Text style={styles.tipTradeoffText}>
+                      Trade-off: {currentIntervention.cost}
+                    </Text>
 
-                    {/* Strictly 4 Structured Sentences */}
-                    <View style={styles.fourLinesStack}>
-                      <View style={styles.axiomLine}>
-                        <Text style={styles.axiomLineLabel}>Where to move</Text>
-                        <Text style={styles.axiomLineBody}>
-                          {currentIntervention.whereToMove}
-                        </Text>
-                      </View>
-                      <View style={styles.axiomLine}>
-                        <Text style={styles.axiomLineLabel}>What changes</Text>
-                        <Text style={styles.axiomLineBody}>
-                          {currentIntervention.whatChanges}
-                        </Text>
-                      </View>
-                      <View style={styles.axiomLine}>
-                        <Text style={styles.axiomLineLabel}>Cost</Text>
-                        <Text style={styles.axiomLineBody}>{currentIntervention.cost}</Text>
-                      </View>
-                      <View style={styles.axiomLine}>
-                        <Text style={styles.axiomLineLabel}>Wrong if</Text>
-                        <Text style={styles.axiomLineBody}>{currentIntervention.wrongIf}</Text>
-                      </View>
-                    </View>
-
-                    {/* Accept / Reject / Different angle */}
+                    {/* Use this / Skip / Another idea */}
                     <View style={styles.calibrationBtnRow}>
                       <Pressable
                         onPress={() => handleInterventionAction('accept')}
@@ -1975,7 +1891,7 @@ export default function BroadcastScreen() {
                               styles.calBtnTextAccepted,
                           ]}
                         >
-                          Accept
+                          Use this
                         </Text>
                       </Pressable>
 
@@ -1983,35 +1899,15 @@ export default function BroadcastScreen() {
                         onPress={() => handleInterventionAction('reject')}
                         style={({ pressed }) => [styles.calBtn, pressed && styles.pressed]}
                       >
-                        <X color={Colors.inkSecondary} size={12.5} strokeWidth={2.1} />
-                        <Text style={styles.calBtnText}>Reject</Text>
+                        <Text style={styles.calBtnText}>Skip</Text>
                       </Pressable>
 
                       <Pressable
                         onPress={() => handleInterventionAction('different_angle')}
                         style={({ pressed }) => [styles.calBtn, pressed && styles.pressed]}
                       >
-                        <RefreshCw color={Colors.inkSecondary} size={12} strokeWidth={2} />
-                        <Text style={styles.calBtnText}>Different angle</Text>
-                      </Pressable>
-                    </View>
-
-                    {/* 5-Person Trial + Find Precision Top 3 → */}
-                    <View style={styles.launchCtaRow}>
-                      <Pressable
-                        onPress={handleFivePersonTrial}
-                        style={({ pressed }) => [styles.trialBtn, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.trialBtnText}>5-Person Trial</Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={handleFindPrecisionTop3}
-                        style={({ pressed }) => [styles.precisionTop3Btn, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.precisionTop3BtnText} numberOfLines={1}>
-                          Find Precision Top 3 →
-                        </Text>
+                        <RefreshCw color={Colors.inkSecondary} size={11.5} strokeWidth={2} />
+                        <Text style={styles.calBtnText}>Another idea</Text>
                       </Pressable>
                     </View>
                   </View>
@@ -2019,7 +1915,7 @@ export default function BroadcastScreen() {
                   <View style={styles.scoutingCard}>
                     <ActivityIndicator size="small" color={Colors.inkSecondary} />
                     <Text style={styles.scoutingCardBody}>
-                      {twinName} is preparing your axiom intervention…
+                      {twinName} is preparing a quick suggestion…
                     </Text>
                   </View>
                 ) : null}
@@ -2029,14 +1925,14 @@ export default function BroadcastScreen() {
               <View style={styles.homeTrustFooter}>
                 <ShieldCheck color={Colors.inkTertiary} size={13} strokeWidth={1.8} />
                 <Text style={styles.homeTrustText}>
-                  Internal Rehearsal stays private · {twinName} never reaches out until you approve
+                  Private prep · {twinName} never contacts anyone without your go-ahead
                 </Text>
               </View>
             </ScrollView>
           ) : null}
 
           {/* =================================================================
-              STATE B — PRECISION TOP 3 + INTERNAL REHEARSAL + PLAYBOOKS + LINK
+              STATE B — PRECISION TOP 3 RESULTS (PURE HUMAN SIMPLICITY)
              ================================================================= */}
           {viewMode === 'results' ? (
             <View style={styles.flex1}>
@@ -2057,64 +1953,7 @@ export default function BroadcastScreen() {
                   </View>
                 </View>
 
-                {/* Sleek 3-Step Progress Row */}
-                <View style={styles.stepperBar}>
-                  <View style={styles.stepperItem}>
-                    <Text
-                      style={[
-                        styles.stepperText,
-                        !hunting ? styles.stepperTextDone : styles.stepperTextActive,
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {!hunting ? '✓ 1. Top 3' : '● 1. Scouting'}
-                    </Text>
-                  </View>
-                  <Text style={styles.stepperSep}>→</Text>
-                  <View
-                    style={[
-                      styles.stepperItem,
-                      !hunting && !hasAnyDecidedInBatch && styles.stepperItemActive,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.stepperText,
-                        hasAnyScreenedInBatch && !batchPreMatching && hasAnyDecidedInBatch
-                          ? styles.stepperTextDone
-                          : !hunting
-                            ? styles.stepperTextActive
-                            : null,
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {hunting
-                        ? '2. Playbooks'
-                        : hasAnyDecidedInBatch
-                          ? '✓ 2. Playbooks'
-                          : '● 2. Playbooks'}
-                    </Text>
-                  </View>
-                  <Text style={styles.stepperSep}>→</Text>
-                  <View
-                    style={[
-                      styles.stepperItem,
-                      hasAnyDecidedInBatch && styles.stepperItemDone,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.stepperText,
-                        hasAnyDecidedInBatch && styles.stepperTextDone,
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {hasAnyDecidedInBatch ? '✓ 3. Locked' : '3. Lock Bet'}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Quiet Happenstance "Searched" Provenance Row */}
+                {/* Quiet Provenance Row */}
                 <View style={styles.provenanceRow}>
                   <View style={styles.provenanceLeft}>
                     <Animated.View
@@ -2126,7 +1965,7 @@ export default function BroadcastScreen() {
                     />
                     <Text style={styles.provenanceText} numberOfLines={1}>
                       {hunting
-                        ? `${twinName} finding Precision Top 3…`
+                        ? `${twinName} finding your top 3…`
                         : searchedNonZeroPlatforms.length > 0
                           ? `Searched ${searchedNonZeroPlatforms.map(p => p.label).join(' · ')}`
                           : 'Searched open web'}
@@ -2150,15 +1989,15 @@ export default function BroadcastScreen() {
                       )}
                       <Text style={styles.preScreenLinkText}>
                         {batchPreMatching && batchProgress
-                          ? `Rehearsing ${batchProgress.done}/${batchProgress.total}…`
-                          : 'Rehearse more'}
+                          ? `Previewing ${batchProgress.done}/${batchProgress.total}…`
+                          : 'Preview more'}
                       </Text>
                     </Pressable>
                   ) : batchPreMatching && batchProgress ? (
                     <View style={styles.preScreenLink}>
                       <ActivityIndicator size="small" color={Colors.signalLive} />
                       <Text style={styles.preScreenLinkText}>
-                        Rehearsing {batchProgress.done}/${batchProgress.total}…
+                        Previewing {batchProgress.done}/${batchProgress.total}…
                       </Text>
                     </View>
                   ) : null}
@@ -2173,7 +2012,7 @@ export default function BroadcastScreen() {
                 {requiresApiKeyPrompt ? renderApiKeyPromptCard(true) : null}
 
                 {/* =================================================================
-                    HERO PRECISION TOP 3 CARD (Internal Rehearsal + Playbooks + Link)
+                    HERO TOP 3 CARD (Ways to reach out | Twin preview chat)
                    ================================================================= */}
                 {!hunting && activeLoungeCandidate ? (() => {
                   const loungeFirst =
@@ -2189,42 +2028,24 @@ export default function BroadcastScreen() {
                     loungeApproved || loungeConnected || Boolean(activeLoungeLockedBet);
                   const loungeCopy = buildReachCopy(activeLoungeCandidate, loungePm);
                   const isLiveLlm = loungePm?.engineMode === 'live_llm';
-                  const vMeta = loungePm?.ok
-                    ? verdictMeta(loungePm.verdict, loungePm.mutualFitScore)
-                    : null;
-                  const dims = activeLoungeDimensions;
-                  const dimRows: Array<{ key: string; label: string; value: number }> = dims
-                    ? [
-                        { key: 'domainFit', label: 'Domain Fit', value: dims.domainFit },
-                        { key: 'stageAlignment', label: 'Stage Fit', value: dims.stageAlignment },
-                        { key: 'dealUrgency', label: 'Urgency', value: dims.dealUrgency },
-                        { key: 'warmPath', label: 'Warm Path', value: dims.warmPath },
-                      ]
-                    : [];
                   const fpt = activeLoungeStrategy?.fitPathTiming;
-                  const fptTone = fpt ? fptProductTone(fpt.product) : null;
                   const activeLinkAnswer = activeLoungeReceptionLink
                     ? testAskAnswersByLinkId[activeLoungeReceptionLink.id]
                     : undefined;
 
                   return (
                     <View style={styles.loungeCard}>
-                      {/* Clear Internal Rehearsal Header */}
+                      {/* Quiet Private Prep Header */}
                       <View style={styles.loungeHeader}>
-                        <View style={styles.loungeTitleCol}>
-                          <View style={styles.loungeTitleWrap}>
-                            <Animated.View
-                              style={[
-                                styles.loungeLiveDot,
-                                loungeLoading && { opacity: pulseAnim },
-                              ]}
-                            />
-                            <Text style={styles.loungeTitle}>
-                              Internal Rehearsal · Private to You
-                            </Text>
-                          </View>
-                          <Text style={styles.loungeSubtitleNote}>
-                            Precision Top 3 · Simulated locally; nobody is notified yet
+                        <View style={styles.loungeTitleWrap}>
+                          <Animated.View
+                            style={[
+                              styles.loungeLiveDot,
+                              loungeLoading && { opacity: pulseAnim },
+                            ]}
+                          />
+                          <Text style={styles.privatePrepLabel}>
+                            Private prep · Only visible to you
                           </Text>
                         </View>
 
@@ -2248,22 +2069,22 @@ export default function BroadcastScreen() {
                         )}
                       </View>
 
-                      {/* Switchable Precision Top-3 Mini Tabs */}
-                      {loungeTabs.length > 1 ? (
+                      {/* Clean Top 3 Avatar Tabs */}
+                      {loungeTabs.length > 0 ? (
                         <ScrollView
                           horizontal
                           showsHorizontalScrollIndicator={false}
                           contentContainerStyle={styles.loungeTabsRow}
                         >
-                          {loungeTabs.map((tabCand, tabIdx) => {
+                          {loungeTabs.map(tabCand => {
                             const isActive = tabCand.key === activeLoungeCandidate.key;
                             const tabPm = preMatchesByKey[tabCand.key];
                             const tabLoading = Boolean(preMatchingKeys[tabCand.key]);
                             const tabFirst = tabCand.name.split(/\s+/)[0] || tabCand.name;
-                            const tabLocked = ledgerBets.some(b => b.candidateKey === tabCand.key);
-                            const tabFpt =
-                              playbooksByKey[tabCand.key]?.fitPathTiming ||
-                              computeFitPathTiming(tabCand, activeIntentText, tabPm);
+                            const tabChosen =
+                              ledgerBets.some(b => b.candidateKey === tabCand.key) ||
+                              getDecisionStatus(tabCand.key) === 'approved' ||
+                              getDecisionStatus(tabCand.key) === 'connected';
                             return (
                               <Pressable
                                 key={tabCand.key}
@@ -2275,11 +2096,34 @@ export default function BroadcastScreen() {
                                   }
                                 }}
                                 style={({ pressed }) => [
-                                  styles.loungeMiniTab,
+                                  styles.loungeAvatarTab,
                                   isActive && styles.loungeMiniTabActive,
                                   pressed && styles.pressed,
                                 ]}
                               >
+                                <View
+                                  style={[
+                                    styles.tabAvatarCircle,
+                                    isActive && styles.tabAvatarCircleActive,
+                                  ]}
+                                >
+                                  {tabCand.avatarUrl ? (
+                                    <Image
+                                      source={{ uri: tabCand.avatarUrl }}
+                                      style={styles.avatarImage}
+                                      resizeMode="cover"
+                                    />
+                                  ) : (
+                                    <Text
+                                      style={[
+                                        styles.tabAvatarInitials,
+                                        isActive && styles.tabAvatarInitialsActive,
+                                      ]}
+                                    >
+                                      {tabCand.initials}
+                                    </Text>
+                                  )}
+                                </View>
                                 <Text
                                   style={[
                                     styles.loungeMiniTabName,
@@ -2287,124 +2131,31 @@ export default function BroadcastScreen() {
                                   ]}
                                   numberOfLines={1}
                                 >
-                                  #{tabIdx + 1} {tabFirst}
+                                  {tabFirst}
                                 </Text>
-                                {tabLoading && !tabPm?.ok ? (
-                                  <ActivityIndicator
-                                    size="small"
+                                {tabChosen ? (
+                                  <Check
                                     color={isActive ? Colors.ctaInk : Colors.signalLive}
+                                    size={11.5}
+                                    strokeWidth={2.6}
                                   />
-                                ) : (
-                                  <Text
-                                    style={[
-                                      styles.loungeMiniTabScore,
-                                      isActive && styles.loungeMiniTabScoreActive,
-                                      tabLocked && styles.loungeMiniTabScoreLive,
-                                    ]}
-                                  >
-                                    · {tabFpt.product}/27
-                                  </Text>
-                                )}
+                                ) : null}
                               </Pressable>
                             );
                           })}
                         </ScrollView>
                       ) : null}
 
-                      {/* Candidate Identity & Dual-Twin Rehearsal Strip */}
-                      <View style={styles.faceOffBox}>
-                        <View style={styles.faceOffRow}>
-                          <View style={styles.faceOffTwinChip}>
-                            <View style={styles.faceOffMyAvatar}>
-                              <Text style={styles.faceOffMyAvatarText}>
-                                {twinName.slice(0, 1).toUpperCase()}
-                              </Text>
-                            </View>
-                            <View style={styles.faceOffChipMeta}>
-                              <Text style={styles.faceOffTwinName} numberOfLines={1}>
-                                {twinName}
-                              </Text>
-                              <Text style={styles.faceOffTwinRole} numberOfLines={1}>
-                                Your Twin
-                              </Text>
-                            </View>
-                          </View>
-
-                          <View style={styles.faceOffBridge}>
-                            <Text style={styles.faceOffBridgeArrows}>↔</Text>
-                          </View>
-
-                          <View style={styles.faceOffTwinChip}>
-                            <View style={styles.faceOffPeerAvatar}>
-                              {activeLoungeCandidate.avatarUrl ? (
-                                <Image
-                                  source={{ uri: activeLoungeCandidate.avatarUrl }}
-                                  style={styles.avatarImage}
-                                  resizeMode="cover"
-                                />
-                              ) : (
-                                <Text style={styles.faceOffPeerAvatarText}>
-                                  {activeLoungeCandidate.initials}
-                                </Text>
-                              )}
-                            </View>
-                            <View style={styles.faceOffChipMeta}>
-                              <Text style={styles.faceOffTwinName} numberOfLines={1}>
-                                {loungeFirst}&apos;s Model
-                              </Text>
-                              <Text style={styles.faceOffTwinRole} numberOfLines={1}>
-                                {activeLoungeCandidate.organization}
-                              </Text>
-                            </View>
-                          </View>
-                        </View>
-
-                        <Text style={styles.faceOffSubline} numberOfLines={1}>
-                          {activeLoungeCandidate.name} · {activeLoungeCandidate.role} ·{' '}
+                      {/* 1 Clean Plain-English Line: Why {firstName} */}
+                      <View style={styles.whyPersonBox}>
+                        <Text style={styles.whyPersonText}>
+                          <Text style={styles.whyPersonLead}>Why {loungeFirst}: </Text>
+                          {activeLoungeCandidate.role} at {activeLoungeCandidate.organization} ·{' '}
                           {warmPlatformSignal(activeLoungeCandidate)}
                         </Text>
                       </View>
 
-                      {/* LEAP 2: Fit × Path × Timing = {product}/27 Multiplicative Strip */}
-                      {fpt && fptTone ? (
-                        <View style={styles.fptStrip}>
-                          <View style={styles.fptHeaderRow}>
-                            <Text style={styles.fptEquation}>
-                              Fit {fpt.fit.score} × Path {fpt.path.score} × Timing{' '}
-                              {fpt.timing.score}
-                            </Text>
-                            <View
-                              style={[
-                                styles.fptProductPill,
-                                { backgroundColor: fptTone.bg, borderColor: fptTone.border },
-                              ]}
-                            >
-                              <Text style={[styles.fptProductText, { color: fptTone.text }]}>
-                                = {fpt.product}/27
-                              </Text>
-                            </View>
-                          </View>
-
-                          <View style={styles.fptEvidenceStack}>
-                            <Text style={styles.fptEvidenceRow} numberOfLines={2}>
-                              <Text style={styles.fptEvidenceKey}>Fit ({fpt.fit.score}/3): </Text>
-                              {fpt.fit.evidence}
-                            </Text>
-                            <Text style={styles.fptEvidenceRow} numberOfLines={2}>
-                              <Text style={styles.fptEvidenceKey}>Path ({fpt.path.score}/3): </Text>
-                              {fpt.path.evidence}
-                            </Text>
-                            <Text style={styles.fptEvidenceRow} numberOfLines={2}>
-                              <Text style={styles.fptEvidenceKey}>
-                                Timing ({fpt.timing.score}/3):{' '}
-                              </Text>
-                              {fpt.timing.evidence}
-                            </Text>
-                          </View>
-                        </View>
-                      ) : null}
-
-                      {/* Smooth Segmented Toggle: Playbook Cards | 4-Round Rehearsal */}
+                      {/* Simple Segmented Toggle: Ways to reach out | Twin preview chat */}
                       <View style={styles.modeSegmentWrap}>
                         <Pressable
                           onPress={() => setLoungeDetailTab('playbooks')}
@@ -2420,7 +2171,7 @@ export default function BroadcastScreen() {
                               loungeDetailTab === 'playbooks' && styles.modeSegmentTextActive,
                             ]}
                           >
-                            Playbook Cards
+                            Ways to reach out
                           </Text>
                         </Pressable>
 
@@ -2438,69 +2189,31 @@ export default function BroadcastScreen() {
                               loungeDetailTab === 'rehearsal' && styles.modeSegmentTextActive,
                             ]}
                           >
-                            4-Round Rehearsal
+                            Twin preview chat
                           </Text>
                         </Pressable>
                       </View>
 
-                      {/* TAB 1: PLAYBOOK CARDS */}
+                      {/* TAB 1: WAYS TO REACH OUT */}
                       {loungeDetailTab === 'playbooks' ? (
                         <View style={styles.playbooksSection}>
-                          <View style={styles.playbookSortRow}>
-                            <Text style={styles.playbookSortLabel}>Sort strategies:</Text>
-                            <View style={styles.playbookSortPills}>
-                              <Pressable
-                                onPress={() => setPlaybookSort('ev')}
-                                style={[
-                                  styles.sortPill,
-                                  playbookSort === 'ev' && styles.sortPillActive,
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.sortPillText,
-                                    playbookSort === 'ev' && styles.sortPillTextActive,
-                                  ]}
-                                >
-                                  Expected Value
-                                </Text>
-                              </Pressable>
-                              <Pressable
-                                onPress={() => setPlaybookSort('probability')}
-                                style={[
-                                  styles.sortPill,
-                                  playbookSort === 'probability' && styles.sortPillActive,
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.sortPillText,
-                                    playbookSort === 'probability' && styles.sortPillTextActive,
-                                  ]}
-                                >
-                                  Probability
-                                </Text>
-                              </Pressable>
-                            </View>
-                          </View>
-
                           {loadingPlaybookKey === activeLoungeCandidate.key &&
                           sortedActivePlaybooks.length === 0 ? (
                             <View style={styles.loungeChatLoading}>
                               <ActivityIndicator size="small" color={Colors.signalLive} />
                               <Text style={styles.loungeChatLoadingText}>
-                                Generating calibrated playbooks for {loungeFirst}…
+                                Preparing outreach ideas for {loungeFirst}…
                               </Text>
                             </View>
                           ) : (
                             <View style={styles.playbooksList}>
                               {sortedActivePlaybooks.map(pb => {
-                                const isThisLocked =
+                                const isThisChosen =
                                   activeLoungeLockedBet?.playbookId === pb.id ||
                                   (activeLoungeLockedBet?.playbookTitle === pb.title &&
                                     activeLoungeLockedBet?.candidateKey ===
                                       activeLoungeCandidate.key);
-                                const isLocking = lockingPlaybookId === pb.id;
+                                const isChoosing = lockingPlaybookId === pb.id;
                                 const isCopied = copiedId === `skel_${pb.id}`;
 
                                 return (
@@ -2508,53 +2221,25 @@ export default function BroadcastScreen() {
                                     key={pb.id}
                                     style={[
                                       styles.playbookCard,
-                                      isThisLocked && styles.playbookCardLocked,
+                                      isThisChosen && styles.playbookCardLocked,
                                     ]}
                                   >
-                                    <View style={styles.playbookCardTop}>
-                                      <View style={styles.playbookTitleWrap}>
-                                        <Text style={styles.playbookTitle}>{pb.title}</Text>
-                                        <Text style={styles.playbookChannelTag}>
-                                          {pb.channel.replace('_', ' ').toUpperCase()} · Check-in{' '}
-                                          {pb.checkInDate}
-                                        </Text>
-                                      </View>
+                                    <Text style={styles.playbookTitle}>{pb.title}</Text>
 
-                                      <View
-                                        style={[
-                                          styles.probBadge,
-                                          pb.isTooUncertain
-                                            ? styles.probBadgeUncertain
-                                            : styles.probBadgeGrounded,
-                                        ]}
-                                      >
-                                        <Text
-                                          style={[
-                                            styles.probBadgeText,
-                                            pb.isTooUncertain && styles.probBadgeTextUncertain,
-                                          ]}
-                                        >
-                                          {pb.probabilityDisplay}
-                                        </Text>
-                                      </View>
-                                    </View>
-
-                                    <View style={styles.playbookMetaStack}>
-                                      <Text style={styles.playbookMetaLine}>
-                                        <Text style={styles.playbookMetaKey}>Expected Value: </Text>
-                                        {pb.expectedValueLabel}
+                                    <Text style={styles.playbookMetaLine} numberOfLines={2}>
+                                      {pb.angle || pb.downside}
+                                    </Text>
+                                    {pb.angle && pb.downside ? (
+                                      <Text style={styles.approachTradeoffLine} numberOfLines={2}>
+                                        Trade-off: {pb.downside}
                                       </Text>
-                                      <Text style={styles.playbookMetaLine}>
-                                        <Text style={styles.playbookMetaKey}>Downside: </Text>
-                                        {pb.downside}
-                                      </Text>
-                                    </View>
+                                    ) : null}
 
-                                    {/* Copyable First-Message Skeleton */}
+                                    {/* Copyable Draft first message */}
                                     <View style={styles.skeletonBox}>
                                       <View style={styles.skeletonHeader}>
                                         <Text style={styles.skeletonLabel}>
-                                          FIRST-MESSAGE SKELETON
+                                          Draft first message
                                         </Text>
                                         <Pressable
                                           onPress={() =>
@@ -2593,24 +2278,22 @@ export default function BroadcastScreen() {
                                       </Text>
                                     </View>
 
-                                    {/* Lock Bet & Prepare Intro CTA */}
-                                    {isThisLocked ? (
+                                    {/* Choose this approach CTA */}
+                                    {isThisChosen ? (
                                       <View style={styles.betLockedFooter}>
                                         <View style={styles.emeraldCuePill}>
-                                          <Lock
+                                          <Check
                                             color={Colors.signalLive}
-                                            size={10.5}
-                                            strokeWidth={2.4}
+                                            size={11}
+                                            strokeWidth={2.5}
                                           />
-                                          <Text style={styles.emeraldCueText}>
-                                            Bet Locked · Immutable in Ledger
-                                          </Text>
+                                          <Text style={styles.emeraldCueText}>Chosen</Text>
                                         </View>
                                         <Pressable
                                           onPress={handleToggleLedger}
                                           style={({ pressed }) => [pressed && styles.pressed]}
                                         >
-                                          <Text style={styles.viewLedgerLink}>Open Ledger →</Text>
+                                          <Text style={styles.viewLedgerLink}>Open Tracker →</Text>
                                         </Pressable>
                                       </View>
                                     ) : (
@@ -2620,20 +2303,18 @@ export default function BroadcastScreen() {
                                             handleLockBet(activeLoungeCandidate, pb, fpt);
                                           }
                                         }}
-                                        disabled={isLocking || !fpt}
+                                        disabled={isChoosing || !fpt}
                                         style={({ pressed }) => [
                                           styles.lockBetBtn,
-                                          isLocking && styles.btnDisabled,
+                                          isChoosing && styles.btnDisabled,
                                           pressed && styles.pressed,
                                         ]}
                                       >
-                                        {isLocking ? (
+                                        {isChoosing ? (
                                           <ActivityIndicator size="small" color={Colors.ctaInk} />
-                                        ) : (
-                                          <Lock color={Colors.ctaInk} size={13} strokeWidth={2.2} />
-                                        )}
+                                        ) : null}
                                         <Text style={styles.lockBetBtnText}>
-                                          Lock Bet &amp; Prepare Intro →
+                                          Choose this approach →
                                         </Text>
                                       </Pressable>
                                     )}
@@ -2644,14 +2325,13 @@ export default function BroadcastScreen() {
                           )}
                         </View>
                       ) : (
-                        /* TAB 2: 4-ROUND INTERNAL REHEARSAL */
+                        /* TAB 2: TWIN PREVIEW CHAT */
                         <View style={styles.loungeChatSection}>
                           {loungeLoading && !loungePm?.ok ? (
                             <View style={styles.loungeChatLoading}>
                               <ActivityIndicator size="small" color={Colors.signalLive} />
                               <Text style={styles.loungeChatLoadingText}>
-                                {twinName} is running private 4-round rehearsal with {loungeFirst}
-                                &apos;s model…
+                                {twinName} is previewing a conversation with {loungeFirst}…
                               </Text>
                             </View>
                           ) : loungePm?.ok ? (
@@ -2673,7 +2353,7 @@ export default function BroadcastScreen() {
                                           !isMine && styles.loungeBubbleSpeakerPeer,
                                         ]}
                                       >
-                                        R{turn.round} · {isMine ? twinName : `${loungeFirst}'s Model`}
+                                        {isMine ? twinName : `${loungeFirst} (preview)`}
                                       </Text>
                                       <Text style={styles.loungeBubbleText}>{turn.text}</Text>
                                     </View>
@@ -2681,75 +2361,11 @@ export default function BroadcastScreen() {
                                 })}
                               </View>
 
-                              {/* 100-Point Rehearsal Scorecard */}
-                              {vMeta ? (
-                                <View style={styles.scorecardBox}>
-                                  <View style={styles.scorecardTopRow}>
-                                    <View style={styles.scorecardHeroGroup}>
-                                      <View style={styles.scorecardBigWrap}>
-                                        <Text style={styles.scorecardBigNum}>
-                                          {loungePm.mutualFitScore}
-                                        </Text>
-                                        <Text style={styles.scorecardBigDenom}> / 100</Text>
-                                      </View>
-                                      <View
-                                        style={[
-                                          styles.verdictPill,
-                                          { backgroundColor: vMeta.bg, borderColor: vMeta.border },
-                                        ]}
-                                      >
-                                        <Text
-                                          style={[styles.verdictPillText, { color: vMeta.text }]}
-                                        >
-                                          {vMeta.label}
-                                        </Text>
-                                      </View>
-                                    </View>
-                                    <Text style={styles.bestViaText}>
-                                      Best via {loungePm.recommendedChannel.toUpperCase()}
-                                    </Text>
-                                  </View>
-
-                                  {dimRows.length === 4 ? (
-                                    <View style={styles.dimGridRows}>
-                                      {[dimRows.slice(0, 2), dimRows.slice(2, 4)].map(
-                                        (pair, pIdx) => (
-                                          <View key={`dim_row_${pIdx}`} style={styles.dimPairRow}>
-                                            {pair.map(dim => (
-                                              <View key={dim.key} style={styles.dimCell}>
-                                                <View style={styles.dimLabelRow}>
-                                                  <Text style={styles.dimLabel} numberOfLines={1}>
-                                                    {dim.label}
-                                                  </Text>
-                                                  <Text style={styles.dimVal}>{dim.value}</Text>
-                                                </View>
-                                                <View style={styles.dimTrack}>
-                                                  <View
-                                                    style={[
-                                                      styles.dimFill,
-                                                      {
-                                                        width: `${Math.max(8, Math.min(100, dim.value))}%`,
-                                                        backgroundColor: dimensionBarColor(
-                                                          dim.value,
-                                                        ),
-                                                      },
-                                                    ]}
-                                                  />
-                                                </View>
-                                              </View>
-                                            ))}
-                                          </View>
-                                        ),
-                                      )}
-                                    </View>
-                                  ) : null}
-
-                                  <View style={styles.whyMeetBlock}>
-                                    <Text style={styles.whyMeetLabel}>REHEARSAL SYNTHESIS</Text>
-                                    <Text style={styles.whyMeetBody}>
-                                      {loungePm.synergySummary}
-                                    </Text>
-                                  </View>
+                              {loungePm.synergySummary ? (
+                                <View style={styles.previewTakeawayBox}>
+                                  <Text style={styles.whyMeetBody}>
+                                    {loungePm.synergySummary}
+                                  </Text>
                                 </View>
                               ) : null}
 
@@ -2762,7 +2378,7 @@ export default function BroadcastScreen() {
                                       pressed && styles.pressed,
                                     ]}
                                   >
-                                    <Text style={styles.passBtnText}>Pass silently</Text>
+                                    <Text style={styles.passBtnText}>Skip</Text>
                                   </Pressable>
 
                                   <Pressable
@@ -2773,7 +2389,7 @@ export default function BroadcastScreen() {
                                     ]}
                                   >
                                     <Text style={styles.approveBtnText} numberOfLines={1}>
-                                      Choose Playbook &amp; Lock →
+                                      See ways to reach out →
                                     </Text>
                                   </Pressable>
                                 </View>
@@ -2789,7 +2405,7 @@ export default function BroadcastScreen() {
                             >
                               <MessageSquare color={Colors.ctaInk} size={14} strokeWidth={2} />
                               <Text style={styles.obsidianFullBtnText}>
-                                Run 4-Round Internal Rehearsal
+                                Run twin preview chat
                               </Text>
                             </Pressable>
                           )}
@@ -2797,7 +2413,7 @@ export default function BroadcastScreen() {
                       )}
 
                       {/* ===============================================================
-                          LEAP 3: UNLOCKED WARM INTRO + INVITE-ONLY RECEPTION LINK
+                          UNLOCKED WARM INTRO + PRIVATE INVITE PAGE
                          =============================================================== */}
                       {loungeUnlocked ? (
                         <View style={styles.loungeUnlockedBox}>
@@ -2807,9 +2423,7 @@ export default function BroadcastScreen() {
                               <Text style={styles.emeraldCueText}>
                                 {loungeConnected
                                   ? `Sent via ${(persistedDecisions[activeLoungeCandidate.key]?.approvedChannel || 'direct').toUpperCase()}`
-                                  : activeLoungeLockedBet
-                                    ? `Bet locked · Check-in ${activeLoungeLockedBet.checkInDate}`
-                                    : 'Warm intro unlocked'}
+                                  : 'Ready to send'}
                               </Text>
                             </View>
                           </View>
@@ -2876,14 +2490,12 @@ export default function BroadcastScreen() {
                             </Pressable>
                           </View>
 
-                          {/* Invite-Only Reception Link Panel */}
+                          {/* Clean Private Invite Page Panel */}
                           <View style={styles.receptionCard}>
                             <View style={styles.receptionHeader}>
                               <View style={styles.eyebrowRow}>
                                 <Link2 color={Colors.inkPrimary} size={13} strokeWidth={2.1} />
-                                <Text style={styles.receptionTitle}>
-                                  Invite-Only Reception Link
-                                </Text>
+                                <Text style={styles.receptionTitle}>Private invite page</Text>
                               </View>
                               {activeLoungeReceptionLink ? (
                                 <View
@@ -2901,8 +2513,8 @@ export default function BroadcastScreen() {
                                     ]}
                                   >
                                     {activeLoungeReceptionLink.status === 'active'
-                                      ? 'Active · 1-Person'
-                                      : 'Revoked'}
+                                      ? 'Active'
+                                      : 'Off'}
                                   </Text>
                                 </View>
                               ) : null}
@@ -2912,10 +2524,8 @@ export default function BroadcastScreen() {
                             activeLoungeReceptionLink.status === 'revoked' ? (
                               <>
                                 <Text style={styles.receptionDesc}>
-                                  Share a 1-person Reception Twin link exclusively for {loungeFirst}
-                                  . Strictly answers from your{' '}
-                                  {approvedMaterials.filter(m => m.enabled).length} Approved
-                                  Materials and escalates valuation/terms directly to you.
+                                  Create a private 1-person page for {loungeFirst} to read your
+                                  shared context and ask quick questions.
                                 </Text>
                                 <Pressable
                                   onPress={() =>
@@ -2936,7 +2546,7 @@ export default function BroadcastScreen() {
                                     <Link2 color={Colors.ctaInk} size={13.5} strokeWidth={2.1} />
                                   )}
                                   <Text style={styles.receptionCtaBtnText}>
-                                    Generate Invite-Only Reception Link
+                                    Create invite page
                                   </Text>
                                 </Pressable>
                               </>
@@ -2968,8 +2578,8 @@ export default function BroadcastScreen() {
                                     <Pressable
                                       onPress={() => {
                                         Share.share({
-                                          title: `Private Reception Brief for ${loungeFirst}`,
-                                          message: `Hi ${loungeFirst} — here is a private 1-person Reception Link where you can skim my approved context or ask a quick question: ${activeLoungeReceptionLink.url}`,
+                                          title: `Private intro page for ${loungeFirst}`,
+                                          message: `Hi ${loungeFirst} — here is a private page where you can skim my background or ask a quick question: ${activeLoungeReceptionLink.url}`,
                                         }).catch(() => {});
                                       }}
                                       style={({ pressed }) => [
@@ -2988,55 +2598,16 @@ export default function BroadcastScreen() {
                                         pressed && styles.pressed,
                                       ]}
                                     >
-                                      <Text style={styles.revokeMiniBtnText}>Revoke</Text>
+                                      <Text style={styles.revokeMiniBtnText}>Turn off</Text>
                                     </Pressable>
                                   </View>
                                 </View>
 
-                                {/* Inline Test-Ask Reception Twin */}
+                                {/* Clean Guest Question Preview (real guardrail active, no demo chips) */}
                                 <View style={styles.testAskWrap}>
                                   <Text style={styles.testAskLabel}>
-                                    Test-ask your Reception Twin as {loungeFirst}
+                                    Preview how your twin answers {loungeFirst}
                                   </Text>
-                                  <View style={styles.testAskQuickChips}>
-                                    <Pressable
-                                      onPress={() =>
-                                        handleTestAskReceptionTwin(
-                                          activeLoungeReceptionLink,
-                                          'What are you focused on right now?',
-                                        )
-                                      }
-                                      style={({ pressed }) => [
-                                        styles.testAskChip,
-                                        pressed && styles.pressed,
-                                      ]}
-                                    >
-                                      <Text style={styles.testAskChipText}>
-                                        Ask approved context
-                                      </Text>
-                                    </Pressable>
-                                    <Pressable
-                                      onPress={() =>
-                                        handleTestAskReceptionTwin(
-                                          activeLoungeReceptionLink,
-                                          'What is your valuation and equity terms?',
-                                        )
-                                      }
-                                      style={({ pressed }) => [
-                                        styles.testAskChipDanger,
-                                        pressed && styles.pressed,
-                                      ]}
-                                    >
-                                      <ShieldAlert
-                                        color={Colors.signalDanger}
-                                        size={11}
-                                        strokeWidth={2.1}
-                                      />
-                                      <Text style={styles.testAskChipDangerText}>
-                                        Test valuation red-line
-                                      </Text>
-                                    </Pressable>
-                                  </View>
 
                                   <View style={styles.testAskInputRow}>
                                     <TextInput
@@ -3045,7 +2616,7 @@ export default function BroadcastScreen() {
                                       onSubmitEditing={() =>
                                         handleTestAskReceptionTwin(activeLoungeReceptionLink)
                                       }
-                                      placeholder="Ask anything to test guardrails…"
+                                      placeholder={`Try asking a question as ${loungeFirst}…`}
                                       placeholderTextColor={Colors.inkTertiary}
                                       style={styles.testAskInput}
                                     />
@@ -3099,8 +2670,8 @@ export default function BroadcastScreen() {
                                           ]}
                                         >
                                           {activeLinkAnswer.escalatedToOwner
-                                            ? 'Red-Line Guardrail · Escalated to You'
-                                            : `Approved Materials · ${activeLinkAnswer.citedMaterialTitles.join(', ')}`}
+                                            ? 'Forwarded to you'
+                                            : 'From your shared Q&A'}
                                         </Text>
                                       </View>
                                       <Text style={styles.receptionAnswerBody}>
@@ -3123,11 +2694,10 @@ export default function BroadcastScreen() {
                   <View style={styles.scoutingCard}>
                     <ActivityIndicator size="small" color={Colors.inkSecondary} />
                     <Text style={styles.scoutingCardTitle}>
-                      {twinName} is selecting Precision Top 3…
+                      {twinName} is finding your top 3…
                     </Text>
                     <Text style={styles.scoutingCardBody}>
-                      Checking public signals and scoring Fit × Path × Timing before anyone is
-                      notified.
+                      Checking public profiles quietly — nobody is notified.
                     </Text>
                   </View>
                 ) : visibleResults.length === 0 ? (
@@ -3146,44 +2716,42 @@ export default function BroadcastScreen() {
                       </Pressable>
                     ) : null}
                   </View>
-                ) : (
-                  /* Collapsed Full Pool Toggle (keeps focus on Precision Top 3) */
+                ) : morePeopleResults.length > 0 || hasMoreHunt ? (
+                  /* Collapsed More People Toggle */
                   <View style={styles.matchesSection}>
-                    <Pressable
-                      onPress={() => setFullPoolExpanded(prev => !prev)}
-                      style={({ pressed }) => [
-                        styles.poolToggleBar,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Text style={styles.poolToggleText}>
-                        {fullPoolExpanded
-                          ? `Hide full pool (${visibleResults.length})`
-                          : `View full pool (${visibleResults.length})`}
-                      </Text>
-                      {fullPoolExpanded ? (
-                        <ChevronUp color={Colors.inkSecondary} size={15} strokeWidth={2.1} />
-                      ) : (
-                        <ChevronDown color={Colors.inkSecondary} size={15} strokeWidth={2.1} />
-                      )}
-                    </Pressable>
+                    {morePeopleResults.length > 0 ? (
+                      <Pressable
+                        onPress={() => setFullPoolExpanded(prev => !prev)}
+                        style={({ pressed }) => [
+                          styles.poolToggleBar,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.poolToggleText}>
+                          More people ({morePeopleResults.length})
+                        </Text>
+                        {fullPoolExpanded ? (
+                          <ChevronUp color={Colors.inkSecondary} size={15} strokeWidth={2.1} />
+                        ) : (
+                          <ChevronDown color={Colors.inkSecondary} size={15} strokeWidth={2.1} />
+                        )}
+                      </Pressable>
+                    ) : null}
 
-                    {fullPoolExpanded ? (
+                    {fullPoolExpanded && morePeopleResults.length > 0 ? (
                       <>
                         <View style={styles.resultsCard}>
-                          {visibleResults.map((person, index) => {
+                          {morePeopleResults.map((person, index) => {
                             const expanded = expandedCandidateKey === person.key;
                             const isInLounge = activeLoungeCandidate?.key === person.key;
-                            const pm = preMatchesByKey[person.key];
                             const decision = getDecisionStatus(person.key);
                             const isPreMatching = Boolean(preMatchingKeys[person.key]);
                             const isApproved = decision === 'approved';
                             const isConnected = decision === 'connected';
-                            const isLocked = ledgerBets.some(b => b.candidateKey === person.key);
-                            const fptItem =
-                              playbooksByKey[person.key]?.fitPathTiming ||
-                              computeFitPathTiming(person, activeIntentText, pm);
-                            const fptItemTone = fptProductTone(fptItem.product);
+                            const isChosen =
+                              ledgerBets.some(b => b.candidateKey === person.key) ||
+                              isApproved ||
+                              isConnected;
 
                             return (
                               <View
@@ -3224,7 +2792,7 @@ export default function BroadcastScreen() {
                                           {person.name}
                                         </Text>
 
-                                        {isConnected ? (
+                                        {isChosen ? (
                                           <Pressable
                                             onPress={() => handleBringToLounge(person)}
                                             style={styles.emeraldCuePill}
@@ -3234,19 +2802,9 @@ export default function BroadcastScreen() {
                                               size={11}
                                               strokeWidth={2.5}
                                             />
-                                            <Text style={styles.emeraldCueText}>Sent</Text>
-                                          </Pressable>
-                                        ) : isLocked || isApproved ? (
-                                          <Pressable
-                                            onPress={() => handleBringToLounge(person)}
-                                            style={styles.emeraldCuePill}
-                                          >
-                                            <Lock
-                                              color={Colors.signalLive}
-                                              size={10.5}
-                                              strokeWidth={2.4}
-                                            />
-                                            <Text style={styles.emeraldCueText}>Locked</Text>
+                                            <Text style={styles.emeraldCueText}>
+                                              {isConnected ? 'Sent' : 'Chosen'}
+                                            </Text>
                                           </Pressable>
                                         ) : isPreMatching ? (
                                           <ActivityIndicator
@@ -3256,22 +2814,9 @@ export default function BroadcastScreen() {
                                         ) : (
                                           <Pressable
                                             onPress={() => handleBringToLounge(person)}
-                                            style={[
-                                              styles.scoreCuePill,
-                                              {
-                                                backgroundColor: fptItemTone.bg,
-                                                borderColor: fptItemTone.border,
-                                              },
-                                            ]}
+                                            style={styles.viewPersonPill}
                                           >
-                                            <Text
-                                              style={[
-                                                styles.scoreCueText,
-                                                { color: fptItemTone.text },
-                                              ]}
-                                            >
-                                              {fptItem.product}/27
-                                            </Text>
+                                            <Text style={styles.viewPersonPillText}>View →</Text>
                                           </Pressable>
                                         )}
                                       </View>
@@ -3281,7 +2826,6 @@ export default function BroadcastScreen() {
                                       </Text>
 
                                       <Text style={styles.warmSignalText} numberOfLines={1}>
-                                        {isInLounge ? 'Active in Top 3 · ' : ''}
                                         {warmPlatformSignal(person)}
                                       </Text>
                                     </View>
@@ -3304,10 +2848,7 @@ export default function BroadcastScreen() {
                                         pressed && styles.pressed,
                                       ]}
                                     >
-                                      <Sparkles color={Colors.ctaInk} size={14} strokeWidth={2} />
-                                      <Text style={styles.obsidianFullBtnText}>
-                                        Open Playbooks &amp; Rehearsal →
-                                      </Text>
+                                      <Text style={styles.obsidianFullBtnText}>View →</Text>
                                     </Pressable>
                                   </View>
                                 ) : null}
@@ -3337,9 +2878,28 @@ export default function BroadcastScreen() {
                           </Pressable>
                         ) : null}
                       </>
+                    ) : morePeopleResults.length === 0 && hasMoreHunt ? (
+                      <Pressable
+                        onPress={handleExpandHunt}
+                        disabled={expandingHunt || hunting}
+                        style={({ pressed }) => [
+                          styles.loadMoreBtn,
+                          expandingHunt && styles.btnDisabled,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        {expandingHunt ? (
+                          <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                        ) : (
+                          <Plus color={Colors.inkSecondary} size={14} strokeWidth={2} />
+                        )}
+                        <Text style={styles.loadMoreText}>
+                          {expandingHunt ? 'Finding more people…' : 'Show more people'}
+                        </Text>
+                      </Pressable>
                     ) : null}
                   </View>
-                )}
+                ) : null}
               </ScrollView>
 
               {/* Sticky Bottom Follow-Up Search Pill */}
@@ -3372,7 +2932,7 @@ export default function BroadcastScreen() {
           ) : null}
 
           {/* =================================================================
-              STATE C — LEDGER VIEW (Locked Bets, Outcomes, Approved Materials & Links)
+              STATE C — TRACKER VIEW (In progress · Meetings · Completed + Guest reception)
              ================================================================= */}
           {viewMode === 'ledger' ? (
             <ScrollView
@@ -3381,72 +2941,40 @@ export default function BroadcastScreen() {
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
             >
-              {/* Calibration Metrics Summary */}
+              {/* 3 Clean Counts */}
               <View style={styles.editorialCard}>
-                <View style={styles.loungeHeader}>
-                  <View style={styles.eyebrowRow}>
-                    <BookOpen color={Colors.inkPrimary} size={14} strokeWidth={2.1} />
-                    <Text style={styles.loungeTitle}>Decision Ledger &amp; Calibration</Text>
-                  </View>
-                  <Text style={styles.bestViaText}>Immutable odds</Text>
-                </View>
-
                 <View style={styles.metricsGrid}>
                   <View style={styles.metricTile}>
-                    <Text style={styles.metricValue}>{ledgerMetrics.totalBets}</Text>
-                    <Text style={styles.metricLabel}>Locked Bets</Text>
+                    <Text style={styles.metricValue}>{trackerCounts.inProgress}</Text>
+                    <Text style={styles.metricLabel}>In progress</Text>
                   </View>
                   <View style={styles.metricTile}>
-                    <Text style={styles.metricValue}>{ledgerMetrics.settledBets}</Text>
-                    <Text style={styles.metricLabel}>Settled</Text>
+                    <Text style={styles.metricValue}>{trackerCounts.meetings}</Text>
+                    <Text style={styles.metricLabel}>Meetings</Text>
                   </View>
                   <View style={styles.metricTile}>
-                    <Text style={styles.metricValue}>
-                      {ledgerMetrics.hitRatePct !== null ? `${ledgerMetrics.hitRatePct}%` : '—'}
-                    </Text>
-                    <Text style={styles.metricLabel}>Hit Rate</Text>
-                  </View>
-                  <View style={styles.metricTile}>
-                    <Text style={styles.metricValue}>
-                      {ledgerMetrics.avgPredictedMidPct !== null
-                        ? `${ledgerMetrics.avgPredictedMidPct}%`
-                        : '—'}
-                    </Text>
-                    <Text style={styles.metricLabel}>Predicted</Text>
+                    <Text style={styles.metricValue}>{trackerCounts.completed}</Text>
+                    <Text style={styles.metricLabel}>Completed</Text>
                   </View>
                 </View>
-
-                <Text style={styles.calibrationSubline}>
-                  Responses: {ledgerMetrics.humanResponseCount} Human ·{' '}
-                  {ledgerMetrics.theirAiResponseCount} Their AI
-                  {ledgerMetrics.calibrationGapPct !== null
-                    ? ` · Gap ${ledgerMetrics.calibrationGapPct >= 0 ? '+' : ''}${ledgerMetrics.calibrationGapPct}%`
-                    : ''}
-                </Text>
               </View>
 
-              {/* Locked Bets List */}
-              <View style={styles.ledgerSectionHeader}>
-                <Text style={styles.ledgerSectionTitle}>
-                  Locked Bets ({ledgerBets.length})
-                </Text>
-              </View>
-
+              {/* Simple Outreach Cards */}
               {ledgerBets.length === 0 ? (
                 <View style={styles.emptyCard}>
                   <View style={styles.emptyIconCircle}>
-                    <Lock color={Colors.inkSecondary} size={17} strokeWidth={2} />
+                    <BookOpen color={Colors.inkSecondary} size={17} strokeWidth={2} />
                   </View>
-                  <Text style={styles.emptyCardTitle}>No locked bets yet</Text>
+                  <Text style={styles.emptyCardTitle}>Nothing tracked yet</Text>
                   <Text style={styles.emptyCardBody}>
-                    Pick a Playbook Card on your Precision Top 3 and tap &ldquo;Lock Bet &amp;
-                    Prepare Intro&rdquo; to freeze probabilities and track real outcomes.
+                    Choose an approach for any of your top 3 to keep track of follow-ups and
+                    meetings here.
                   </Text>
                   <Pressable
                     onPress={handleReturnHome}
                     style={({ pressed }) => [styles.obsidianPillBtn, pressed && styles.pressed]}
                   >
-                    <Text style={styles.obsidianPillBtnText}>Find Precision Top 3</Text>
+                    <Text style={styles.obsidianPillBtnText}>Find top 3</Text>
                     <ArrowRight color={Colors.ctaInk} size={14} strokeWidth={2.1} />
                   </Pressable>
                 </View>
@@ -3454,7 +2982,6 @@ export default function BroadcastScreen() {
                 <View style={styles.cardsStack}>
                   {ledgerBets.map(bet => {
                     const isEditingOutcome = settlingBetId === bet.id;
-                    const betTone = fptProductTone(bet.fitPathTiming?.product ?? 0);
                     return (
                       <View key={bet.id} style={styles.editorialCard}>
                         <View style={styles.personNameRow}>
@@ -3466,29 +2993,12 @@ export default function BroadcastScreen() {
                               {bet.candidateRole} · {bet.candidateOrg}
                             </Text>
                           </View>
-                          <View
-                            style={[
-                              styles.fptProductPill,
-                              { backgroundColor: betTone.bg, borderColor: betTone.border },
-                            ]}
-                          >
-                            <Text style={[styles.fptProductText, { color: betTone.text }]}>
-                              {bet.fitPathTiming?.product ?? 0}/27
-                            </Text>
-                          </View>
                         </View>
 
-                        <View style={styles.immutableBox}>
+                        <View style={styles.trackerApproachBox}>
                           <Text style={styles.playbookTitle}>{bet.playbookTitle}</Text>
-                          <View style={styles.immutableProbRow}>
-                            <Lock color={Colors.inkSecondary} size={11.5} strokeWidth={2.2} />
-                            <Text style={styles.immutableProbText}>
-                              Locked: {bet.lockedProbabilityDisplay} · Check-in {bet.checkInDate}
-                            </Text>
-                          </View>
-                          <Text style={styles.playbookMetaLine}>
-                            <Text style={styles.playbookMetaKey}>Downside: </Text>
-                            {bet.lockedDownside}
+                          <Text style={styles.trackerCheckinText}>
+                            Follow up · {bet.checkInDate}
                           </Text>
                         </View>
 
@@ -3510,28 +3020,20 @@ export default function BroadcastScreen() {
                                 ]}
                               >
                                 {outcomeStageLabel(bet.outcome.stage)}
-                                {bet.outcome.reason
-                                  ? ` · ${outcomeReasonLabel(bet.outcome.reason)}`
-                                  : ''}
-                                {' · '}
-                                {bet.outcome.responderType === 'their_ai' ? 'Their AI' : 'Human'}
                               </Text>
                             </View>
                             <Pressable
                               onPress={() => {
                                 setOutcomeDraftStage(bet.outcome!.stage);
-                                setOutcomeDraftReason(bet.outcome!.reason || 'trust');
-                                setOutcomeDraftResponder(bet.outcome!.responderType);
                                 setSettlingBetId(bet.id);
                               }}
                               style={({ pressed }) => [pressed && styles.pressed]}
                             >
-                              <Text style={styles.editOutcomeLink}>Edit</Text>
+                              <Text style={styles.editOutcomeLink}>Update status</Text>
                             </Pressable>
                           </View>
                         ) : isEditingOutcome ? (
                           <View style={styles.outcomeEditor}>
-                            <Text style={styles.outcomeEditorLabel}>OUTCOME STAGE</Text>
                             <View style={styles.outcomeChipsWrap}>
                               {OUTCOME_STAGE_OPTIONS.map(opt => (
                                 <Pressable
@@ -3554,53 +3056,6 @@ export default function BroadcastScreen() {
                               ))}
                             </View>
 
-                            <Text style={styles.outcomeEditorLabel}>PRIMARY DRIVER</Text>
-                            <View style={styles.outcomeChipsWrap}>
-                              {OUTCOME_REASON_OPTIONS.map(opt => (
-                                <Pressable
-                                  key={opt.id}
-                                  onPress={() => setOutcomeDraftReason(opt.id)}
-                                  style={[
-                                    styles.outcomeChip,
-                                    outcomeDraftReason === opt.id && styles.outcomeChipActive,
-                                  ]}
-                                >
-                                  <Text
-                                    style={[
-                                      styles.outcomeChipText,
-                                      outcomeDraftReason === opt.id && styles.outcomeChipTextActive,
-                                    ]}
-                                  >
-                                    {opt.label}
-                                  </Text>
-                                </Pressable>
-                              ))}
-                            </View>
-
-                            <Text style={styles.outcomeEditorLabel}>RESPONDER</Text>
-                            <View style={styles.outcomeChipsWrap}>
-                              {RESPONDER_OPTIONS.map(opt => (
-                                <Pressable
-                                  key={opt.id}
-                                  onPress={() => setOutcomeDraftResponder(opt.id)}
-                                  style={[
-                                    styles.outcomeChip,
-                                    outcomeDraftResponder === opt.id && styles.outcomeChipActive,
-                                  ]}
-                                >
-                                  <Text
-                                    style={[
-                                      styles.outcomeChipText,
-                                      outcomeDraftResponder === opt.id &&
-                                        styles.outcomeChipTextActive,
-                                    ]}
-                                  >
-                                    {opt.label}
-                                  </Text>
-                                </Pressable>
-                              ))}
-                            </View>
-
                             <View style={styles.decisionRow}>
                               <Pressable
                                 onPress={() => setSettlingBetId(null)}
@@ -3615,7 +3070,7 @@ export default function BroadcastScreen() {
                                   pressed && styles.pressed,
                                 ]}
                               >
-                                <Text style={styles.approveBtnText}>Save Outcome</Text>
+                                <Text style={styles.approveBtnText}>Save</Text>
                               </Pressable>
                             </View>
                           </View>
@@ -3623,8 +3078,6 @@ export default function BroadcastScreen() {
                           <Pressable
                             onPress={() => {
                               setOutcomeDraftStage('met');
-                              setOutcomeDraftReason('trust');
-                              setOutcomeDraftResponder('human');
                               setSettlingBetId(bet.id);
                             }}
                             style={({ pressed }) => [
@@ -3632,7 +3085,7 @@ export default function BroadcastScreen() {
                               pressed && styles.pressed,
                             ]}
                           >
-                            <Text style={styles.recordOutcomeBtnText}>Record Outcome →</Text>
+                            <Text style={styles.recordOutcomeBtnText}>Update status</Text>
                           </Pressable>
                         )}
                       </View>
@@ -3641,18 +3094,15 @@ export default function BroadcastScreen() {
                 </View>
               )}
 
-              {/* Approved Materials Section */}
+              {/* Clean Guest reception Section */}
               <View style={styles.ledgerSectionHeader}>
-                <Text style={styles.ledgerSectionTitle}>
-                  Approved Materials ({approvedMaterials.filter(m => m.enabled).length}/
-                  {approvedMaterials.length})
-                </Text>
+                <Text style={styles.ledgerSectionTitle}>Guest reception</Text>
                 <Pressable
                   onPress={() => setAddingMaterial(prev => !prev)}
                   style={({ pressed }) => [styles.addSmallBtn, pressed && styles.pressed]}
                 >
                   <Plus color={Colors.inkPrimary} size={12.5} strokeWidth={2.2} />
-                  <Text style={styles.addSmallBtnText}>Add</Text>
+                  <Text style={styles.addSmallBtnText}>Add Q&amp;A</Text>
                 </Pressable>
               </View>
 
@@ -3661,14 +3111,14 @@ export default function BroadcastScreen() {
                   <TextInput
                     value={newMaterialTitle}
                     onChangeText={setNewMaterialTitle}
-                    placeholder="Material title (e.g. Customer Proof Note)"
+                    placeholder="Topic (e.g. What we're building)"
                     placeholderTextColor={Colors.inkTertiary}
                     style={styles.materialInput}
                   />
                   <TextInput
                     value={newMaterialContent}
                     onChangeText={setNewMaterialContent}
-                    placeholder="Approved text your Reception Twin is allowed to share…"
+                    placeholder="Answer your twin can share with invited guests…"
                     placeholderTextColor={Colors.inkTertiary}
                     multiline
                     style={[styles.materialInput, styles.materialInputMultiline]}
@@ -3690,56 +3140,117 @@ export default function BroadcastScreen() {
                         pressed && styles.pressed,
                       ]}
                     >
-                      <Text style={styles.approveBtnText}>Save Material</Text>
+                      <Text style={styles.approveBtnText}>Save</Text>
                     </Pressable>
                   </View>
                 </View>
               ) : null}
 
+              {/* Editable Shared Q&A */}
               <View style={styles.resultsCard}>
-                {approvedMaterials.map((mat, idx) => (
-                  <View
-                    key={mat.id}
-                    style={[styles.materialRow, idx > 0 && styles.personRowDivider]}
-                  >
-                    <View style={styles.materialRowTop}>
-                      <Text style={styles.materialRowTitle} numberOfLines={1}>
-                        {mat.title}
-                      </Text>
-                      <Pressable
-                        onPress={() => handleToggleApprovedMaterial(mat.id)}
-                        style={[
-                          styles.materialTogglePill,
-                          mat.enabled && styles.materialTogglePillOn,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.materialToggleText,
-                            mat.enabled && styles.materialToggleTextOn,
-                          ]}
-                        >
-                          {mat.enabled ? 'Allowed' : 'Paused'}
-                        </Text>
-                      </Pressable>
+                {approvedMaterials.map((mat, idx) => {
+                  const isEditingThis = editingMaterialId === mat.id;
+                  return (
+                    <View
+                      key={mat.id}
+                      style={[styles.materialRow, idx > 0 && styles.personRowDivider]}
+                    >
+                      {isEditingThis ? (
+                        <View style={styles.materialEditStack}>
+                          <TextInput
+                            value={editMaterialTitle}
+                            onChangeText={setEditMaterialTitle}
+                            placeholder="Topic"
+                            placeholderTextColor={Colors.inkTertiary}
+                            style={styles.materialInput}
+                          />
+                          <TextInput
+                            value={editMaterialContent}
+                            onChangeText={setEditMaterialContent}
+                            placeholder="Answer"
+                            placeholderTextColor={Colors.inkTertiary}
+                            multiline
+                            style={[styles.materialInput, styles.materialInputMultiline]}
+                          />
+                          <View style={styles.decisionRow}>
+                            <Pressable
+                              onPress={() => setEditingMaterialId(null)}
+                              style={({ pressed }) => [styles.passBtn, pressed && styles.pressed]}
+                            >
+                              <Text style={styles.passBtnText}>Cancel</Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={handleSaveEditedMaterial}
+                              disabled={!editMaterialTitle.trim() || !editMaterialContent.trim()}
+                              style={({ pressed }) => [
+                                styles.approveBtn,
+                                (!editMaterialTitle.trim() || !editMaterialContent.trim()) &&
+                                  styles.btnDisabled,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={styles.approveBtnText}>Save</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      ) : (
+                        <>
+                          <View style={styles.materialRowTop}>
+                            <Text style={styles.materialRowTitle} numberOfLines={1}>
+                              {mat.title}
+                            </Text>
+                            <View style={styles.materialRowActions}>
+                              <Pressable
+                                onPress={() => {
+                                  setEditingMaterialId(mat.id);
+                                  setEditMaterialTitle(mat.title);
+                                  setEditMaterialContent(mat.content);
+                                }}
+                                style={({ pressed }) => [
+                                  styles.materialEditLinkBtn,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Text style={styles.materialEditLinkText}>Edit</Text>
+                              </Pressable>
+                              <Pressable
+                                onPress={() => handleToggleApprovedMaterial(mat.id)}
+                                style={[
+                                  styles.materialTogglePill,
+                                  mat.enabled && styles.materialTogglePillOn,
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.materialToggleText,
+                                    mat.enabled && styles.materialToggleTextOn,
+                                  ]}
+                                >
+                                  {mat.enabled ? 'On' : 'Off'}
+                                </Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                          <Text style={styles.materialRowBody}>{mat.content}</Text>
+                        </>
+                      )}
                     </View>
-                    <Text style={styles.materialRowBody}>{mat.content}</Text>
-                  </View>
-                ))}
+                  );
+                })}
               </View>
 
-              {/* Active Reception Links + Revoke Kill-Switch */}
+              {/* Active Invite Links */}
               <View style={styles.ledgerSectionHeader}>
                 <Text style={styles.ledgerSectionTitle}>
-                  Reception Links ({activeReceptionLinksCount} active)
+                  Invite links ({activeReceptionLinksCount} active)
                 </Text>
               </View>
 
               {receptionLinks.length === 0 ? (
                 <View style={styles.emptyCard}>
                   <Text style={styles.emptyCardBody}>
-                    No invite-only Reception Links generated yet. Lock a bet on Precision Top 3 to
-                    issue a 1-person link with red-line guardrails.
+                    No invite links yet. Choose an approach on any of your top 3 to create a
+                    private 1-person page.
                   </Text>
                 </View>
               ) : (
@@ -3754,7 +3265,7 @@ export default function BroadcastScreen() {
                               {link.candidateName}
                             </Text>
                             <Text style={styles.personRoleText} numberOfLines={1}>
-                              {link.candidateOrg} · Escalations: {link.escalationsCount}
+                              {link.candidateOrg}
                             </Text>
                           </View>
                           <View
@@ -3769,7 +3280,7 @@ export default function BroadcastScreen() {
                                 isRevoked && styles.linkStatusTextRevoked,
                               ]}
                             >
-                              {isRevoked ? 'Revoked' : 'Active'}
+                              {isRevoked ? 'Off' : 'Active'}
                             </Text>
                           </View>
                         </View>
@@ -3791,7 +3302,7 @@ export default function BroadcastScreen() {
                               >
                                 <Copy color={Colors.inkPrimary} size={12.5} strokeWidth={2} />
                                 <Text style={styles.reachPillText}>
-                                  {copiedId === `ledger_link_${link.id}` ? 'Copied' : 'Copy Link'}
+                                  {copiedId === `ledger_link_${link.id}` ? 'Copied' : 'Copy link'}
                                 </Text>
                               </Pressable>
 
@@ -3803,12 +3314,12 @@ export default function BroadcastScreen() {
                                 ]}
                               >
                                 <Ban color={Colors.signalDanger} size={12.5} strokeWidth={2.1} />
-                                <Text style={styles.revokeKillBtnText}>Revoke Kill-Switch</Text>
+                                <Text style={styles.revokeKillBtnText}>Turn off</Text>
                               </Pressable>
                             </>
                           ) : (
                             <Text style={styles.revokedNoteText}>
-                              Link disabled · No longer answering questions
+                              Link turned off · No longer answering questions
                             </Text>
                           )}
                         </View>
@@ -3904,8 +3415,8 @@ export default function BroadcastScreen() {
                     </View>
                     <Text style={styles.emptyCardTitle}>Nothing waiting for you</Text>
                     <Text style={styles.emptyCardBody}>
-                      Run Precision Top 3 to rehearse fit privately. Candidates you haven&apos;t
-                      locked yet wait here for your decision.
+                      Find your top 3 to preview conversations privately. People you haven&apos;t
+                      chosen yet wait here.
                     </Text>
                     <Pressable
                       onPress={() => {
@@ -3919,7 +3430,7 @@ export default function BroadcastScreen() {
                     >
                       <Text style={styles.obsidianPillBtnText}>
                         {activeSearchQuery && visibleResults.length > 0
-                          ? 'Back to Precision Top 3'
+                          ? 'Back to top 3'
                           : 'Find someone to meet'}
                       </Text>
                       <ArrowRight color={Colors.ctaInk} size={14} strokeWidth={2.1} />
@@ -3928,7 +3439,6 @@ export default function BroadcastScreen() {
                 ) : (
                   <View style={styles.cardsStack}>
                     {waitingItems.map(({ candidate, preMatch }) => {
-                      const chem = chemistryBadgeStyle(preMatch.mutualFitScore);
                       const transcriptOpen = Boolean(expandedTranscriptKeys[candidate.key]);
                       const bullets =
                         preMatch.synergyBullets && preMatch.synergyBullets.length > 0
@@ -3961,26 +3471,11 @@ export default function BroadcastScreen() {
                                 {warmPlatformSignal(candidate)}
                               </Text>
                             </View>
-
-                            <View
-                              style={[
-                                styles.chemistryBadge,
-                                { backgroundColor: chem.bg, borderColor: chem.border },
-                              ]}
-                            >
-                              <Text style={[styles.chemistryScore, { color: chem.text }]}>
-                                {preMatch.mutualFitScore}
-                              </Text>
-                              <Text style={[styles.chemistryDenom, { color: chem.text }]}>
-                                /100
-                              </Text>
-                            </View>
                           </View>
 
                           <View style={styles.synergyPanel}>
                             <Text style={styles.chemistryEyebrow}>
-                              Internal Rehearsal brief · Best via{' '}
-                              {preMatch.recommendedChannel.toUpperCase()}
+                              Preview summary · Best via {preMatch.recommendedChannel.toUpperCase()}
                             </Text>
                             {bullets.slice(0, 3).map((b, idx) => (
                               <View key={`${candidate.key}_w${idx}`} style={styles.bulletRow}>
@@ -4003,9 +3498,7 @@ export default function BroadcastScreen() {
                             ]}
                           >
                             <Text style={styles.transcriptToggleText}>
-                              {transcriptOpen
-                                ? 'Hide rehearsal transcript'
-                                : `Read ${preMatch.turns.length}-round rehearsal`}
+                              {transcriptOpen ? 'Hide twin preview chat' : 'Read twin preview chat'}
                             </Text>
                             {transcriptOpen ? (
                               <ChevronUp color={Colors.inkSecondary} size={14} strokeWidth={2} />
@@ -4026,9 +3519,7 @@ export default function BroadcastScreen() {
                                       : styles.transcriptBubblePeer,
                                   ]}
                                 >
-                                  <Text style={styles.transcriptSpeaker}>
-                                    Round {turn.round} · {turn.speakerName}
-                                  </Text>
+                                  <Text style={styles.transcriptSpeaker}>{turn.speakerName}</Text>
                                   <Text style={styles.transcriptBody}>{turn.text}</Text>
                                 </View>
                               ))}
@@ -4040,7 +3531,7 @@ export default function BroadcastScreen() {
                               onPress={() => handlePassMatch(candidate, preMatch)}
                               style={({ pressed }) => [styles.passBtn, pressed && styles.pressed]}
                             >
-                              <Text style={styles.passBtnText}>Pass silently</Text>
+                              <Text style={styles.passBtnText}>Skip</Text>
                             </Pressable>
 
                             <Pressable
@@ -4050,7 +3541,7 @@ export default function BroadcastScreen() {
                                 pressed && styles.pressed,
                               ]}
                             >
-                              <Text style={styles.approveBtnText}>Approve warm intro →</Text>
+                              <Text style={styles.approveBtnText}>Approve intro →</Text>
                             </Pressable>
                           </View>
                         </View>
@@ -4068,8 +3559,8 @@ export default function BroadcastScreen() {
                     </View>
                     <Text style={styles.emptyCardTitle}>No warm intros yet</Text>
                     <Text style={styles.emptyCardBody}>
-                      Once you lock a bet or approve a match, your warm intro draft and 1-click
-                      Email, X DM, and Call handoffs live here.
+                      Once you choose an approach or approve an intro, your draft and 1-tap Email,
+                      X DM, and Call links live here.
                     </Text>
                     <Pressable
                       onPress={handleReturnHome}
@@ -4117,7 +3608,7 @@ export default function BroadcastScreen() {
                                   <Text style={styles.emeraldCueText}>
                                     {isSent
                                       ? `Sent · ${(decision.approvedChannel || 'direct').toUpperCase()}`
-                                      : 'Approved'}
+                                      : 'Ready'}
                                   </Text>
                                 </View>
                               </View>
@@ -4126,7 +3617,6 @@ export default function BroadcastScreen() {
                               </Text>
                               <Text style={styles.warmSignalText} numberOfLines={1}>
                                 {warmPlatformSignal(candidate)}
-                                {preMatch?.ok ? ` · ${preMatch.mutualFitScore}/100` : ''}
                               </Text>
                             </View>
                           </View>
@@ -4642,7 +4132,7 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
   },
   precisionTop3Btn: {
-    flex: 1,
+    width: '100%',
     height: 44,
     paddingHorizontal: 16,
     borderRadius: Radii.pill,
@@ -4751,7 +4241,7 @@ const styles = StyleSheet.create({
   },
   loungeHeader: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
@@ -5142,9 +4632,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   skeletonLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.55,
+    fontSize: 11.5,
+    fontWeight: '600',
     color: Colors.inkTertiary,
   },
   copyMiniBtn: {
@@ -6402,5 +5891,173 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '600',
     color: Colors.ctaInk,
+  },
+
+  /* Simplified Consumer UI Additions */
+  goalCardTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.25,
+    color: Colors.inkPrimary,
+  },
+  goalHeaderLinks: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  goalHeaderAction: {
+    paddingVertical: 2,
+    paddingHorizontal: 2,
+  },
+  goalHeaderActionText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  goalHeaderDot: {
+    fontSize: 12,
+    color: Colors.inkTertiary,
+  },
+  goalLinesStack: {
+    gap: 7,
+    paddingVertical: 4,
+  },
+  goalLineRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  goalLineLabel: {
+    width: 78,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+    lineHeight: 18,
+  },
+  goalLineValue: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18.5,
+    color: Colors.inkPrimary,
+    fontWeight: '500',
+  },
+  tipSentenceText: {
+    fontSize: 13.5,
+    lineHeight: 19.5,
+    fontWeight: '500',
+    color: Colors.inkPrimary,
+  },
+  tipTradeoffText: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: Colors.inkTertiary,
+  },
+  privatePrepLabel: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: Colors.inkSecondary,
+  },
+  loungeAvatarTab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingLeft: 6,
+    paddingRight: 12,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  tabAvatarCircle: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: Colors.surfaceActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  tabAvatarCircleActive: {
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+  },
+  tabAvatarInitials: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  tabAvatarInitialsActive: {
+    color: Colors.ctaInk,
+  },
+  whyPersonBox: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  whyPersonText: {
+    fontSize: 13,
+    lineHeight: 18.5,
+    color: Colors.inkSecondary,
+  },
+  whyPersonLead: {
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  approachTradeoffLine: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: Colors.inkTertiary,
+  },
+  previewTakeawayBox: {
+    padding: 12,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  viewPersonPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  viewPersonPillText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  trackerApproachBox: {
+    padding: 11,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 3,
+  },
+  trackerCheckinText: {
+    fontSize: 12,
+    color: Colors.inkTertiary,
+  },
+  materialEditStack: {
+    gap: 8,
+  },
+  materialRowActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  materialEditLinkBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+  },
+  materialEditLinkText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
   },
 });
