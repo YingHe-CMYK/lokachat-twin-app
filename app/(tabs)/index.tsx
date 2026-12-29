@@ -7,6 +7,7 @@ import {
   Keyboard,
   KeyboardAvoidingView,
   Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -16,6 +17,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
@@ -23,6 +25,7 @@ import {
   ArrowUp,
   Ban,
   BookOpen,
+  Brain,
   Check,
   ChevronDown,
   ChevronUp,
@@ -30,19 +33,27 @@ import {
   ExternalLink,
   KeyRound,
   Link2,
+  Lock,
   Mail,
   MessageSquare,
   Phone,
   Plus,
   RefreshCw,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react-native';
 import { Colors, Radii, Shadows } from '../../src/theme/tokens';
-import { LEGEND_PORTRAITS, matchLegendsForIdea } from '../../src/data/legends';
+import {
+  ALL_FEATURED_MINDS,
+  LEGEND_PORTRAITS,
+  LegendProfile,
+  matchLegendsForIdea,
+} from '../../src/data/legends';
 import { buildMailtoUrl } from '../../src/services/standaloneOutreach';
 import {
   HuntedCandidate,
@@ -84,7 +95,65 @@ import { RoundtableParticipant, useTwin } from '../../src/store/TwinContext';
 
 type ScreenViewMode = 'home' | 'results' | 'ledger' | 'intros';
 type IntrosSubTab = 'waiting' | 'connected';
-type LoungeDetailTab = 'playbooks' | 'rehearsal';
+type LoungeDetailTab = 'rehearsal' | 'playbooks';
+type ExpertTierFilter = 'all' | 'legend' | 'titan' | 'github_agent';
+
+const CUSTOM_TWIN_MEMORIES_KEY = '@lokachat/twin-custom-memories-v1';
+
+const HUNT_SCAN_CHANNELS: Array<{ id: string; label: string; detail: string }> = [
+  { id: 'x', label: 'X (Twitter)', detail: 'Scanning public founder & investor profiles' },
+  { id: 'linkedin', label: 'LinkedIn', detail: 'Checking roles, teams & domain overlap' },
+  { id: 'reddit', label: 'Reddit', detail: 'Reviewing active builder communities' },
+  { id: 'github', label: 'GitHub', detail: 'Verifying shipped repos & technical work' },
+  {
+    id: 'index',
+    label: '2,174 Founders & Twin screening',
+    detail: 'Shortlisting your top 3 matches',
+  },
+];
+
+function resolveScoreBreakdown(preMatch?: TwinPreMatchResult): {
+  overall: number;
+  verdictLabel: string;
+  items: Array<{ id: string; label: string; value: number }>;
+} | null {
+  if (!preMatch?.ok) return null;
+  const clamp = (v: number) => Math.max(1, Math.min(100, Math.round(v)));
+  const overall = clamp(preMatch.mutualFitScore || 82);
+  const ext = preMatch as unknown as {
+    scoreBreakdown?: {
+      domainFit?: number;
+      stageFit?: number;
+      stageAlignment?: number;
+      timing?: number;
+      dealUrgency?: number;
+      warmPath?: number;
+    };
+  };
+  const sb = ext.scoreBreakdown;
+  const dims = preMatch.dimensions;
+  const domainFit = clamp(sb?.domainFit ?? dims?.domainFit ?? overall + 2);
+  const stageFit = clamp(sb?.stageFit ?? sb?.stageAlignment ?? dims?.stageAlignment ?? overall - 2);
+  const timing = clamp(sb?.timing ?? dims?.dealUrgency ?? overall - 4);
+  const warmPath = clamp(sb?.warmPath ?? dims?.warmPath ?? overall + 1);
+  const verdictLabel =
+    preMatch.verdict === 'strong_match' || overall >= 84
+      ? 'Strong Match'
+      : preMatch.verdict === 'pass' || overall < 65
+        ? 'Low Match'
+        : 'Good Match';
+
+  return {
+    overall,
+    verdictLabel,
+    items: [
+      { id: 'domain', label: 'Domain Fit', value: domainFit },
+      { id: 'stage', label: 'Stage Fit', value: stageFit },
+      { id: 'timing', label: 'Timing', value: timing },
+      { id: 'warmPath', label: 'Warm Path', value: warmPath },
+    ],
+  };
+}
 
 const HOME_FOUNDER_AVATARS = [
   { id: 'altman', source: LEGEND_PORTRAITS.altman },
@@ -194,6 +263,9 @@ export default function BroadcastScreen() {
     byokConfig,
     authSession,
     apiOnline,
+    vaultIdentity,
+    vaultEvents,
+    rotateVaultKey,
     startDirectCall,
     recordSearchEvent,
   } = useTwin();
@@ -220,22 +292,36 @@ export default function BroadcastScreen() {
 
   // Infinite Multi-Platform Hunter state
   const [hunting, setHunting] = useState(false);
+  const [huntScanActive, setHuntScanActive] = useState(false);
+  const [huntScanStep, setHuntScanStep] = useState(0);
   const [expandingHunt, setExpandingHunt] = useState(false);
   const [huntPage, setHuntPage] = useState(1);
   const [hasMoreHunt, setHasMoreHunt] = useState(false);
   const [candidates, setCandidates] = useState<HuntedCandidate[]>([]);
   const [swarmReport, setSwarmReport] = useState<SwarmReport | null>(null);
   const [trialBatchLabel, setTrialBatchLabel] = useState<string | null>(null);
+  const scanTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Inline Expansion, Transcripts & Private Prep Focus
   const [expandedCandidateKey, setExpandedCandidateKey] = useState<string | null>(null);
   const [expandedTranscriptKeys, setExpandedTranscriptKeys] = useState<Record<string, boolean>>({});
+  const [guestPreviewOpenByKey, setGuestPreviewOpenByKey] = useState<Record<string, boolean>>({});
   const [highlightedMatchedKey, setHighlightedMatchedKey] = useState<string | null>(null);
   const [activeLoungeKey, setActiveLoungeKey] = useState<string | null>(null);
-  const [loungeDetailTab, setLoungeDetailTab] = useState<LoungeDetailTab>('playbooks');
+  const [loungeDetailTab, setLoungeDetailTab] = useState<LoungeDetailTab>('rehearsal');
   const [fullPoolExpanded, setFullPoolExpanded] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const userSelectedLoungeRef = useRef(false);
+
+  // Studio Capabilities Modals (46 Experts, Twin Memory, Nostr E2E)
+  const [expertsModalVisible, setExpertsModalVisible] = useState(false);
+  const [expertSearchDraft, setExpertSearchDraft] = useState('');
+  const [expertTierFilter, setExpertTierFilter] = useState<ExpertTierFilter>('all');
+  const [memoryModalVisible, setMemoryModalVisible] = useState(false);
+  const [customMemories, setCustomMemories] = useState<string[]>([]);
+  const [memoryDraft, setMemoryDraft] = useState('');
+  const [nostrModalVisible, setNostrModalVisible] = useState(false);
+  const [rotatingNostrKey, setRotatingNostrKey] = useState(false);
 
   // Silent Background Strategy Engine State (Fit x Path x Timing + Playbooks + Tracker)
   const [playbooksByKey, setPlaybooksByKey] = useState<
@@ -333,10 +419,33 @@ export default function BroadcastScreen() {
       })
       .catch(() => {});
 
+    AsyncStorage.getItem(CUSTOM_TWIN_MEMORIES_KEY)
+      .then(raw => {
+        if (!alive || !raw) return;
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            setCustomMemories(parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0));
+          }
+        } catch {
+          // ignore malformed custom memories
+        }
+      })
+      .catch(() => {});
+
     return () => {
       alive = false;
     };
   }, [inviterDisplayName, mind.currentGoal, mind.role]);
+
+  useEffect(() => {
+    return () => {
+      if (scanTimerRef.current) {
+        clearInterval(scanTimerRef.current);
+        scanTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Refresh Guessed Intent Card + 7 Axiom Interventions as user types on Home Canvas
   useEffect(() => {
@@ -370,7 +479,7 @@ export default function BroadcastScreen() {
 
   // Gentle pulse dot while scouting or rehearsing
   useEffect(() => {
-    if (!hunting && !batchPreMatching) {
+    if (!hunting && !huntScanActive && !batchPreMatching) {
       pulseAnim.setValue(1);
       return;
     }
@@ -392,7 +501,31 @@ export default function BroadcastScreen() {
     );
     loop.start();
     return () => loop.stop();
-  }, [batchPreMatching, hunting, pulseAnim]);
+  }, [batchPreMatching, huntScanActive, hunting, pulseAnim]);
+
+  const allTwinMemories = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    for (const item of [...customMemories, ...(mind.remembered || [])]) {
+      const clean = item.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push(clean);
+    }
+    return combined;
+  }, [customMemories, mind.remembered]);
+
+  const filteredExperts = useMemo(() => {
+    const q = expertSearchDraft.trim().toLowerCase();
+    return ALL_FEATURED_MINDS.filter(item => {
+      if (expertTierFilter !== 'all' && item.tier !== expertTierFilter) return false;
+      if (!q) return true;
+      const haystack = `${item.name} ${item.role} ${item.organization} ${item.domain} ${item.tagline}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [expertSearchDraft, expertTierFilter]);
 
   const activeIntentText = useMemo(
     () =>
@@ -666,13 +799,23 @@ export default function BroadcastScreen() {
       setTrialBatchLabel(options?.trialLabel ?? null);
       setViewMode('results');
       setHunting(true);
+      setHuntScanActive(true);
+      setHuntScanStep(0);
+      if (scanTimerRef.current) {
+        clearInterval(scanTimerRef.current);
+        scanTimerRef.current = null;
+      }
+      scanTimerRef.current = setInterval(() => {
+        setHuntScanStep(prev => (prev < HUNT_SCAN_CHANNELS.length - 1 ? prev + 1 : prev));
+      }, 420);
+      const scanStartedAt = Date.now();
       setExpandingHunt(false);
       setBatchPreMatching(false);
       setBatchProgress(null);
       setPreMatchingKeys({});
       setExpandedCandidateKey(null);
       setActiveLoungeKey(null);
-      setLoungeDetailTab('playbooks');
+      setLoungeDetailTab('rehearsal');
       setFullPoolExpanded(false);
       setRequiresApiKeyPrompt(false);
       setPreMatchBannerError(null);
@@ -697,6 +840,12 @@ export default function BroadcastScreen() {
           focusDimension: mind.focusDimension,
         });
 
+        const elapsed = Date.now() - scanStartedAt;
+        const minScanMs = 2250;
+        if (elapsed < minScanMs && intentSessionRef.current === sid) {
+          await new Promise(resolve => setTimeout(resolve, minScanMs - elapsed));
+        }
+
         if (intentSessionRef.current !== sid) return;
         huntedCandidates = res.candidates;
         setCandidates(res.candidates);
@@ -704,13 +853,19 @@ export default function BroadcastScreen() {
         setSwarmReport(res.swarmReport);
       } finally {
         if (intentSessionRef.current === sid) {
+          if (scanTimerRef.current) {
+            clearInterval(scanTimerRef.current);
+            scanTimerRef.current = null;
+          }
+          setHuntScanStep(HUNT_SCAN_CHANNELS.length);
+          setHuntScanActive(false);
           setHunting(false);
         }
       }
 
       if (intentSessionRef.current !== sid) return;
 
-      // Auto-launch Internal Rehearsal on Precision Top 3 immediately
+      // Auto-launch Twin Lounge 4-round chat on Precision Top 3 immediately
       const nonPassed = huntedCandidates.filter(
         c => persistedDecisionsRef.current[c.key]?.decisionStatus !== 'passed',
       );
@@ -737,7 +892,7 @@ export default function BroadcastScreen() {
             bias: mind.bias,
             tone: mind.tone,
             hypothesis: mind.hypothesis,
-            remembered: mind.remembered,
+            remembered: allTwinMemories,
           },
           candidates: top3,
           byokConfig,
@@ -808,13 +963,13 @@ export default function BroadcastScreen() {
       }
     },
     [
+      allTwinMemories,
       byokConfig,
       inviterDisplayName,
       mind.bias,
       mind.currentGoal,
       mind.focusDimension,
       mind.hypothesis,
-      mind.remembered,
       mind.role,
       mind.tone,
       recordSearchEvent,
@@ -922,12 +1077,15 @@ export default function BroadcastScreen() {
     runSearch(clean, clean);
   }, [followUpDraft, runSearch]);
 
-  const handleChipPress = useCallback((chip: { id: string; label: string; query: string }) => {
-    setHomeDraft(chip.label);
-    setAcceptedIntervention(null);
-    setCalibrationToast(`Updated goal for "${chip.label}"`);
-    setTimeout(() => setCalibrationToast(null), 1800);
-  }, []);
+  const handleChipPress = useCallback(
+    (chip: { id: string; label: string; query: string }) => {
+      setHomeDraft(chip.label);
+      setAcceptedIntervention(null);
+      setFollowUpDraft('');
+      runSearch(chip.label, chip.query, { pageSize: 8, trialLabel: null });
+    },
+    [runSearch],
+  );
 
   const handleReturnHome = useCallback(() => {
     Keyboard.dismiss();
@@ -1036,7 +1194,7 @@ export default function BroadcastScreen() {
             bias: mind.bias,
             tone: mind.tone,
             hypothesis: mind.hypothesis,
-            remembered: mind.remembered,
+            remembered: allTwinMemories,
           },
           candidate,
           byokConfig,
@@ -1085,12 +1243,12 @@ export default function BroadcastScreen() {
     },
     [
       activeIntentText,
+      allTwinMemories,
       byokConfig,
       inviterDisplayName,
       mind.bias,
       mind.currentGoal,
       mind.hypothesis,
-      mind.remembered,
       mind.role,
       mind.tone,
       preMatchingKeys,
@@ -1131,7 +1289,7 @@ export default function BroadcastScreen() {
           bias: mind.bias,
           tone: mind.tone,
           hypothesis: mind.hypothesis,
-          remembered: mind.remembered,
+          remembered: allTwinMemories,
         },
         candidates: targets,
         byokConfig,
@@ -1181,13 +1339,13 @@ export default function BroadcastScreen() {
     }
   }, [
     activeIntentText,
+    allTwinMemories,
     batchPreMatching,
     byokConfig,
     inviterDisplayName,
     mind.bias,
     mind.currentGoal,
     mind.hypothesis,
-    mind.remembered,
     mind.role,
     mind.tone,
     twinName,
@@ -1196,19 +1354,21 @@ export default function BroadcastScreen() {
   ]);
 
   const handlePassMatch = useCallback(
-    async (candidate: HuntedCandidate, preMatch: TwinPreMatchResult) => {
+    async (candidate: HuntedCandidate, preMatch?: TwinPreMatchResult) => {
       const saved = await savePreChatDecisionMobile(
-        preMatch.sessionId || '',
+        preMatch?.sessionId || '',
         candidate.key,
         'passed',
         undefined,
         { candidate, preMatch },
       );
       setPersistedDecisions(prev => ({ ...prev, [candidate.key]: saved.record }));
-      setPreMatchesByKey(prev => ({
-        ...prev,
-        [candidate.key]: { ...preMatch, decisionStatus: 'passed' },
-      }));
+      if (preMatch) {
+        setPreMatchesByKey(prev => ({
+          ...prev,
+          [candidate.key]: { ...preMatch, decisionStatus: 'passed' },
+        }));
+      }
       setExpandedCandidateKey(prev => (prev === candidate.key ? null : prev));
       setActiveLoungeKey(prev => {
         if (prev !== candidate.key) return prev;
@@ -1217,6 +1377,34 @@ export default function BroadcastScreen() {
       });
     },
     [visibleResults],
+  );
+
+  const handleMarkCandidateAgreed = useCallback(
+    async (candidate: HuntedCandidate, preMatch?: TwinPreMatchResult) => {
+      const existing = persistedDecisionsRef.current[candidate.key];
+      const channel = existing?.approvedChannel || toApprovedChannel(preMatch?.recommendedChannel);
+      const saved = await savePreChatDecisionMobile(
+        preMatch?.sessionId || existing?.sessionId || '',
+        candidate.key,
+        'connected',
+        channel,
+        { candidate, preMatch },
+      );
+      setPersistedDecisions(prev => ({ ...prev, [candidate.key]: saved.record }));
+      if (preMatch) {
+        setPreMatchesByKey(prev => ({
+          ...prev,
+          [candidate.key]: {
+            ...preMatch,
+            decisionStatus: 'connected',
+            approvedChannel: channel,
+            outreachSentAt: saved.record.outreachSentAt,
+          },
+        }));
+      }
+      setHighlightedMatchedKey(candidate.key);
+    },
+    [],
   );
 
   const handleApproveMatch = useCallback(
@@ -1436,7 +1624,7 @@ export default function BroadcastScreen() {
   const handleOpenReachChannel = useCallback(
     async (
       person: HuntedCandidate,
-      channel: 'email' | 'x' | 'linkedin' | 'share',
+      channel: 'email' | 'x' | 'linkedin' | 'github' | 'share',
       markConnected = false,
     ) => {
       const pm = preMatchesByKey[person.key];
@@ -1489,6 +1677,15 @@ export default function BroadcastScreen() {
         const target =
           person.linkedinUrl ||
           `https://www.google.com/search?q=${encodeURIComponent(`site:linkedin.com/in ${person.name} ${person.organization}`)}`;
+        Linking.openURL(target).catch(() => {});
+        return;
+      }
+
+      if (channel === 'github') {
+        await copyTextBestEffort(copy.xDm);
+        const target =
+          person.githubUrl ||
+          `https://github.com/search?q=${encodeURIComponent(person.handle || person.name)}&type=users`;
         Linking.openURL(target).catch(() => {});
         return;
       }
@@ -1564,6 +1761,166 @@ export default function BroadcastScreen() {
     [activeIntentText, activeSearchQuery, startDirectCall],
   );
 
+  // Unified Voice Room launcher (with optional candidate or top experts for current goal)
+  const handleJoinVoiceRoom = useCallback(
+    async (person?: HuntedCandidate) => {
+      if (person) {
+        await handleStartCall(person);
+        return;
+      }
+      const topic = homeDraft.trim() || activeIntentText;
+      const matchedLegends = matchLegendsForIdea(
+        {
+          id: 'studio-voice',
+          title: topic,
+          query: activeSearchQuery || topic,
+          category: 'Creation',
+        },
+        2,
+        0,
+      );
+      const legendParticipants: RoundtableParticipant[] = matchedLegends.map(leg => ({
+        id: leg.id,
+        name: leg.name,
+        initials: leg.initials,
+        role: leg.role,
+        organization: leg.organization,
+        kind: 'legend',
+        voicePitch: leg.voicePitch,
+        voiceRate: leg.voiceRate,
+        voiceLangHint: leg.voiceLangHint,
+        agentSourceKind: leg.agentSourceKind,
+        upstreamSkillUrl: leg.upstreamSkillUrl,
+        hfModelId: leg.hfModelId,
+      }));
+      const lead = matchedLegends[0];
+      await startDirectCall({
+        peerName: lead ? lead.name : `${twinName} Studio`,
+        peerRole: 'Voice Roundtable',
+        peerOrg: lead ? lead.organization : 'LokaChat Studio',
+        topic,
+        ideaSubtitle: topic,
+        query: activeSearchQuery || topic,
+        category: 'Creation',
+        mode: 'legends',
+        participants: legendParticipants,
+        legendsBackup: legendParticipants,
+        suggestedQuestions: [
+          lead?.askFirst || `Who are the 3 highest-signal people to meet for "${topic}"?`,
+          `How should I frame the first 3-sentence warm intro for "${topic}"?`,
+        ],
+      });
+    },
+    [activeIntentText, activeSearchQuery, handleStartCall, homeDraft, startDirectCall, twinName],
+  );
+
+  const handleJoinVoiceRoomWithExpert = useCallback(
+    async (expert: LegendProfile) => {
+      setExpertsModalVisible(false);
+      const topic = homeDraft.trim() || activeIntentText;
+      const peerList = matchLegendsForIdea(
+        {
+          id: `expert-${expert.id}`,
+          title: topic,
+          query: topic,
+          category: 'Creation',
+        },
+        3,
+        0,
+      ).filter(l => l.id !== expert.id);
+      const primaryParticipant: RoundtableParticipant = {
+        id: expert.id,
+        name: expert.name,
+        initials: expert.initials,
+        role: expert.role,
+        organization: expert.organization,
+        kind: 'legend',
+        voicePitch: expert.voicePitch,
+        voiceRate: expert.voiceRate,
+        voiceLangHint: expert.voiceLangHint,
+        agentSourceKind: expert.agentSourceKind,
+        upstreamSkillUrl: expert.upstreamSkillUrl,
+        hfModelId: expert.hfModelId,
+      };
+      const coHost = peerList[0];
+      const participants: RoundtableParticipant[] = [
+        primaryParticipant,
+        ...(coHost
+          ? [
+              {
+                id: coHost.id,
+                name: coHost.name,
+                initials: coHost.initials,
+                role: coHost.role,
+                organization: coHost.organization,
+                kind: 'legend' as const,
+                voicePitch: coHost.voicePitch,
+                voiceRate: coHost.voiceRate,
+                voiceLangHint: coHost.voiceLangHint,
+                agentSourceKind: coHost.agentSourceKind,
+                upstreamSkillUrl: coHost.upstreamSkillUrl,
+                hfModelId: coHost.hfModelId,
+              },
+            ]
+          : []),
+      ];
+
+      await startDirectCall({
+        peerName: expert.name,
+        peerRole: expert.role,
+        peerOrg: expert.organization,
+        topic,
+        ideaSubtitle: `${expert.domain} · ${topic}`,
+        query: topic,
+        category: 'Creation',
+        mode: 'legends',
+        participants,
+        legendsBackup: participants,
+        suggestedQuestions: [
+          expert.askFirst,
+          `From your lens (${expert.openingLens}), who should I meet next for "${topic}"?`,
+        ],
+      });
+    },
+    [activeIntentText, homeDraft, startDirectCall],
+  );
+
+  const handleAddTwinMemory = useCallback(async () => {
+    const clean = memoryDraft.trim();
+    if (!clean) return;
+    const next = [clean, ...customMemories.filter(m => m.toLowerCase() !== clean.toLowerCase())].slice(0, 24);
+    setCustomMemories(next);
+    setMemoryDraft('');
+    try {
+      await AsyncStorage.setItem(CUSTOM_TWIN_MEMORIES_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage error
+    }
+  }, [customMemories, memoryDraft]);
+
+  const handleRemoveCustomMemory = useCallback(
+    async (memoryText: string) => {
+      const next = customMemories.filter(m => m !== memoryText);
+      setCustomMemories(next);
+      try {
+        await AsyncStorage.setItem(CUSTOM_TWIN_MEMORIES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage error
+      }
+    },
+    [customMemories],
+  );
+
+  const handleRotateNostrKey = useCallback(async () => {
+    if (rotatingNostrKey) return;
+    setRotatingNostrKey(true);
+    try {
+      await rotateVaultKey();
+    } finally {
+      setRotatingNostrKey(false);
+    }
+  }, [rotateVaultKey, rotatingNostrKey]);
+
   const renderApiKeyPromptCard = (compact = false) => (
     <View style={[styles.apiPromptCard, compact && styles.apiPromptCardCompact]}>
       <View style={styles.apiPromptHeader}>
@@ -1624,6 +1981,19 @@ export default function BroadcastScreen() {
 
           <View style={styles.headerRight}>
             <Pressable
+              onPress={() =>
+                handleJoinVoiceRoom(
+                  viewMode === 'results' ? activeLoungeCandidate || undefined : undefined,
+                )
+              }
+              style={({ pressed }) => [styles.headerActionPill, pressed && styles.pressed]}
+              accessibilityLabel="Open Voice Room"
+            >
+              <Phone color={Colors.inkSecondary} size={12} strokeWidth={2.1} />
+              <Text style={styles.headerActionPillText}>Voice</Text>
+            </Pressable>
+
+            <Pressable
               onPress={handleToggleLedger}
               style={({ pressed }) => [
                 styles.headerActionPill,
@@ -1634,7 +2004,7 @@ export default function BroadcastScreen() {
             >
               <BookOpen
                 color={viewMode === 'ledger' ? Colors.ctaInk : Colors.inkSecondary}
-                size={12.5}
+                size={12}
                 strokeWidth={2}
               />
               <Text
@@ -1742,10 +2112,10 @@ export default function BroadcastScreen() {
                   ) : null}
                   <Pressable
                     onPress={handleHomeSubmit}
-                    style={({ pressed }) => [styles.sendCircleBtn, pressed && styles.pressed]}
+                    style={({ pressed }) => [styles.homeFindBtn, pressed && styles.pressed]}
                     accessibilityLabel="Find top 3"
                   >
-                    <ArrowUp color={Colors.ctaInk} size={16} strokeWidth={2.3} />
+                    <Text style={styles.homeFindBtnText}>Find →</Text>
                   </Pressable>
                 </View>
 
@@ -1841,6 +2211,49 @@ export default function BroadcastScreen() {
                     </Pressable>
                   </View>
                 ) : null}
+
+                {/* Compact Studio Capabilities Quick Bar (Voice Room · 46 Experts · Twin Memory · Nostr E2E) */}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.studioQuickBar}
+                >
+                  <Pressable
+                    onPress={() => handleJoinVoiceRoom()}
+                    style={({ pressed }) => [styles.studioCapPill, pressed && styles.pressed]}
+                    accessibilityLabel="Open Voice Room"
+                  >
+                    <Phone color={Colors.inkPrimary} size={12.5} strokeWidth={2} />
+                    <Text style={styles.studioCapPillText}>Voice Room</Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => setExpertsModalVisible(true)}
+                    style={({ pressed }) => [styles.studioCapPill, pressed && styles.pressed]}
+                    accessibilityLabel="Browse 46 Experts and AI Agents"
+                  >
+                    <Users color={Colors.inkPrimary} size={12.5} strokeWidth={2} />
+                    <Text style={styles.studioCapPillText}>46 Experts</Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => setMemoryModalVisible(true)}
+                    style={({ pressed }) => [styles.studioCapPill, pressed && styles.pressed]}
+                    accessibilityLabel="Open Twin Memory"
+                  >
+                    <Brain color={Colors.inkPrimary} size={12.5} strokeWidth={2} />
+                    <Text style={styles.studioCapPillText}>Twin Memory</Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => setNostrModalVisible(true)}
+                    style={({ pressed }) => [styles.studioCapPill, pressed && styles.pressed]}
+                    accessibilityLabel="Inspect Nostr E2E encryption"
+                  >
+                    <Lock color={Colors.signalLive} size={12.5} strokeWidth={2} />
+                    <Text style={styles.studioCapPillText}>Nostr E2E</Text>
+                  </Pressable>
+                </ScrollView>
 
                 {/* Single Quiet Tip Card */}
                 {currentIntervention ? (
@@ -1953,55 +2366,162 @@ export default function BroadcastScreen() {
                   </View>
                 </View>
 
-                {/* Quiet Provenance Row */}
-                <View style={styles.provenanceRow}>
-                  <View style={styles.provenanceLeft}>
-                    <Animated.View
-                      style={[
-                        styles.provenanceDot,
-                        (hunting || batchPreMatching) && styles.provenanceDotLive,
-                        { opacity: pulseAnim },
-                      ]}
-                    />
-                    <Text style={styles.provenanceText} numberOfLines={1}>
-                      {hunting
-                        ? `${twinName} finding your top 3…`
-                        : searchedNonZeroPlatforms.length > 0
-                          ? `Searched ${searchedNonZeroPlatforms.map(p => p.label).join(' · ')}`
-                          : 'Searched open web'}
-                    </Text>
-                  </View>
+                {/* =================================================================
+                    WARM GRAY 5-CHANNEL SCAN CARD — AUTO-UNMOUNTS WHEN MATCHING FINISHES
+                   ================================================================= */}
+                {huntScanActive ? (
+                  <View style={styles.huntScanCard}>
+                    <View style={styles.huntScanHeader}>
+                      <View style={styles.huntScanTitleRow}>
+                        <Animated.View
+                          style={[styles.huntScanPulseDot, { opacity: pulseAnim }]}
+                        />
+                        <Text style={styles.huntScanTitle}>
+                          {twinName} is scanning 5 networks…
+                        </Text>
+                      </View>
+                      <View style={styles.huntScanCounterPill}>
+                        <Text style={styles.huntScanCounterText}>
+                          {Math.min(huntScanStep + 1, HUNT_SCAN_CHANNELS.length)} /{' '}
+                          {HUNT_SCAN_CHANNELS.length}
+                        </Text>
+                      </View>
+                    </View>
 
-                  {!hunting && visibleResults.length > 0 && unscreenedResults.length > 0 ? (
-                    <Pressable
-                      onPress={handleAutoPreScreenTop4}
-                      disabled={batchPreMatching}
-                      style={({ pressed }) => [
-                        styles.preScreenLink,
-                        batchPreMatching && styles.btnDisabled,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      {batchPreMatching ? (
-                        <ActivityIndicator size="small" color={Colors.signalLive} />
-                      ) : (
-                        <Sparkles color={Colors.signalLive} size={12.5} strokeWidth={2.1} />
-                      )}
-                      <Text style={styles.preScreenLinkText}>
-                        {batchPreMatching && batchProgress
-                          ? `Previewing ${batchProgress.done}/${batchProgress.total}…`
-                          : 'Preview more'}
-                      </Text>
-                    </Pressable>
-                  ) : batchPreMatching && batchProgress ? (
-                    <View style={styles.preScreenLink}>
-                      <ActivityIndicator size="small" color={Colors.signalLive} />
-                      <Text style={styles.preScreenLinkText}>
-                        Previewing {batchProgress.done}/${batchProgress.total}…
+                    <View style={styles.huntScanList}>
+                      {HUNT_SCAN_CHANNELS.map((ch, idx) => {
+                        const isDone = idx < huntScanStep;
+                        const isActive = idx === huntScanStep;
+                        return (
+                          <View
+                            key={ch.id}
+                            style={[
+                              styles.huntScanRow,
+                              isActive && styles.huntScanRowActive,
+                            ]}
+                          >
+                            <View style={styles.huntScanRowLeft}>
+                              {isDone ? (
+                                <View style={styles.huntScanDoneDot}>
+                                  <Check color="#6B6A65" size={9.5} strokeWidth={2.7} />
+                                </View>
+                              ) : isActive ? (
+                                <Animated.View
+                                  style={[
+                                    styles.huntScanActiveDot,
+                                    { opacity: pulseAnim },
+                                  ]}
+                                />
+                              ) : (
+                                <View style={styles.huntScanPendingDot} />
+                              )}
+                              <View style={styles.flex1}>
+                                <Text
+                                  style={[
+                                    styles.huntScanChannelLabel,
+                                    isActive && styles.huntScanChannelLabelActive,
+                                    isDone && styles.huntScanChannelLabelDone,
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {ch.label}
+                                </Text>
+                                {isActive ? (
+                                  <Text style={styles.huntScanChannelDetail} numberOfLines={1}>
+                                    {ch.detail}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            </View>
+
+                            <View
+                              style={[
+                                styles.huntScanTag,
+                                isDone && styles.huntScanTagDone,
+                                isActive && styles.huntScanTagActive,
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.huntScanTagText,
+                                  isActive && styles.huntScanTagTextActive,
+                                ]}
+                              >
+                                {isDone ? 'Done' : isActive ? 'Scanning' : 'Queued'}
+                              </Text>
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+
+                    <View style={styles.huntScanProgressTrack}>
+                      <View
+                        style={[
+                          styles.huntScanProgressFill,
+                          {
+                            width: `${Math.min(
+                              100,
+                              Math.round(((huntScanStep + 1) / HUNT_SCAN_CHANNELS.length) * 100),
+                            )}%`,
+                          },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                ) : null}
+
+                {/* Quiet Provenance Row (shown cleanly once scan finishes) */}
+                {!huntScanActive ? (
+                  <View style={styles.provenanceRow}>
+                    <View style={styles.provenanceLeft}>
+                      <Animated.View
+                        style={[
+                          styles.provenanceDot,
+                          (hunting || batchPreMatching) && styles.provenanceDotLive,
+                          { opacity: pulseAnim },
+                        ]}
+                      />
+                      <Text style={styles.provenanceText} numberOfLines={1}>
+                        {hunting
+                          ? `${twinName} finding your top 3…`
+                          : searchedNonZeroPlatforms.length > 0
+                            ? `Searched ${searchedNonZeroPlatforms.map(p => p.label).join(' · ')}`
+                            : 'Searched open web'}
                       </Text>
                     </View>
-                  ) : null}
-                </View>
+
+                    {!hunting && visibleResults.length > 0 && unscreenedResults.length > 0 ? (
+                      <Pressable
+                        onPress={handleAutoPreScreenTop4}
+                        disabled={batchPreMatching}
+                        style={({ pressed }) => [
+                          styles.preScreenLink,
+                          batchPreMatching && styles.btnDisabled,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        {batchPreMatching ? (
+                          <ActivityIndicator size="small" color={Colors.signalLive} />
+                        ) : (
+                          <Sparkles color={Colors.signalLive} size={12.5} strokeWidth={2.1} />
+                        )}
+                        <Text style={styles.preScreenLinkText}>
+                          {batchPreMatching && batchProgress
+                            ? `Previewing ${batchProgress.done}/${batchProgress.total}…`
+                            : 'Preview more'}
+                        </Text>
+                      </Pressable>
+                    ) : batchPreMatching && batchProgress ? (
+                      <View style={styles.preScreenLink}>
+                        <ActivityIndicator size="small" color={Colors.signalLive} />
+                        <Text style={styles.preScreenLinkText}>
+                          Previewing {batchProgress.done}/${batchProgress.total}…
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
 
                 {preMatchBannerError ? (
                   <View style={styles.errorBanner}>
@@ -2012,9 +2532,9 @@ export default function BroadcastScreen() {
                 {requiresApiKeyPrompt ? renderApiKeyPromptCard(true) : null}
 
                 {/* =================================================================
-                    HERO TOP 3 CARD (Ways to reach out | Twin preview chat)
+                    HERO TOP 3 CARD (Twin Lounge default | Ways to reach out)
                    ================================================================= */}
-                {!hunting && activeLoungeCandidate ? (() => {
+                {!hunting && !huntScanActive && activeLoungeCandidate ? (() => {
                   const loungeFirst =
                     activeLoungeCandidate.name.split(/\s+/)[0] || activeLoungeCandidate.name;
                   const loungePm = activeLoungePreMatch;
@@ -2024,14 +2544,24 @@ export default function BroadcastScreen() {
                   const loungeDecision = getDecisionStatus(activeLoungeCandidate.key);
                   const loungeApproved = loungeDecision === 'approved';
                   const loungeConnected = loungeDecision === 'connected';
-                  const loungeUnlocked =
-                    loungeApproved || loungeConnected || Boolean(activeLoungeLockedBet);
+                  const loungeWaitingOnThem =
+                    (loungeApproved || Boolean(activeLoungeLockedBet)) && !loungeConnected;
                   const loungeCopy = buildReachCopy(activeLoungeCandidate, loungePm);
                   const isLiveLlm = loungePm?.engineMode === 'live_llm';
                   const fpt = activeLoungeStrategy?.fitPathTiming;
+                  const scoreBreakdown = resolveScoreBreakdown(loungePm);
+                  const hasActiveInviteLink = Boolean(
+                    activeLoungeReceptionLink && activeLoungeReceptionLink.status === 'active',
+                  );
+                  const guestPreviewOpen = Boolean(
+                    guestPreviewOpenByKey[activeLoungeCandidate.key],
+                  );
                   const activeLinkAnswer = activeLoungeReceptionLink
                     ? testAskAnswersByLinkId[activeLoungeReceptionLink.id]
                     : undefined;
+                  const step1Done = loungeWaitingOnThem || loungeConnected;
+                  const step2Done = loungeConnected;
+                  const step3Done = loungeConnected;
 
                   return (
                     <View style={styles.loungeCard}>
@@ -2045,28 +2575,42 @@ export default function BroadcastScreen() {
                             ]}
                           />
                           <Text style={styles.privatePrepLabel}>
-                            Private prep · Only visible to you
+                            Virtual Twin Lounge · Private preview
                           </Text>
                         </View>
 
-                        {isLiveLlm ? (
-                          <View style={styles.liveAiBadge}>
-                            <Sparkles color={Colors.signalLive} size={11} strokeWidth={2.2} />
-                            <Text style={styles.liveAiBadgeText}>Live AI</Text>
-                          </View>
-                        ) : (
+                        <View style={styles.loungeHeaderActions}>
                           <Pressable
-                            onPress={() => router.push('/(tabs)/brain')}
+                            onPress={() => handleJoinVoiceRoom(activeLoungeCandidate)}
                             style={({ pressed }) => [
                               styles.groundedBadge,
                               pressed && styles.pressed,
                             ]}
-                            accessibilityLabel="Add AI key for live LLM"
+                            accessibilityLabel={`Start Voice Room with ${loungeFirst}`}
                           >
-                            <KeyRound color={Colors.inkSecondary} size={10.5} strokeWidth={2} />
-                            <Text style={styles.groundedBadgeText}>Add Key</Text>
+                            <Phone color={Colors.inkPrimary} size={10.5} strokeWidth={2.1} />
+                            <Text style={styles.groundedBadgeText}>Voice</Text>
                           </Pressable>
-                        )}
+
+                          {isLiveLlm ? (
+                            <View style={styles.liveAiBadge}>
+                              <Sparkles color={Colors.signalLive} size={11} strokeWidth={2.2} />
+                              <Text style={styles.liveAiBadgeText}>Live AI</Text>
+                            </View>
+                          ) : (
+                            <Pressable
+                              onPress={() => router.push('/(tabs)/brain')}
+                              style={({ pressed }) => [
+                                styles.groundedBadge,
+                                pressed && styles.pressed,
+                              ]}
+                              accessibilityLabel="Add AI key for live LLM"
+                            >
+                              <KeyRound color={Colors.inkSecondary} size={10.5} strokeWidth={2} />
+                              <Text style={styles.groundedBadgeText}>Add Key</Text>
+                            </Pressable>
+                          )}
+                        </View>
                       </View>
 
                       {/* Clean Top 3 Avatar Tabs */}
@@ -2081,10 +2625,11 @@ export default function BroadcastScreen() {
                             const tabPm = preMatchesByKey[tabCand.key];
                             const tabLoading = Boolean(preMatchingKeys[tabCand.key]);
                             const tabFirst = tabCand.name.split(/\s+/)[0] || tabCand.name;
+                            const tabStatus = getDecisionStatus(tabCand.key);
                             const tabChosen =
                               ledgerBets.some(b => b.candidateKey === tabCand.key) ||
-                              getDecisionStatus(tabCand.key) === 'approved' ||
-                              getDecisionStatus(tabCand.key) === 'connected';
+                              tabStatus === 'approved' ||
+                              tabStatus === 'connected';
                             return (
                               <Pressable
                                 key={tabCand.key}
@@ -2133,6 +2678,16 @@ export default function BroadcastScreen() {
                                 >
                                   {tabFirst}
                                 </Text>
+                                {tabPm?.ok ? (
+                                  <Text
+                                    style={[
+                                      styles.tabMiniScore,
+                                      isActive && styles.tabMiniScoreActive,
+                                    ]}
+                                  >
+                                    {Math.round(tabPm.mutualFitScore)}
+                                  </Text>
+                                ) : null}
                                 {tabChosen ? (
                                   <Check
                                     color={isActive ? Colors.ctaInk : Colors.signalLive}
@@ -2155,8 +2710,26 @@ export default function BroadcastScreen() {
                         </Text>
                       </View>
 
-                      {/* Simple Segmented Toggle: Ways to reach out | Twin preview chat */}
+                      {/* Simple Segmented Toggle: Twin Lounge (Default Left) | Ways to reach out (Right) */}
                       <View style={styles.modeSegmentWrap}>
+                        <Pressable
+                          onPress={() => setLoungeDetailTab('rehearsal')}
+                          style={({ pressed }) => [
+                            styles.modeSegmentBtn,
+                            loungeDetailTab === 'rehearsal' && styles.modeSegmentBtnActive,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.modeSegmentText,
+                              loungeDetailTab === 'rehearsal' && styles.modeSegmentTextActive,
+                            ]}
+                          >
+                            Twin Lounge
+                          </Text>
+                        </Pressable>
+
                         <Pressable
                           onPress={() => setLoungeDetailTab('playbooks')}
                           style={({ pressed }) => [
@@ -2174,28 +2747,116 @@ export default function BroadcastScreen() {
                             Ways to reach out
                           </Text>
                         </Pressable>
-
-                        <Pressable
-                          onPress={() => setLoungeDetailTab('rehearsal')}
-                          style={({ pressed }) => [
-                            styles.modeSegmentBtn,
-                            loungeDetailTab === 'rehearsal' && styles.modeSegmentBtnActive,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.modeSegmentText,
-                              loungeDetailTab === 'rehearsal' && styles.modeSegmentTextActive,
-                            ]}
-                          >
-                            Twin preview chat
-                          </Text>
-                        </Pressable>
                       </View>
 
-                      {/* TAB 1: WAYS TO REACH OUT */}
-                      {loungeDetailTab === 'playbooks' ? (
+                      {/* TAB 1 (DEFAULT): TWIN LOUNGE — 100-PT SCORE + 4-ROUND CHAT + KEY TAKEAWAY */}
+                      {loungeDetailTab === 'rehearsal' ? (
+                        <View style={styles.loungeChatSection}>
+                          {loungeLoading && !loungePm?.ok ? (
+                            <View style={styles.loungeChatLoading}>
+                              <ActivityIndicator size="small" color={Colors.signalLive} />
+                              <Text style={styles.loungeChatLoadingText}>
+                                {twinName} and {loungeFirst}&apos;s Twin are running a 4-round chat…
+                              </Text>
+                            </View>
+                          ) : loungePm?.ok ? (
+                            <>
+                              {/* Consumer 100-Point Score Card + 4 Sleek Dimension Bars */}
+                              {scoreBreakdown ? (
+                                <View style={styles.scoreCard}>
+                                  <View style={styles.scoreCardHeader}>
+                                    <View style={styles.scoreHeadlineRow}>
+                                      <Text style={styles.scorePrimaryNum}>
+                                        {scoreBreakdown.overall}
+                                      </Text>
+                                      <Text style={styles.scoreOutOf}>/ 100</Text>
+                                      <View style={styles.scoreVerdictPill}>
+                                        <Text style={styles.scoreVerdictText}>
+                                          {scoreBreakdown.verdictLabel}
+                                        </Text>
+                                      </View>
+                                    </View>
+                                    <Text style={styles.scoreSubCaption}>4-round twin score</Text>
+                                  </View>
+
+                                  <View style={styles.scoreBarsStack}>
+                                    {scoreBreakdown.items.map(dim => (
+                                      <View key={dim.id} style={styles.scoreBarRow}>
+                                        <Text style={styles.scoreBarLabel}>{dim.label}</Text>
+                                        <View style={styles.scoreBarTrack}>
+                                          <View
+                                            style={[
+                                              styles.scoreBarFill,
+                                              dim.value >= 84 && styles.scoreBarFillStrong,
+                                              { width: `${dim.value}%` },
+                                            ]}
+                                          />
+                                        </View>
+                                        <Text style={styles.scoreBarValue}>{dim.value}</Text>
+                                      </View>
+                                    ))}
+                                  </View>
+                                </View>
+                              ) : null}
+
+                              {/* 4-Round Twin-to-Twin Deep Chat Bubbles */}
+                              <View style={styles.loungeBubblesList}>
+                                {loungePm.turns.slice(0, 4).map(turn => {
+                                  const isMine = turn.speaker === 'my_twin';
+                                  return (
+                                    <View
+                                      key={`${activeLoungeCandidate.key}_lounge_r${turn.round}`}
+                                      style={[
+                                        styles.loungeBubble,
+                                        isMine ? styles.loungeBubbleMine : styles.loungeBubblePeer,
+                                      ]}
+                                    >
+                                      <View style={styles.loungeBubbleMetaRow}>
+                                        <Text
+                                          style={[
+                                            styles.loungeBubbleSpeaker,
+                                            !isMine && styles.loungeBubbleSpeakerPeer,
+                                          ]}
+                                        >
+                                          {isMine ? twinName : `${loungeFirst}'s Twin`}
+                                        </Text>
+                                        <Text style={styles.loungeRoundTag}>
+                                          Round {turn.round}
+                                        </Text>
+                                      </View>
+                                      <Text style={styles.loungeBubbleText}>{turn.text}</Text>
+                                    </View>
+                                  );
+                                })}
+                              </View>
+
+                              {/* Bottom 1-Sentence Key Takeaway Consensus */}
+                              {loungePm.synergySummary ? (
+                                <View style={styles.previewTakeawayBox}>
+                                  <Text style={styles.keyTakeawayLabel}>Key takeaway</Text>
+                                  <Text style={styles.whyMeetBody}>
+                                    {loungePm.synergySummary}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </>
+                          ) : (
+                            <Pressable
+                              onPress={() => handleRunSinglePreChat(activeLoungeCandidate, false)}
+                              style={({ pressed }) => [
+                                styles.obsidianFullBtn,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <MessageSquare color={Colors.ctaInk} size={14} strokeWidth={2} />
+                              <Text style={styles.obsidianFullBtnText}>
+                                Start Twin Lounge chat
+                              </Text>
+                            </Pressable>
+                          )}
+                        </View>
+                      ) : (
+                        /* TAB 2: WAYS TO REACH OUT */
                         <View style={styles.playbooksSection}>
                           {loadingPlaybookKey === activeLoungeCandidate.key &&
                           sortedActivePlaybooks.length === 0 ? (
@@ -2324,209 +2985,171 @@ export default function BroadcastScreen() {
                             </View>
                           )}
                         </View>
-                      ) : (
-                        /* TAB 2: TWIN PREVIEW CHAT */
-                        <View style={styles.loungeChatSection}>
-                          {loungeLoading && !loungePm?.ok ? (
-                            <View style={styles.loungeChatLoading}>
-                              <ActivityIndicator size="small" color={Colors.signalLive} />
-                              <Text style={styles.loungeChatLoadingText}>
-                                {twinName} is previewing a conversation with {loungeFirst}…
-                              </Text>
-                            </View>
-                          ) : loungePm?.ok ? (
-                            <>
-                              <View style={styles.loungeBubblesList}>
-                                {loungePm.turns.map(turn => {
-                                  const isMine = turn.speaker === 'my_twin';
-                                  return (
-                                    <View
-                                      key={`${activeLoungeCandidate.key}_lounge_r${turn.round}`}
-                                      style={[
-                                        styles.loungeBubble,
-                                        isMine ? styles.loungeBubbleMine : styles.loungeBubblePeer,
-                                      ]}
-                                    >
-                                      <Text
-                                        style={[
-                                          styles.loungeBubbleSpeaker,
-                                          !isMine && styles.loungeBubbleSpeakerPeer,
-                                        ]}
-                                      >
-                                        {isMine ? twinName : `${loungeFirst} (preview)`}
-                                      </Text>
-                                      <Text style={styles.loungeBubbleText}>{turn.text}</Text>
-                                    </View>
-                                  );
-                                })}
-                              </View>
-
-                              {loungePm.synergySummary ? (
-                                <View style={styles.previewTakeawayBox}>
-                                  <Text style={styles.whyMeetBody}>
-                                    {loungePm.synergySummary}
-                                  </Text>
-                                </View>
-                              ) : null}
-
-                              {!loungeUnlocked ? (
-                                <View style={styles.decisionRow}>
-                                  <Pressable
-                                    onPress={() => handlePassMatch(activeLoungeCandidate, loungePm)}
-                                    style={({ pressed }) => [
-                                      styles.passBtn,
-                                      pressed && styles.pressed,
-                                    ]}
-                                  >
-                                    <Text style={styles.passBtnText}>Skip</Text>
-                                  </Pressable>
-
-                                  <Pressable
-                                    onPress={() => setLoungeDetailTab('playbooks')}
-                                    style={({ pressed }) => [
-                                      styles.approveBtn,
-                                      pressed && styles.pressed,
-                                    ]}
-                                  >
-                                    <Text style={styles.approveBtnText} numberOfLines={1}>
-                                      See ways to reach out →
-                                    </Text>
-                                  </Pressable>
-                                </View>
-                              ) : null}
-                            </>
-                          ) : (
-                            <Pressable
-                              onPress={() => handleRunSinglePreChat(activeLoungeCandidate, false)}
-                              style={({ pressed }) => [
-                                styles.obsidianFullBtn,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <MessageSquare color={Colors.ctaInk} size={14} strokeWidth={2} />
-                              <Text style={styles.obsidianFullBtnText}>
-                                Run twin preview chat
-                              </Text>
-                            </Pressable>
-                          )}
-                        </View>
                       )}
 
                       {/* ===============================================================
-                          UNLOCKED WARM INTRO + PRIVATE INVITE PAGE
+                          3-STEP DOUBLE OPT-IN & WARM INTRO SECTION
+                          1. You approve -> 2. {FirstName} opts in -> 3. Warm intro
                          =============================================================== */}
-                      {loungeUnlocked ? (
-                        <View style={styles.loungeUnlockedBox}>
-                          <View style={styles.approvedWarmTop}>
-                            <View style={styles.emeraldCuePill}>
-                              <Check color={Colors.signalLive} size={11} strokeWidth={2.5} />
-                              <Text style={styles.emeraldCueText}>
-                                {loungeConnected
-                                  ? `Sent via ${(persistedDecisions[activeLoungeCandidate.key]?.approvedChannel || 'direct').toUpperCase()}`
-                                  : 'Ready to send'}
+                      <View style={styles.doubleOptInBox}>
+                        {/* 3-Step Visual Stepper */}
+                        <View style={styles.optInStepperRow}>
+                          <View
+                            style={[
+                              styles.optInStepPill,
+                              step1Done
+                                ? styles.optInStepPillDone
+                                : styles.optInStepPillActive,
+                            ]}
+                          >
+                            {step1Done ? (
+                              <Check color={Colors.signalLive} size={10} strokeWidth={2.8} />
+                            ) : null}
+                            <Text
+                              style={[
+                                styles.optInStepText,
+                                step1Done
+                                  ? styles.optInStepTextDone
+                                  : styles.optInStepTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              1. You approve
+                            </Text>
+                          </View>
+
+                          <Text style={styles.optInStepArrow}>→</Text>
+
+                          <View
+                            style={[
+                              styles.optInStepPill,
+                              step2Done
+                                ? styles.optInStepPillDone
+                                : loungeWaitingOnThem && styles.optInStepPillActive,
+                            ]}
+                          >
+                            {step2Done ? (
+                              <Check color={Colors.signalLive} size={10} strokeWidth={2.8} />
+                            ) : null}
+                            <Text
+                              style={[
+                                styles.optInStepText,
+                                step2Done
+                                  ? styles.optInStepTextDone
+                                  : loungeWaitingOnThem && styles.optInStepTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              2. {loungeFirst} opts in
+                            </Text>
+                          </View>
+
+                          <Text style={styles.optInStepArrow}>→</Text>
+
+                          <View
+                            style={[
+                              styles.optInStepPill,
+                              step3Done && styles.optInStepPillDone,
+                            ]}
+                          >
+                            {step3Done ? (
+                              <Check color={Colors.signalLive} size={10} strokeWidth={2.8} />
+                            ) : null}
+                            <Text
+                              style={[
+                                styles.optInStepText,
+                                step3Done && styles.optInStepTextDone,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              3. Warm intro
+                            </Text>
+                          </View>
+                        </View>
+
+                        {/* STATE 1: Not yet approved */}
+                        {!loungeWaitingOnThem && !loungeConnected ? (
+                          <View style={styles.optInDecisionRow}>
+                            <Pressable
+                              onPress={() =>
+                                handleApproveMatch(activeLoungeCandidate, loungePm, false)
+                              }
+                              style={({ pressed }) => [
+                                styles.optInPrimaryBtn,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={styles.optInPrimaryBtnText} numberOfLines={1}>
+                                Yes, request warm intro →
                               </Text>
-                            </View>
-                          </View>
-
-                          <Text style={styles.warmIntroSubject} numberOfLines={1}>
-                            {loungeCopy.emailSubject}
-                          </Text>
-                          <Text style={styles.warmIntroBody} numberOfLines={3}>
-                            {loungeCopy.emailBody}
-                          </Text>
-
-                          <View style={styles.reachActionRow}>
-                            <Pressable
-                              onPress={() =>
-                                handleOpenReachChannel(activeLoungeCandidate, 'email', true)
-                              }
-                              style={({ pressed }) => [
-                                styles.reachPill,
-                                styles.reachPillReady,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Mail color={Colors.inkPrimary} size={13} strokeWidth={1.9} />
-                              <Text style={styles.reachPillText}>Email</Text>
                             </Pressable>
 
                             <Pressable
                               onPress={() =>
-                                handleOpenReachChannel(activeLoungeCandidate, 'x', true)
+                                handlePassMatch(activeLoungeCandidate, loungePm)
                               }
                               style={({ pressed }) => [
-                                styles.reachPill,
-                                styles.reachPillReady,
+                                styles.optInPassBtn,
                                 pressed && styles.pressed,
                               ]}
                             >
-                              <ExternalLink color={Colors.inkPrimary} size={13} strokeWidth={1.9} />
-                              <Text style={styles.reachPillText}>X DM</Text>
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() =>
-                                handleOpenReachChannel(activeLoungeCandidate, 'linkedin', true)
-                              }
-                              style={({ pressed }) => [
-                                styles.reachPill,
-                                styles.reachPillReady,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <ExternalLink color={Colors.inkPrimary} size={13} strokeWidth={1.9} />
-                              <Text style={styles.reachPillText}>LinkedIn</Text>
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() => handleStartCall(activeLoungeCandidate)}
-                              style={({ pressed }) => [
-                                styles.callDarkPill,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Phone color={Colors.ctaInk} size={12.5} strokeWidth={2.1} />
-                              <Text style={styles.callDarkPillText}>Voice</Text>
+                              <Text style={styles.optInPassBtnText}>Pass</Text>
                             </Pressable>
                           </View>
+                        ) : null}
 
-                          {/* Clean Private Invite Page Panel */}
-                          <View style={styles.receptionCard}>
-                            <View style={styles.receptionHeader}>
-                              <View style={styles.eyebrowRow}>
-                                <Link2 color={Colors.inkPrimary} size={13} strokeWidth={2.1} />
-                                <Text style={styles.receptionTitle}>Private invite page</Text>
+                        {/* STATE 2: You approved — Waiting on them (Warm Intro Toolkit) */}
+                        {loungeWaitingOnThem ? (
+                          <View style={styles.waitingToolkitStack}>
+                            <View style={styles.waitingStatusRow}>
+                              <View style={styles.waitingStatusPill}>
+                                <Text style={styles.waitingStatusPillText}>
+                                  Waiting on {loungeFirst} to opt in
+                                </Text>
                               </View>
-                              {activeLoungeReceptionLink ? (
-                                <View
+                              <Pressable
+                                onPress={() =>
+                                  markCopied(
+                                    `warm_note_${activeLoungeCandidate.key}`,
+                                    `${loungeCopy.emailSubject}\n\n${loungeCopy.emailBody}`,
+                                  )
+                                }
+                                style={({ pressed }) => [
+                                  styles.copyMiniBtn,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                {copiedId === `warm_note_${activeLoungeCandidate.key}` ? (
+                                  <Check color={Colors.signalLive} size={11.5} strokeWidth={2.5} />
+                                ) : (
+                                  <Copy color={Colors.inkSecondary} size={11.5} strokeWidth={2} />
+                                )}
+                                <Text
                                   style={[
-                                    styles.linkStatusBadge,
-                                    activeLoungeReceptionLink.status === 'revoked' &&
-                                      styles.linkStatusBadgeRevoked,
+                                    styles.copyMiniBtnText,
+                                    copiedId === `warm_note_${activeLoungeCandidate.key}` &&
+                                      styles.copyMiniBtnTextDone,
                                   ]}
                                 >
-                                  <Text
-                                    style={[
-                                      styles.linkStatusText,
-                                      activeLoungeReceptionLink.status === 'revoked' &&
-                                        styles.linkStatusTextRevoked,
-                                    ]}
-                                  >
-                                    {activeLoungeReceptionLink.status === 'active'
-                                      ? 'Active'
-                                      : 'Off'}
-                                  </Text>
-                                </View>
-                              ) : null}
+                                  {copiedId === `warm_note_${activeLoungeCandidate.key}`
+                                    ? 'Copied note'
+                                    : 'Copy intro note'}
+                                </Text>
+                              </Pressable>
                             </View>
 
-                            {!activeLoungeReceptionLink ||
-                            activeLoungeReceptionLink.status === 'revoked' ? (
-                              <>
-                                <Text style={styles.receptionDesc}>
-                                  Create a private 1-person page for {loungeFirst} to read your
-                                  shared context and ask quick questions.
-                                </Text>
+                            <View style={styles.warmDraftPreviewBox}>
+                              <Text style={styles.warmIntroSubject} numberOfLines={1}>
+                                {loungeCopy.emailSubject}
+                              </Text>
+                              <Text style={styles.warmIntroBody} numberOfLines={3}>
+                                {loungeCopy.emailBody}
+                              </Text>
+                            </View>
+
+                            {/* One-tap Create invite page / Preview guest page */}
+                            <View style={styles.invitePageActionRow}>
+                              {!hasActiveInviteLink ? (
                                 <Pressable
                                   onPress={() =>
                                     handleGenerateReceptionLink(
@@ -2536,45 +3159,78 @@ export default function BroadcastScreen() {
                                   }
                                   disabled={creatingLinkForKey === activeLoungeCandidate.key}
                                   style={({ pressed }) => [
-                                    styles.receptionCtaBtn,
+                                    styles.inviteActionPillDark,
                                     pressed && styles.pressed,
                                   ]}
                                 >
                                   {creatingLinkForKey === activeLoungeCandidate.key ? (
                                     <ActivityIndicator size="small" color={Colors.ctaInk} />
                                   ) : (
-                                    <Link2 color={Colors.ctaInk} size={13.5} strokeWidth={2.1} />
+                                    <Link2 color={Colors.ctaInk} size={12.5} strokeWidth={2.1} />
                                   )}
-                                  <Text style={styles.receptionCtaBtnText}>
+                                  <Text style={styles.inviteActionPillDarkText}>
                                     Create invite page
                                   </Text>
                                 </Pressable>
-                              </>
-                            ) : (
-                              <>
+                              ) : (
+                                <>
+                                  <Pressable
+                                    onPress={() =>
+                                      setGuestPreviewOpenByKey(prev => ({
+                                        ...prev,
+                                        [activeLoungeCandidate.key]: !prev[activeLoungeCandidate.key],
+                                      }))
+                                    }
+                                    style={({ pressed }) => [
+                                      styles.inviteActionPillDark,
+                                      pressed && styles.pressed,
+                                    ]}
+                                  >
+                                    <Link2 color={Colors.ctaInk} size={12.5} strokeWidth={2.1} />
+                                    <Text style={styles.inviteActionPillDarkText}>
+                                      {guestPreviewOpen
+                                        ? 'Hide guest preview'
+                                        : 'Preview guest page'}
+                                    </Text>
+                                  </Pressable>
+
+                                  <Pressable
+                                    onPress={() => {
+                                      if (activeLoungeReceptionLink) {
+                                        markCopied(
+                                          `link_${activeLoungeReceptionLink.id}`,
+                                          activeLoungeReceptionLink.url,
+                                        );
+                                      }
+                                    }}
+                                    style={({ pressed }) => [
+                                      styles.reachPill,
+                                      styles.reachPillReady,
+                                      pressed && styles.pressed,
+                                    ]}
+                                  >
+                                    <Copy color={Colors.inkPrimary} size={12.5} strokeWidth={2} />
+                                    <Text style={styles.reachPillText}>
+                                      {activeLoungeReceptionLink &&
+                                      copiedId === `link_${activeLoungeReceptionLink.id}`
+                                        ? 'Copied link'
+                                        : 'Copy link'}
+                                    </Text>
+                                  </Pressable>
+                                </>
+                              )}
+                            </View>
+
+                            {/* Expandable Guest Page Preview */}
+                            {hasActiveInviteLink &&
+                            activeLoungeReceptionLink &&
+                            guestPreviewOpen ? (
+                              <View style={styles.receptionCard}>
                                 <View style={styles.receptionUrlBox}>
                                   <Text style={styles.receptionUrlText} numberOfLines={1}>
                                     {activeLoungeReceptionLink.url}
                                   </Text>
                                   <View style={styles.receptionUrlActions}>
-                                    <Pressable
-                                      onPress={() =>
-                                        markCopied(
-                                          `link_${activeLoungeReceptionLink.id}`,
-                                          activeLoungeReceptionLink.url,
-                                        )
-                                      }
-                                      style={({ pressed }) => [
-                                        styles.copyMiniBtn,
-                                        pressed && styles.pressed,
-                                      ]}
-                                    >
-                                      <Text style={styles.copyMiniBtnText}>
-                                        {copiedId === `link_${activeLoungeReceptionLink.id}`
-                                          ? 'Copied'
-                                          : 'Copy'}
-                                      </Text>
-                                    </Pressable>
                                     <Pressable
                                       onPress={() => {
                                         Share.share({
@@ -2603,12 +3259,10 @@ export default function BroadcastScreen() {
                                   </View>
                                 </View>
 
-                                {/* Clean Guest Question Preview (real guardrail active, no demo chips) */}
                                 <View style={styles.testAskWrap}>
                                   <Text style={styles.testAskLabel}>
-                                    Preview how your twin answers {loungeFirst}
+                                    Preview how {twinName} answers {loungeFirst}
                                   </Text>
-
                                   <View style={styles.testAskInputRow}>
                                     <TextInput
                                       value={testAskDraft}
@@ -2616,7 +3270,7 @@ export default function BroadcastScreen() {
                                       onSubmitEditing={() =>
                                         handleTestAskReceptionTwin(activeLoungeReceptionLink)
                                       }
-                                      placeholder={`Try asking a question as ${loungeFirst}…`}
+                                      placeholder={`Ask a question as ${loungeFirst}…`}
                                       placeholderTextColor={Colors.inkTertiary}
                                       style={styles.testAskInput}
                                     />
@@ -2680,17 +3334,184 @@ export default function BroadcastScreen() {
                                     </View>
                                   ) : null}
                                 </View>
-                              </>
-                            )}
+                              </View>
+                            ) : null}
+
+                            {/* External Reach Channels: X · LinkedIn · GitHub */}
+                            <View style={styles.reachActionRow}>
+                              <Pressable
+                                onPress={() =>
+                                  handleOpenReachChannel(activeLoungeCandidate, 'x', false)
+                                }
+                                style={({ pressed }) => [
+                                  styles.reachPill,
+                                  styles.reachPillReady,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <ExternalLink
+                                  color={Colors.inkPrimary}
+                                  size={12.5}
+                                  strokeWidth={1.9}
+                                />
+                                <Text style={styles.reachPillText}>X</Text>
+                              </Pressable>
+
+                              <Pressable
+                                onPress={() =>
+                                  handleOpenReachChannel(activeLoungeCandidate, 'linkedin', false)
+                                }
+                                style={({ pressed }) => [
+                                  styles.reachPill,
+                                  styles.reachPillReady,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <ExternalLink
+                                  color={Colors.inkPrimary}
+                                  size={12.5}
+                                  strokeWidth={1.9}
+                                />
+                                <Text style={styles.reachPillText}>LinkedIn</Text>
+                              </Pressable>
+
+                              <Pressable
+                                onPress={() =>
+                                  handleOpenReachChannel(activeLoungeCandidate, 'github', false)
+                                }
+                                style={({ pressed }) => [
+                                  styles.reachPill,
+                                  styles.reachPillReady,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <ExternalLink
+                                  color={Colors.inkPrimary}
+                                  size={12.5}
+                                  strokeWidth={1.9}
+                                />
+                                <Text style={styles.reachPillText}>GitHub</Text>
+                              </Pressable>
+                            </View>
+
+                            {/* Confirm Other Side Opted In */}
+                            <Pressable
+                              onPress={() =>
+                                handleMarkCandidateAgreed(activeLoungeCandidate, loungePm)
+                              }
+                              style={({ pressed }) => [
+                                styles.markAgreedBtn,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Check color={Colors.signalLive} size={14} strokeWidth={2.5} />
+                              <Text style={styles.markAgreedBtnText}>
+                                Mark {loungeFirst} agreed ✓
+                              </Text>
+                            </Pressable>
                           </View>
-                        </View>
-                      ) : null}
+                        ) : null}
+
+                        {/* STATE 3: Mutual Match — Both Sides Agreed */}
+                        {loungeConnected ? (
+                          <View style={styles.mutualMatchStack}>
+                            <View style={styles.mutualBanner}>
+                              <Check color={Colors.signalLive} size={13.5} strokeWidth={2.6} />
+                              <Text style={styles.mutualBannerText}>
+                                ✓ Both sides agreed · Intro unlocked
+                              </Text>
+                            </View>
+
+                            <View style={styles.mutualActionsRow}>
+                              <Pressable
+                                onPress={() => handleJoinVoiceRoom(activeLoungeCandidate)}
+                                style={({ pressed }) => [
+                                  styles.joinVoicePrimaryBtn,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Phone color={Colors.ctaInk} size={14} strokeWidth={2.1} />
+                                <Text style={styles.joinVoicePrimaryBtnText}>Join Voice Room</Text>
+                              </Pressable>
+
+                              <Pressable
+                                onPress={() =>
+                                  handleOpenReachChannel(activeLoungeCandidate, 'email', false)
+                                }
+                                style={({ pressed }) => [
+                                  styles.emailIntroSecondaryBtn,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Mail color={Colors.inkPrimary} size={13.5} strokeWidth={2} />
+                                <Text style={styles.emailIntroSecondaryBtnText}>Email intro</Text>
+                              </Pressable>
+                            </View>
+
+                            <View style={styles.reachActionRow}>
+                              <Pressable
+                                onPress={() =>
+                                  handleOpenReachChannel(activeLoungeCandidate, 'x', false)
+                                }
+                                style={({ pressed }) => [
+                                  styles.reachPill,
+                                  styles.reachPillReady,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <ExternalLink
+                                  color={Colors.inkPrimary}
+                                  size={12.5}
+                                  strokeWidth={1.9}
+                                />
+                                <Text style={styles.reachPillText}>X</Text>
+                              </Pressable>
+
+                              <Pressable
+                                onPress={() =>
+                                  handleOpenReachChannel(activeLoungeCandidate, 'linkedin', false)
+                                }
+                                style={({ pressed }) => [
+                                  styles.reachPill,
+                                  styles.reachPillReady,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <ExternalLink
+                                  color={Colors.inkPrimary}
+                                  size={12.5}
+                                  strokeWidth={1.9}
+                                />
+                                <Text style={styles.reachPillText}>LinkedIn</Text>
+                              </Pressable>
+
+                              <Pressable
+                                onPress={() =>
+                                  handleOpenReachChannel(activeLoungeCandidate, 'github', false)
+                                }
+                                style={({ pressed }) => [
+                                  styles.reachPill,
+                                  styles.reachPillReady,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <ExternalLink
+                                  color={Colors.inkPrimary}
+                                  size={12.5}
+                                  strokeWidth={1.9}
+                                />
+                                <Text style={styles.reachPillText}>GitHub</Text>
+                              </Pressable>
+                            </View>
+                          </View>
+                        ) : null}
+                      </View>
                     </View>
                   );
                 })() : null}
 
-                {/* Scouting / Empty States */}
-                {hunting && visibleResults.length === 0 ? (
+                {/* Empty / More People States (never rendered while scan card is active) */}
+                {huntScanActive ? null : hunting && visibleResults.length === 0 ? (
                   <View style={styles.scoutingCard}>
                     <ActivityIndicator size="small" color={Colors.inkSecondary} />
                     <Text style={styles.scoutingCardTitle}>
@@ -3687,6 +4508,357 @@ export default function BroadcastScreen() {
             </ScrollView>
           ) : null}
         </KeyboardAvoidingView>
+
+        {/* =================================================================
+            MODAL 1 — 46 EXPERTS & AI AGENTS (Searchable + 1-tap Voice Room)
+           ================================================================= */}
+        <Modal
+          visible={expertsModalVisible}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => setExpertsModalVisible(false)}
+        >
+          <SafeAreaView style={styles.modalRoot} edges={['top', 'bottom']}>
+            <View style={styles.modalHeader}>
+              <View style={styles.flex1}>
+                <Text style={styles.modalTitle}>46 Experts &amp; AI Agents</Text>
+                <Text style={styles.modalSubtitle}>
+                  Tap anyone to bring them straight into a live Voice Room
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setExpertsModalVisible(false)}
+                style={({ pressed }) => [styles.modalCloseBtn, pressed && styles.pressed]}
+                accessibilityLabel="Close experts directory"
+              >
+                <X color={Colors.inkPrimary} size={17} strokeWidth={2.2} />
+              </Pressable>
+            </View>
+
+            <View style={styles.modalSearchWrap}>
+              <Search color={Colors.inkTertiary} size={15} strokeWidth={2} />
+              <TextInput
+                value={expertSearchDraft}
+                onChangeText={setExpertSearchDraft}
+                placeholder="Search 46 legends, founders & AI agents…"
+                placeholderTextColor={Colors.inkTertiary}
+                style={styles.modalSearchInput}
+              />
+              {expertSearchDraft.length > 0 ? (
+                <Pressable
+                  onPress={() => setExpertSearchDraft('')}
+                  style={({ pressed }) => [styles.clearBtn, pressed && styles.pressed]}
+                >
+                  <X color={Colors.inkTertiary} size={14} strokeWidth={2} />
+                </Pressable>
+              ) : null}
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.modalFilterScroll}
+              contentContainerStyle={styles.modalFilterRow}
+            >
+              {(
+                [
+                  { id: 'all', label: `All (${ALL_FEATURED_MINDS.length})` },
+                  { id: 'legend', label: 'Legends' },
+                  { id: 'titan', label: 'Titans' },
+                  { id: 'github_agent', label: 'AI Agents' },
+                ] as const
+              ).map(tab => {
+                const active = expertTierFilter === tab.id;
+                return (
+                  <Pressable
+                    key={tab.id}
+                    onPress={() => setExpertTierFilter(tab.id)}
+                    style={({ pressed }) => [
+                      styles.modalFilterPill,
+                      active && styles.modalFilterPillActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.modalFilterPillText,
+                        active && styles.modalFilterPillTextActive,
+                      ]}
+                    >
+                      {tab.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <ScrollView
+              style={styles.flex1}
+              contentContainerStyle={styles.modalListContent}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {filteredExperts.length === 0 ? (
+                <View style={styles.emptyCard}>
+                  <Text style={styles.emptyCardTitle}>No matching experts</Text>
+                  <Text style={styles.emptyCardBody}>
+                    Try another keyword or switch back to All.
+                  </Text>
+                </View>
+              ) : (
+                filteredExperts.map(expert => (
+                  <Pressable
+                    key={expert.id}
+                    onPress={() => handleJoinVoiceRoomWithExpert(expert)}
+                    style={({ pressed }) => [styles.expertRowCard, pressed && styles.pressed]}
+                  >
+                    <View style={styles.expertAvatarWrap}>
+                      <Image
+                        source={expert.avatar || LEGEND_PORTRAITS[expert.id]}
+                        style={styles.avatarImage}
+                        resizeMode="cover"
+                      />
+                    </View>
+                    <View style={styles.expertMetaCol}>
+                      <View style={styles.expertTopLine}>
+                        <Text style={styles.expertName} numberOfLines={1}>
+                          {expert.name}
+                        </Text>
+                        <View style={styles.expertVoiceBadge}>
+                          <Phone color={Colors.ctaInk} size={10.5} strokeWidth={2.2} />
+                          <Text style={styles.expertVoiceBadgeText}>Talk</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.expertRole} numberOfLines={1}>
+                        {expert.role} · {expert.organization}
+                      </Text>
+                      <Text style={styles.expertTagline} numberOfLines={2}>
+                        {expert.tagline}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))
+              )}
+            </ScrollView>
+          </SafeAreaView>
+        </Modal>
+
+        {/* =================================================================
+            MODAL 2 — TWIN MEMORY BANK (View + Add Persisted Memory Notes)
+           ================================================================= */}
+        <Modal
+          visible={memoryModalVisible}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => setMemoryModalVisible(false)}
+        >
+          <SafeAreaView style={styles.modalRoot} edges={['top', 'bottom']}>
+            <View style={styles.modalHeader}>
+              <View style={styles.flex1}>
+                <Text style={styles.modalTitle}>{twinName}&apos;s Memory</Text>
+                <Text style={styles.modalSubtitle}>
+                  Preferences and context {twinName} uses during Twin Lounge chats
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setMemoryModalVisible(false)}
+                style={({ pressed }) => [styles.modalCloseBtn, pressed && styles.pressed]}
+                accessibilityLabel="Close twin memory"
+              >
+                <X color={Colors.inkPrimary} size={17} strokeWidth={2.2} />
+              </Pressable>
+            </View>
+
+            <View style={styles.memoryComposerCard}>
+              <TextInput
+                value={memoryDraft}
+                onChangeText={setMemoryDraft}
+                onSubmitEditing={handleAddTwinMemory}
+                placeholder="Add a memory (e.g. Prefer technical founders with live revenue)…"
+                placeholderTextColor={Colors.inkTertiary}
+                returnKeyType="done"
+                style={styles.memoryComposerInput}
+              />
+              <Pressable
+                onPress={handleAddTwinMemory}
+                disabled={!memoryDraft.trim()}
+                style={({ pressed }) => [
+                  styles.memoryAddBtn,
+                  !memoryDraft.trim() && styles.btnDisabled,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Plus color={Colors.ctaInk} size={14} strokeWidth={2.3} />
+                <Text style={styles.memoryAddBtnText}>Save</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView
+              style={styles.flex1}
+              contentContainerStyle={styles.modalListContent}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={styles.memoryContextCard}>
+                <Text style={styles.memorySectionLabel}>Active focus</Text>
+                <Text style={styles.memoryFocusText}>
+                  {mind.role} · {mind.currentGoal}
+                </Text>
+              </View>
+
+              <Text style={styles.memorySectionHeading}>
+                Remembered points ({allTwinMemories.length})
+              </Text>
+
+              {allTwinMemories.length === 0 ? (
+                <View style={styles.emptyCard}>
+                  <Text style={styles.emptyCardTitle}>No memory notes yet</Text>
+                  <Text style={styles.emptyCardBody}>
+                    Add your standards, deal criteria, or intro style above so {twinName} filters
+                    smarter for you.
+                  </Text>
+                </View>
+              ) : (
+                allTwinMemories.map((item, idx) => {
+                  const isCustom = customMemories.includes(item);
+                  return (
+                    <View key={`${idx}_${item.slice(0, 20)}`} style={styles.memoryItemCard}>
+                      <View style={styles.memoryItemDot} />
+                      <Text style={styles.memoryItemText}>{item}</Text>
+                      {isCustom ? (
+                        <Pressable
+                          onPress={() => handleRemoveCustomMemory(item)}
+                          style={({ pressed }) => [styles.memoryRemoveBtn, pressed && styles.pressed]}
+                          accessibilityLabel="Remove memory note"
+                        >
+                          <X color={Colors.inkTertiary} size={13.5} strokeWidth={2} />
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })
+              )}
+            </ScrollView>
+          </SafeAreaView>
+        </Modal>
+
+        {/* =================================================================
+            MODAL 3 — NOSTR E2E IDENTITY & ENCRYPTION PANEL
+           ================================================================= */}
+        <Modal
+          visible={nostrModalVisible}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => setNostrModalVisible(false)}
+        >
+          <SafeAreaView style={styles.modalRoot} edges={['top', 'bottom']}>
+            <View style={styles.modalHeader}>
+              <View style={styles.flex1}>
+                <Text style={styles.modalTitle}>Nostr E2E Identity</Text>
+                <Text style={styles.modalSubtitle}>
+                  Your on-device encryption key for private twin messages
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setNostrModalVisible(false)}
+                style={({ pressed }) => [styles.modalCloseBtn, pressed && styles.pressed]}
+                accessibilityLabel="Close Nostr E2E panel"
+              >
+                <X color={Colors.inkPrimary} size={17} strokeWidth={2.2} />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              style={styles.flex1}
+              contentContainerStyle={styles.modalListContent}
+              showsVerticalScrollIndicator={false}
+            >
+              <View style={styles.nostrHeroCard}>
+                <View style={styles.nostrStatusBadge}>
+                  <ShieldCheck color={Colors.signalLive} size={13.5} strokeWidth={2.3} />
+                  <Text style={styles.nostrStatusBadgeText}>
+                    End-to-End Encrypted · Active on device
+                  </Text>
+                </View>
+
+                <Text style={styles.nostrFieldLabel}>Public identity (npub)</Text>
+                <View style={styles.nostrKeyBox}>
+                  <Text style={styles.nostrKeyText} selectable>
+                    {vaultIdentity.npub}
+                  </Text>
+                  <Pressable
+                    onPress={() => markCopied('nostr_npub', vaultIdentity.npub)}
+                    style={({ pressed }) => [styles.copyMiniBtn, pressed && styles.pressed]}
+                  >
+                    {copiedId === 'nostr_npub' ? (
+                      <Check color={Colors.signalLive} size={11.5} strokeWidth={2.5} />
+                    ) : (
+                      <Copy color={Colors.inkSecondary} size={11.5} strokeWidth={2} />
+                    )}
+                    <Text
+                      style={[
+                        styles.copyMiniBtnText,
+                        copiedId === 'nostr_npub' && styles.copyMiniBtnTextDone,
+                      ]}
+                    >
+                      {copiedId === 'nostr_npub' ? 'Copied' : 'Copy'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.nostrMetaGrid}>
+                  <View style={styles.nostrMetaTile}>
+                    <Text style={styles.nostrMetaLabel}>Cipher</Text>
+                    <Text style={styles.nostrMetaValue}>{vaultIdentity.cipherName}</Text>
+                  </View>
+                  <View style={styles.nostrMetaTile}>
+                    <Text style={styles.nostrMetaLabel}>Key epoch</Text>
+                    <Text style={styles.nostrMetaValue}>Epoch #{vaultIdentity.keyEpoch}</Text>
+                  </View>
+                  <View style={styles.nostrMetaTile}>
+                    <Text style={styles.nostrMetaLabel}>Sealed events</Text>
+                    <Text style={styles.nostrMetaValue}>{vaultEvents.length} messages</Text>
+                  </View>
+                  <View style={styles.nostrMetaTile}>
+                    <Text style={styles.nostrMetaLabel}>Relay</Text>
+                    <Text style={styles.nostrMetaValue} numberOfLines={1}>
+                      {vaultIdentity.relayUrl.replace(/^wss:\/\//, '')}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.nostrActionsRow}>
+                  <Pressable
+                    onPress={handleRotateNostrKey}
+                    disabled={rotatingNostrKey}
+                    style={({ pressed }) => [
+                      styles.passBtn,
+                      rotatingNostrKey && styles.btnDisabled,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    {rotatingNostrKey ? (
+                      <ActivityIndicator size="small" color={Colors.inkPrimary} />
+                    ) : (
+                      <RefreshCw color={Colors.inkPrimary} size={13} strokeWidth={2} />
+                    )}
+                    <Text style={styles.passBtnText}>Rotate key</Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      setNostrModalVisible(false);
+                      router.push('/(tabs)/brain');
+                    }}
+                    style={({ pressed }) => [styles.approveBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.approveBtnText}>Open Vault tab →</Text>
+                  </Pressable>
+                </View>
+              </View>
+            </ScrollView>
+          </SafeAreaView>
+        </Modal>
       </SafeAreaView>
     </View>
   );
@@ -6059,5 +7231,842 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: Colors.inkSecondary,
+  },
+
+  /* =================================================================
+     HOME SEARCH FIND CTA & STUDIO CAPABILITIES QUICK BAR
+     ================================================================= */
+  homeFindBtn: {
+    paddingHorizontal: 14,
+    height: 36,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.buttonDark,
+  },
+  homeFindBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+    letterSpacing: -0.15,
+  },
+  studioQuickBar: {
+    flexGrow: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 7,
+    paddingVertical: 2,
+  },
+  studioCapPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    ...Shadows.buttonLight,
+  },
+  studioCapPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+    letterSpacing: -0.1,
+  },
+
+  /* =================================================================
+     WARM GRAY 5-CHANNEL SCAN CARD (AUTO-UNMOUNTS AFTER MATCH)
+     ================================================================= */
+  huntScanCard: {
+    backgroundColor: '#F2F1EC',
+    borderRadius: Radii.xl,
+    borderWidth: 1,
+    borderColor: 'rgba(15, 23, 42, 0.06)',
+    padding: 16,
+    gap: 12,
+  },
+  huntScanHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  huntScanTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+  },
+  huntScanPulseDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#6B6A65',
+  },
+  huntScanTitle: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#4E4D48',
+    letterSpacing: -0.2,
+  },
+  huntScanCounterPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+    backgroundColor: '#E7E5DD',
+  },
+  huntScanCounterText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#6B6A65',
+    fontVariant: ['tabular-nums'],
+  },
+  huntScanList: {
+    gap: 6,
+  },
+  huntScanRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: Radii.md,
+  },
+  huntScanRowActive: {
+    backgroundColor: 'rgba(255, 255, 255, 0.65)',
+  },
+  huntScanRowLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    flex: 1,
+  },
+  huntScanDoneDot: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#E3E1D9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  huntScanActiveDot: {
+    width: 10,
+    height: 10,
+    marginHorizontal: 3,
+    borderRadius: 5,
+    backgroundColor: '#6B6A65',
+  },
+  huntScanPendingDot: {
+    width: 8,
+    height: 8,
+    marginHorizontal: 4,
+    borderRadius: 4,
+    backgroundColor: '#CFCDBE',
+  },
+  huntScanChannelLabel: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#86857E',
+  },
+  huntScanChannelLabelActive: {
+    fontWeight: '600',
+    color: '#4A4944',
+  },
+  huntScanChannelLabelDone: {
+    color: '#6B6A65',
+  },
+  huntScanChannelDetail: {
+    fontSize: 11.5,
+    color: '#6B6A65',
+    marginTop: 1,
+  },
+  huntScanTag: {
+    paddingHorizontal: 7.5,
+    paddingVertical: 2.5,
+    borderRadius: Radii.pill,
+    backgroundColor: 'rgba(107, 106, 101, 0.08)',
+  },
+  huntScanTagDone: {
+    backgroundColor: 'rgba(107, 106, 101, 0.14)',
+  },
+  huntScanTagActive: {
+    backgroundColor: '#E3E1D9',
+  },
+  huntScanTagText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: '#6B6A65',
+  },
+  huntScanTagTextActive: {
+    color: '#4A4944',
+  },
+  huntScanProgressTrack: {
+    height: 4,
+    borderRadius: 99,
+    backgroundColor: '#E2E0D8',
+    overflow: 'hidden',
+  },
+  huntScanProgressFill: {
+    height: '100%',
+    borderRadius: 99,
+    backgroundColor: '#6B6A65',
+  },
+
+  /* =================================================================
+     TWIN LOUNGE — 100-PT CONSUMER SCORE CARD & 4-ROUND CHAT
+     ================================================================= */
+  loungeHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  tabMiniScore: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkTertiary,
+    fontVariant: ['tabular-nums'],
+  },
+  tabMiniScoreActive: {
+    color: 'rgba(255, 255, 255, 0.78)',
+  },
+  scoreCard: {
+    padding: 13,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 11,
+  },
+  scoreCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  scoreHeadlineRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 4,
+    flexWrap: 'wrap',
+  },
+  scorePrimaryNum: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    letterSpacing: -0.6,
+    fontVariant: ['tabular-nums'],
+  },
+  scoreOutOf: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+    marginRight: 4,
+  },
+  scoreVerdictPill: {
+    paddingHorizontal: 8.5,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  scoreVerdictText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  scoreSubCaption: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: Colors.inkTertiary,
+  },
+  scoreBarsStack: {
+    gap: 7,
+  },
+  scoreBarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  scoreBarLabel: {
+    width: 76,
+    fontSize: 12,
+    fontWeight: '500',
+    color: Colors.inkSecondary,
+  },
+  scoreBarTrack: {
+    flex: 1,
+    height: 5,
+    borderRadius: 99,
+    backgroundColor: '#EAE8E1',
+    overflow: 'hidden',
+  },
+  scoreBarFill: {
+    height: '100%',
+    borderRadius: 99,
+    backgroundColor: Colors.inkPrimary,
+  },
+  scoreBarFillStrong: {
+    backgroundColor: Colors.signalLive,
+  },
+  scoreBarValue: {
+    width: 24,
+    textAlign: 'right',
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  loungeBubbleMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 3,
+  },
+  loungeRoundTag: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+  },
+  keyTakeawayLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 4,
+  },
+
+  /* =================================================================
+     3-STEP DOUBLE OPT-IN & WARM INTRO TOOLKIT
+     ================================================================= */
+  doubleOptInBox: {
+    marginTop: 4,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+    gap: 12,
+  },
+  optInStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  optInStepPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  optInStepPillActive: {
+    backgroundColor: Colors.surfaceActive,
+    borderColor: Colors.borderActive,
+  },
+  optInStepPillDone: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  optInStepText: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+  },
+  optInStepTextActive: {
+    color: Colors.inkPrimary,
+  },
+  optInStepTextDone: {
+    color: Colors.signalLive,
+  },
+  optInStepArrow: {
+    fontSize: 11,
+    color: Colors.inkTertiary,
+  },
+  optInDecisionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  optInPrimaryBtn: {
+    flex: 1,
+    paddingVertical: 12.5,
+    paddingHorizontal: 16,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.buttonDark,
+  },
+  optInPrimaryBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+    letterSpacing: -0.15,
+  },
+  optInPassBtn: {
+    paddingVertical: 12.5,
+    paddingHorizontal: 16,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optInPassBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  waitingToolkitStack: {
+    gap: 10,
+  },
+  waitingStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  waitingStatusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4.5,
+    borderRadius: Radii.pill,
+    backgroundColor: '#F2F1EC',
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  waitingStatusPillText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#5B5A55',
+  },
+  warmDraftPreviewBox: {
+    padding: 11,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 4,
+  },
+  invitePageActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  inviteActionPillDark: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 8.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+  },
+  inviteActionPillDarkText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Colors.ctaInk,
+  },
+  markAgreedBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11.5,
+    paddingHorizontal: 14,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  markAgreedBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  mutualMatchStack: {
+    gap: 10,
+  },
+  mutualBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  mutualBannerText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  mutualActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  joinVoicePrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 12.5,
+    paddingHorizontal: 14,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  joinVoicePrimaryBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  emailIntroSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12.5,
+    paddingHorizontal: 14,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  emailIntroSecondaryBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+
+  /* =================================================================
+     STUDIO CAPABILITY MODALS (46 EXPERTS · TWIN MEMORY · NOSTR E2E)
+     ================================================================= */
+  modalRoot: {
+    flex: 1,
+    backgroundColor: Colors.bgCanvas,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 12,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    letterSpacing: -0.45,
+    color: Colors.inkPrimary,
+  },
+  modalSubtitle: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: Colors.inkSecondary,
+    marginTop: 2,
+  },
+  modalCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalSearchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 18,
+    marginBottom: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  modalSearchInput: {
+    flex: 1,
+    fontSize: 14,
+    color: Colors.inkPrimary,
+    paddingVertical: 2,
+  },
+  modalFilterScroll: {
+    maxHeight: 40,
+    marginBottom: 10,
+  },
+  modalFilterRow: {
+    paddingHorizontal: 18,
+    gap: 7,
+    alignItems: 'center',
+  },
+  modalFilterPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  modalFilterPillActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+  },
+  modalFilterPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  modalFilterPillTextActive: {
+    color: Colors.ctaInk,
+  },
+  modalListContent: {
+    paddingHorizontal: 18,
+    paddingBottom: 30,
+    gap: 10,
+  },
+  expertRowCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 13,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    ...Shadows.card,
+  },
+  expertAvatarWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: Colors.surfaceActive,
+    overflow: 'hidden',
+  },
+  expertMetaCol: {
+    flex: 1,
+    gap: 3,
+  },
+  expertTopLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  expertName: {
+    flex: 1,
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  expertVoiceBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+  },
+  expertVoiceBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  expertRole: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: Colors.inkSecondary,
+  },
+  expertTagline: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: Colors.inkTertiary,
+  },
+  memoryComposerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 18,
+    marginBottom: 14,
+    paddingLeft: 14,
+    paddingRight: 7,
+    paddingVertical: 7,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  memoryComposerInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: Colors.inkPrimary,
+    paddingVertical: 6,
+  },
+  memoryAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+  },
+  memoryAddBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  memoryContextCard: {
+    padding: 13,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 4,
+  },
+  memorySectionLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    color: Colors.inkTertiary,
+  },
+  memoryFocusText: {
+    fontSize: 13,
+    lineHeight: 18.5,
+    color: Colors.inkPrimary,
+  },
+  memorySectionHeading: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: Colors.inkSecondary,
+    marginTop: 4,
+  },
+  memoryItemCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 13,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  memoryItemDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Colors.signalLive,
+    marginTop: 6,
+  },
+  memoryItemText: {
+    flex: 1,
+    fontSize: 13.5,
+    lineHeight: 19,
+    color: Colors.inkPrimary,
+  },
+  memoryRemoveBtn: {
+    padding: 4,
+  },
+  nostrHeroCard: {
+    padding: 16,
+    borderRadius: Radii.xl,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 12,
+    ...Shadows.card,
+  },
+  nostrStatusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  nostrStatusBadgeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  nostrFieldLabel: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+  },
+  nostrKeyBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 11,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  nostrKeyText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  nostrMetaGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  nostrMetaTile: {
+    width: '48%',
+    padding: 11,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 3,
+  },
+  nostrMetaLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+  },
+  nostrMetaValue: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  nostrActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
   },
 });
