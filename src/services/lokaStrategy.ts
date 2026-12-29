@@ -260,6 +260,8 @@ export interface ApprovedMaterialItem {
   updatedAt: string;
 }
 
+export type ReceptionCounterpartyDecision = 'pending' | 'accepted' | 'declined';
+
 export interface ReceptionLink {
   id: string;
   token: string;
@@ -268,6 +270,7 @@ export interface ReceptionLink {
   candidateName: string;
   candidateOrg: string;
   intent: string;
+  ownerName?: string;
   betId?: string;
   status: 'active' | 'revoked';
   createdAt: string;
@@ -275,6 +278,13 @@ export interface ReceptionLink {
   expiresAt: string;
   approvedMaterialIds: string[];
   escalationsCount: number;
+  matchScore?: number;
+  sharedHighlights?: string[];
+  counterpartyDecision?: ReceptionCounterpartyDecision;
+  counterpartyRespondedAt?: string;
+  ccIntroSubject?: string;
+  ccIntroBody?: string;
+  ccIntroStatus?: string;
 }
 
 export type ReceptionRedLineKind =
@@ -300,6 +310,8 @@ export interface CreateReceptionLinkInput {
   approvedMaterials?: ApprovedMaterialItem[];
   ownerName?: string;
   twinName?: string;
+  matchScore?: number;
+  sharedHighlights?: string[];
 }
 
 export interface AskReceptionTwinInput {
@@ -1432,6 +1444,49 @@ async function writeLocalReceptionLinks(links: ReceptionLink[]): Promise<void> {
   }
 }
 
+function parseCounterpartyDecision(raw: unknown): ReceptionCounterpartyDecision | undefined {
+  if (raw === 'accepted' || raw === 'declined' || raw === 'pending') return raw;
+  return undefined;
+}
+
+function cleanPhraseForCcIntro(raw?: string, fallback = 'your shared focus area'): string {
+  const cleaned = (raw || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.!?,;:\-]+$/, '');
+  if (!cleaned) return fallback;
+  if (/\b(crypto|token|exchange|wallet|defi|web3|blockchain|nft|swap)\b/i.test(cleaned)) {
+    return fallback;
+  }
+  return cleaned.length > 78 ? `${cleaned.slice(0, 75).trim()}…` : cleaned;
+}
+
+/** Boardy-style concise 3-sentence third-party double-CC warm intro email (zero raw bio dumps) */
+export function buildBoardyCcIntroMobile(
+  link: ReceptionLink,
+  ownerNameOverride?: string,
+): { subject: string; body: string } {
+  const ownerRaw = (ownerNameOverride || link.ownerName || 'Founder').trim();
+  const ownerFirst = ownerRaw.split(/\s+/)[0] || ownerRaw || 'Founder';
+  const candidateRaw = (link.candidateName || 'Guest').trim();
+  const candidateFirst = candidateRaw.split(/\s+/)[0] || candidateRaw || 'there';
+
+  const topic = cleanPhraseForCcIntro(link.intent, 'your shared focus area');
+  const cleanOrg = cleanPhraseForCcIntro(link.candidateOrg, '');
+  const subject = `Intro: ${ownerFirst} <> ${candidateFirst}`;
+
+  const sentence1 = `Happy to connect you two — you both opted in to meet around ${topic}.`;
+  const sentence2 = cleanOrg
+    ? `${candidateFirst} brings firsthand perspective from ${cleanOrg}, and a quick 15-minute intro looks immediately worthwhile for both sides.`
+    : 'There is clear overlap in what you are both focused on right now, so a quick 15-minute intro looks immediately worthwhile for both sides.';
+  const sentence3 = "I'll step back and let you two take it from here!";
+
+  const body = `Hi ${ownerFirst} and ${candidateFirst},\n\n${sentence1} ${sentence2} ${sentence3}\n\n— LokaChat`;
+  return { subject, body };
+}
+
 export async function loadReceptionLinksMobile(): Promise<ReceptionLink[]> {
   const local = await readLocalReceptionLinks();
   const baseUrl = getCachedApiBaseUrl();
@@ -1448,8 +1503,68 @@ export async function loadReceptionLinksMobile(): Promise<ReceptionLink[]> {
   for (const l of local) byToken.set(l.token, l);
   for (const r of remote.links as Array<Record<string, unknown>>) {
     const token = String(r.token || '');
-    if (!token || byToken.has(token)) continue;
+    if (!token) continue;
     const isActive = r.active !== false && r.status !== 'revoked';
+    const remoteDecision = parseCounterpartyDecision(
+      r.counterparty_decision ?? r.counterpartyDecision,
+    );
+    const remoteRespondedAt =
+      typeof (r.counterparty_responded_at ?? r.counterpartyRespondedAt) === 'string'
+        ? String(r.counterparty_responded_at ?? r.counterpartyRespondedAt)
+        : undefined;
+    const remoteMatchScoreRaw = r.match_score ?? r.matchScore;
+    const remoteMatchScore =
+      typeof remoteMatchScoreRaw === 'number' && Number.isFinite(remoteMatchScoreRaw)
+        ? Math.round(remoteMatchScoreRaw)
+        : undefined;
+    const rawHighlights = r.shared_highlights ?? r.sharedHighlights;
+    const remoteHighlights = Array.isArray(rawHighlights)
+      ? rawHighlights.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : undefined;
+    const remoteCcSubject =
+      typeof (r.cc_intro_subject ?? r.ccIntroSubject) === 'string'
+        ? String(r.cc_intro_subject ?? r.ccIntroSubject)
+        : undefined;
+    const remoteCcBody =
+      typeof (r.cc_intro_body ?? r.ccIntroBody) === 'string'
+        ? String(r.cc_intro_body ?? r.ccIntroBody)
+        : undefined;
+    const remoteCcStatus =
+      typeof (r.cc_intro_status ?? r.ccIntroStatus) === 'string'
+        ? String(r.cc_intro_status ?? r.ccIntroStatus)
+        : undefined;
+    const remoteOwnerName =
+      typeof (r.owner_name ?? r.ownerName) === 'string'
+        ? String(r.owner_name ?? r.ownerName)
+        : undefined;
+
+    const existing = byToken.get(token);
+    if (existing) {
+      byToken.set(token, {
+        ...existing,
+        status: isActive ? existing.status : 'revoked',
+        ownerName: existing.ownerName || remoteOwnerName,
+        matchScore: existing.matchScore ?? remoteMatchScore,
+        sharedHighlights:
+          existing.sharedHighlights && existing.sharedHighlights.length > 0
+            ? existing.sharedHighlights
+            : remoteHighlights,
+        counterpartyDecision:
+          remoteDecision && remoteDecision !== 'pending'
+            ? remoteDecision
+            : existing.counterpartyDecision || remoteDecision || 'pending',
+        counterpartyRespondedAt: remoteRespondedAt || existing.counterpartyRespondedAt,
+        ccIntroSubject: remoteCcSubject || existing.ccIntroSubject,
+        ccIntroBody: remoteCcBody || existing.ccIntroBody,
+        ccIntroStatus: remoteCcStatus || existing.ccIntroStatus,
+        escalationsCount: Math.max(
+          existing.escalationsCount || 0,
+          Number(r.escalated_count ?? r.escalationsCount ?? 0),
+        ),
+      });
+      continue;
+    }
+
     byToken.set(token, {
       id: token,
       token,
@@ -1458,11 +1573,19 @@ export async function loadReceptionLinksMobile(): Promise<ReceptionLink[]> {
       candidateName: String(r.candidate_name || r.candidateName || 'Guest'),
       candidateOrg: String(r.candidate_org || r.candidateOrg || ''),
       intent: String(r.intent_title || r.intent || ''),
+      ownerName: remoteOwnerName,
       status: isActive ? 'active' : 'revoked',
       createdAt: String(r.created_at || r.createdAt || nowIso()),
       expiresAt: addDaysDateString(14),
       approvedMaterialIds: [],
       escalationsCount: Number(r.escalated_count ?? r.escalationsCount ?? 0),
+      matchScore: remoteMatchScore,
+      sharedHighlights: remoteHighlights,
+      counterpartyDecision: remoteDecision || 'pending',
+      counterpartyRespondedAt: remoteRespondedAt,
+      ccIntroSubject: remoteCcSubject,
+      ccIntroBody: remoteCcBody,
+      ccIntroStatus: remoteCcStatus,
     });
   }
   const merged = Array.from(byToken.values()).sort(
@@ -1481,6 +1604,14 @@ export async function createReceptionLinkMobile(
   const enabledIds = (input.approvedMaterials || [])
     .filter(m => m.enabled)
     .map(m => m.id);
+  const cleanHighlights = (input.sharedHighlights || [])
+    .map(h => h.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  const normalizedScore =
+    typeof input.matchScore === 'number' && Number.isFinite(input.matchScore)
+      ? Math.max(1, Math.min(100, Math.round(input.matchScore)))
+      : undefined;
 
   let link: ReceptionLink = {
     id: token,
@@ -1490,12 +1621,16 @@ export async function createReceptionLinkMobile(
     candidateName: input.candidate.name,
     candidateOrg: input.candidate.organization,
     intent: input.intent,
+    ownerName: input.ownerName || 'Founder',
     betId: input.betId,
     status: 'active',
     createdAt: nowIso(),
     expiresAt: addDaysDateString(14),
     approvedMaterialIds: enabledIds,
     escalationsCount: 0,
+    matchScore: normalizedScore,
+    sharedHighlights: cleanHighlights.length > 0 ? cleanHighlights : undefined,
+    counterpartyDecision: 'pending',
   };
 
   if (baseUrl) {
@@ -1510,6 +1645,8 @@ export async function createReceptionLinkMobile(
           candidate_name: link.candidateName,
           candidate_org: link.candidateOrg,
           intent_title: link.intent,
+          match_score: normalizedScore,
+          shared_highlights: cleanHighlights,
         }),
       },
       4000,
@@ -1529,6 +1666,86 @@ export async function createReceptionLinkMobile(
   const next = [link, ...existing.filter(l => l.id !== link.id)];
   await writeLocalReceptionLinks(next);
   return link;
+}
+
+export async function respondToReceptionDecisionMobile(
+  token: string,
+  decision: 'accepted' | 'declined',
+  options?: { ownerName?: string },
+): Promise<{ ok: boolean; link: ReceptionLink | null; synced: boolean }> {
+  const cleanToken = (token || '').trim();
+  if (!cleanToken) return { ok: false, link: null, synced: false };
+
+  let synced = false;
+  let remoteRespondedAt: string | undefined;
+  let remoteCcSubject: string | undefined;
+  let remoteCcBody: string | undefined;
+  let remoteCcStatus: string | undefined;
+
+  const baseUrl = getCachedApiBaseUrl();
+  if (baseUrl) {
+    const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/reception/public/${encodeURIComponent(cleanToken)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      },
+      4500,
+    );
+    if (remote && remote.ok !== false) {
+      synced = true;
+      const ccObj = (remote.cc_intro || remote.ccIntro) as Record<string, unknown> | undefined;
+      if (typeof (remote.responded_at ?? remote.counterparty_responded_at ?? remote.counterpartyRespondedAt) === 'string') {
+        remoteRespondedAt = String(
+          remote.responded_at ?? remote.counterparty_responded_at ?? remote.counterpartyRespondedAt,
+        );
+      }
+      const rawSubj = remote.cc_intro_subject ?? remote.ccIntroSubject ?? ccObj?.subject;
+      const rawBody = remote.cc_intro_body ?? remote.ccIntroBody ?? ccObj?.body;
+      const rawStatus = remote.cc_intro_status ?? remote.ccIntroStatus ?? ccObj?.status;
+      if (typeof rawSubj === 'string' && rawSubj.trim()) remoteCcSubject = rawSubj.trim();
+      if (typeof rawBody === 'string' && rawBody.trim()) remoteCcBody = rawBody.trim();
+      if (typeof rawStatus === 'string' && rawStatus.trim()) remoteCcStatus = rawStatus.trim();
+    }
+  }
+
+  const existing = await readLocalReceptionLinks();
+  const idx = existing.findIndex(l => l.token === cleanToken || l.id === cleanToken);
+  if (idx < 0) {
+    return { ok: synced, link: null, synced };
+  }
+
+  const current = existing[idx];
+  const respondedAt = remoteRespondedAt || nowIso();
+
+  let ccIntroSubject = current.ccIntroSubject;
+  let ccIntroBody = current.ccIntroBody;
+  let ccIntroStatus = current.ccIntroStatus;
+
+  if (decision === 'accepted') {
+    const generated = buildBoardyCcIntroMobile(current, options?.ownerName);
+    ccIntroSubject = remoteCcSubject || generated.subject;
+    ccIntroBody = remoteCcBody || generated.body;
+    ccIntroStatus = remoteCcStatus || 'ready';
+  } else {
+    ccIntroStatus = remoteCcStatus || 'declined';
+  }
+
+  const updated: ReceptionLink = {
+    ...current,
+    ownerName: options?.ownerName || current.ownerName,
+    counterpartyDecision: decision,
+    counterpartyRespondedAt: respondedAt,
+    ccIntroSubject,
+    ccIntroBody,
+    ccIntroStatus,
+  };
+
+  const next = [...existing];
+  next[idx] = updated;
+  await writeLocalReceptionLinks(next);
+
+  return { ok: true, link: updated, synced };
 }
 
 export async function revokeReceptionLinkMobile(linkId: string): Promise<ReceptionLink | null> {

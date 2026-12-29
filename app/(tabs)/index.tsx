@@ -70,6 +70,7 @@ import {
 import {
   ApprovedMaterialItem,
   askReceptionTwinMobile,
+  buildBoardyCcIntroMobile,
   computeFitPathTiming,
   createReceptionLinkMobile,
   fetchInterventionsMobile,
@@ -86,6 +87,7 @@ import {
   PlaybookCard,
   ReceptionLink,
   ReceptionTwinAnswer,
+  respondToReceptionDecisionMobile,
   revokeReceptionLinkMobile,
   saveApprovedMaterialsMobile,
   saveCalibrationMobile,
@@ -252,6 +254,31 @@ function isPositiveOutcomeStage(stage: OutcomeStage): boolean {
   );
 }
 
+function buildSharedHighlights(
+  candidate: HuntedCandidate,
+  preMatch?: TwinPreMatchResult,
+  intentText?: string,
+): string[] {
+  const bullets = (preMatch?.synergyBullets || [])
+    .map(b => b.trim())
+    .filter(Boolean);
+  if (bullets.length >= 2) return bullets.slice(0, 3);
+
+  const list: string[] = [...bullets];
+  const summary = preMatch?.synergySummary?.trim();
+  if (summary && !list.includes(summary)) {
+    list.push(summary);
+  }
+  if (list.length < 2 && candidate.role && candidate.organization) {
+    list.push(`Relevant overlap with ${candidate.role} work at ${candidate.organization}.`);
+  }
+  if (list.length < 3 && intentText?.trim()) {
+    const shortIntent = intentText.trim().length > 68 ? `${intentText.trim().slice(0, 65)}…` : intentText.trim();
+    list.push(`Aligned timing around ${shortIntent}.`);
+  }
+  return list.slice(0, 3);
+}
+
 export default function BroadcastScreen() {
   const router = useRouter();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
@@ -305,7 +332,8 @@ export default function BroadcastScreen() {
   // Inline Expansion, Transcripts & Private Prep Focus
   const [expandedCandidateKey, setExpandedCandidateKey] = useState<string | null>(null);
   const [expandedTranscriptKeys, setExpandedTranscriptKeys] = useState<Record<string, boolean>>({});
-  const [guestPreviewOpenByKey, setGuestPreviewOpenByKey] = useState<Record<string, boolean>>({});
+  const [decisionModalCandidateKey, setDecisionModalCandidateKey] = useState<string | null>(null);
+  const [respondingDecision, setRespondingDecision] = useState<'accepted' | 'declined' | null>(null);
   const [highlightedMatchedKey, setHighlightedMatchedKey] = useState<string | null>(null);
   const [activeLoungeKey, setActiveLoungeKey] = useState<string | null>(null);
   const [loungeDetailTab, setLoungeDetailTab] = useState<LoungeDetailTab>('rehearsal');
@@ -706,6 +734,30 @@ export default function BroadcastScreen() {
       null
     );
   }, [activeLoungeCandidate, receptionLinks]);
+
+  const decisionModalCandidate = useMemo(() => {
+    if (!decisionModalCandidateKey) return null;
+    return candidateLookup.get(decisionModalCandidateKey) || null;
+  }, [candidateLookup, decisionModalCandidateKey]);
+
+  const decisionModalPreMatch = useMemo(() => {
+    if (!decisionModalCandidateKey) return undefined;
+    return (
+      preMatchesByKey[decisionModalCandidateKey] ||
+      persistedDecisions[decisionModalCandidateKey]?.preMatchSnapshot
+    );
+  }, [decisionModalCandidateKey, persistedDecisions, preMatchesByKey]);
+
+  const decisionModalLink = useMemo(() => {
+    if (!decisionModalCandidateKey) return null;
+    return (
+      receptionLinks.find(
+        l => l.candidateKey === decisionModalCandidateKey && l.status === 'active',
+      ) ||
+      receptionLinks.find(l => l.candidateKey === decisionModalCandidateKey) ||
+      null
+    );
+  }, [decisionModalCandidateKey, receptionLinks]);
 
   // Honest Happenstance "Searched" provenance: ONLY non-zero platforms
   const searchedNonZeroPlatforms = useMemo(() => {
@@ -1379,34 +1431,6 @@ export default function BroadcastScreen() {
     [visibleResults],
   );
 
-  const handleMarkCandidateAgreed = useCallback(
-    async (candidate: HuntedCandidate, preMatch?: TwinPreMatchResult) => {
-      const existing = persistedDecisionsRef.current[candidate.key];
-      const channel = existing?.approvedChannel || toApprovedChannel(preMatch?.recommendedChannel);
-      const saved = await savePreChatDecisionMobile(
-        preMatch?.sessionId || existing?.sessionId || '',
-        candidate.key,
-        'connected',
-        channel,
-        { candidate, preMatch },
-      );
-      setPersistedDecisions(prev => ({ ...prev, [candidate.key]: saved.record }));
-      if (preMatch) {
-        setPreMatchesByKey(prev => ({
-          ...prev,
-          [candidate.key]: {
-            ...preMatch,
-            decisionStatus: 'connected',
-            approvedChannel: channel,
-            outreachSentAt: saved.record.outreachSentAt,
-          },
-        }));
-      }
-      setHighlightedMatchedKey(candidate.key);
-    },
-    [],
-  );
-
   const handleApproveMatch = useCallback(
     async (
       candidate: HuntedCandidate,
@@ -1441,7 +1465,164 @@ export default function BroadcastScreen() {
     [],
   );
 
-  // LEAP 2: Lock Bet immutably into Ledger & Unlock Warm Intro + Reception Link
+  // Ensure a private bidirectional decision card link exists (silently created on "Want to meet")
+  const ensureReceptionLinkForCandidate = useCallback(
+    async (
+      candidate: HuntedCandidate,
+      preMatch?: TwinPreMatchResult,
+      betId?: string,
+    ): Promise<ReceptionLink> => {
+      const existingActive = receptionLinks.find(
+        l => l.candidateKey === candidate.key && l.status === 'active',
+      );
+      if (existingActive) return existingActive;
+
+      setCreatingLinkForKey(candidate.key);
+      try {
+        const scoreInfo = resolveScoreBreakdown(preMatch);
+        const matchScore =
+          scoreInfo?.overall ?? Math.max(1, Math.min(100, Math.round(preMatch?.mutualFitScore || candidate.matchPct || 84)));
+        const sharedHighlights = buildSharedHighlights(candidate, preMatch, activeIntentText);
+        const link = await createReceptionLinkMobile({
+          candidate,
+          intent: activeIntentText,
+          betId,
+          approvedMaterials,
+          ownerName: inviterDisplayName,
+          twinName,
+          matchScore,
+          sharedHighlights,
+        });
+        setReceptionLinks(prev => [link, ...prev.filter(l => l.id !== link.id)]);
+        return link;
+      } finally {
+        setCreatingLinkForKey(prev => (prev === candidate.key ? null : prev));
+      }
+    },
+    [activeIntentText, approvedMaterials, inviterDisplayName, receptionLinks, twinName],
+  );
+
+  // Step 1 (Biseoting): User clicks "Want to meet" -> record decision + silently create private match card link
+  const handleWantToMeet = useCallback(
+    async (
+      candidate: HuntedCandidate,
+      preMatch?: TwinPreMatchResult,
+      switchToConnected = false,
+    ) => {
+      const existingBet = ledgerBets.find(b => b.candidateKey === candidate.key);
+      await handleApproveMatch(candidate, preMatch, switchToConnected);
+      await ensureReceptionLinkForCandidate(candidate, preMatch, existingBet?.id);
+    },
+    [ensureReceptionLinkForCandidate, handleApproveMatch, ledgerBets],
+  );
+
+  const handleOpenDecisionCardPreview = useCallback(
+    async (candidate: HuntedCandidate, preMatch?: TwinPreMatchResult) => {
+      const existingBet = ledgerBets.find(b => b.candidateKey === candidate.key);
+      await ensureReceptionLinkForCandidate(candidate, preMatch, existingBet?.id);
+      setDecisionModalCandidateKey(candidate.key);
+    },
+    [ensureReceptionLinkForCandidate, ledgerBets],
+  );
+
+  const handleCopyPrivateMatchCardLink = useCallback(
+    async (candidate: HuntedCandidate, preMatch?: TwinPreMatchResult) => {
+      const existingBet = ledgerBets.find(b => b.candidateKey === candidate.key);
+      const link = await ensureReceptionLinkForCandidate(candidate, preMatch, existingBet?.id);
+      await markCopied(`link_${link.id}`, link.url);
+    },
+    [ensureReceptionLinkForCandidate, ledgerBets, markCopied],
+  );
+
+  // Step 2 -> Step 3: Real counterparty decision on the Visitor Decision Modal
+  const handleCounterpartyDecision = useCallback(
+    async (
+      candidate: HuntedCandidate,
+      link: ReceptionLink,
+      preMatch: TwinPreMatchResult | undefined,
+      decision: 'accepted' | 'declined',
+    ) => {
+      if (respondingDecision) return;
+      setRespondingDecision(decision);
+      try {
+        const res = await respondToReceptionDecisionMobile(link.token, decision, {
+          ownerName: inviterDisplayName,
+        });
+        if (res.link) {
+          const updatedLink = res.link;
+          setReceptionLinks(prev =>
+            prev.map(l => (l.id === updatedLink.id || l.token === updatedLink.token ? updatedLink : l)),
+          );
+        }
+
+        if (decision === 'accepted') {
+          const existing = persistedDecisionsRef.current[candidate.key];
+          const saved = await savePreChatDecisionMobile(
+            preMatch?.sessionId || existing?.sessionId || '',
+            candidate.key,
+            'connected',
+            'email',
+            { candidate, preMatch },
+          );
+          setPersistedDecisions(prev => ({ ...prev, [candidate.key]: saved.record }));
+          if (preMatch) {
+            setPreMatchesByKey(prev => ({
+              ...prev,
+              [candidate.key]: {
+                ...preMatch,
+                decisionStatus: 'connected',
+                approvedChannel: 'email',
+                outreachSentAt: saved.record.outreachSentAt,
+              },
+            }));
+          }
+          setHighlightedMatchedKey(candidate.key);
+        }
+
+        setDecisionModalCandidateKey(null);
+      } finally {
+        setRespondingDecision(null);
+      }
+    },
+    [inviterDisplayName, respondingDecision],
+  );
+
+  // Step 3 (Boardy): Send Double-CC Warm Intro Email
+  const handleSendBoardyCcEmail = useCallback(
+    async (candidate: HuntedCandidate, link?: ReceptionLink | null, preMatch?: TwinPreMatchResult) => {
+      const fallbackLink: ReceptionLink = link || {
+        id: `cc_${candidate.key}`,
+        token: `cc_${candidate.key}`,
+        url: '',
+        candidateKey: candidate.key,
+        candidateName: candidate.name,
+        candidateOrg: candidate.organization,
+        intent: activeIntentText,
+        ownerName: inviterDisplayName,
+        status: 'active',
+        createdAt: new Date().toISOString(),
+        expiresAt: '',
+        approvedMaterialIds: [],
+        escalationsCount: 0,
+        sharedHighlights: buildSharedHighlights(candidate, preMatch, activeIntentText),
+      };
+      const generated = buildBoardyCcIntroMobile(fallbackLink, inviterDisplayName);
+      const subject = link?.ccIntroSubject || generated.subject;
+      const body = link?.ccIntroBody || generated.body;
+      const mailtoUrl = buildMailtoUrl(candidate.email || '', subject, body);
+
+      await copyTextBestEffort(`${subject}\n\n${body}`);
+      Linking.openURL(mailtoUrl).catch(() => {
+        Share.share({
+          title: subject,
+          message: `${subject}\n\n${body}`,
+        }).catch(() => {});
+      });
+    },
+    [activeIntentText, inviterDisplayName],
+  );
+
+  // LEAP 2: Lock Bet immutably into Ledger & Create Private Bidirectional Decision Card
   const handleLockBet = useCallback(
     async (
       candidate: HuntedCandidate,
@@ -1457,17 +1638,19 @@ export default function BroadcastScreen() {
           fitPathTiming,
         });
         setLedgerBets(prev => [locked, ...prev.filter(b => b.id !== locked.id)]);
+        const pm = preMatchesByKey[candidate.key];
         await handleApproveMatch(
           candidate,
-          preMatchesByKey[candidate.key],
+          pm,
           false,
           toApprovedChannel(playbook.channel),
         );
+        await ensureReceptionLinkForCandidate(candidate, pm, locked.id);
       } finally {
         setLockingPlaybookId(null);
       }
     },
-    [activeIntentText, handleApproveMatch, preMatchesByKey],
+    [activeIntentText, ensureReceptionLinkForCandidate, handleApproveMatch, preMatchesByKey],
   );
 
   // Silently settle outcome in background ledger
@@ -2543,25 +2726,52 @@ export default function BroadcastScreen() {
                     (batchPreMatching && !loungePm?.ok);
                   const loungeDecision = getDecisionStatus(activeLoungeCandidate.key);
                   const loungeApproved = loungeDecision === 'approved';
-                  const loungeConnected = loungeDecision === 'connected';
+                  const linkAccepted =
+                    activeLoungeReceptionLink?.counterpartyDecision === 'accepted';
+                  const linkDeclined =
+                    activeLoungeReceptionLink?.counterpartyDecision === 'declined';
+                  const loungeConnected = loungeDecision === 'connected' || linkAccepted;
                   const loungeWaitingOnThem =
-                    (loungeApproved || Boolean(activeLoungeLockedBet)) && !loungeConnected;
-                  const loungeCopy = buildReachCopy(activeLoungeCandidate, loungePm);
+                    !loungeConnected && (loungeApproved || Boolean(activeLoungeLockedBet));
                   const isLiveLlm = loungePm?.engineMode === 'live_llm';
                   const fpt = activeLoungeStrategy?.fitPathTiming;
                   const scoreBreakdown = resolveScoreBreakdown(loungePm);
-                  const hasActiveInviteLink = Boolean(
-                    activeLoungeReceptionLink && activeLoungeReceptionLink.status === 'active',
-                  );
-                  const guestPreviewOpen = Boolean(
-                    guestPreviewOpenByKey[activeLoungeCandidate.key],
-                  );
-                  const activeLinkAnswer = activeLoungeReceptionLink
-                    ? testAskAnswersByLinkId[activeLoungeReceptionLink.id]
-                    : undefined;
                   const step1Done = loungeWaitingOnThem || loungeConnected;
                   const step2Done = loungeConnected;
                   const step3Done = loungeConnected;
+                  const fallbackCcLink: ReceptionLink = activeLoungeReceptionLink || {
+                    id: `cc_${activeLoungeCandidate.key}`,
+                    token: `cc_${activeLoungeCandidate.key}`,
+                    url: '',
+                    candidateKey: activeLoungeCandidate.key,
+                    candidateName: activeLoungeCandidate.name,
+                    candidateOrg: activeLoungeCandidate.organization,
+                    intent: activeIntentText,
+                    ownerName: inviterDisplayName,
+                    status: 'active',
+                    createdAt: new Date().toISOString(),
+                    expiresAt: '',
+                    approvedMaterialIds: [],
+                    escalationsCount: 0,
+                    matchScore: scoreBreakdown?.overall,
+                    sharedHighlights: buildSharedHighlights(
+                      activeLoungeCandidate,
+                      loungePm,
+                      activeIntentText,
+                    ),
+                  };
+                  const builtCcIntro = buildBoardyCcIntroMobile(
+                    fallbackCcLink,
+                    inviterDisplayName,
+                  );
+                  const ccIntroSubject =
+                    activeLoungeReceptionLink?.ccIntroSubject || builtCcIntro.subject;
+                  const ccIntroBody =
+                    activeLoungeReceptionLink?.ccIntroBody || builtCcIntro.body;
+                  const isLinkCopied =
+                    Boolean(activeLoungeReceptionLink) &&
+                    copiedId === `link_${activeLoungeReceptionLink?.id}`;
+                  const isCcCopied = copiedId === `cc_intro_${activeLoungeCandidate.key}`;
 
                   return (
                     <View style={styles.loungeCard}>
@@ -2988,8 +3198,8 @@ export default function BroadcastScreen() {
                       )}
 
                       {/* ===============================================================
-                          3-STEP DOUBLE OPT-IN & WARM INTRO SECTION
-                          1. You approve -> 2. {FirstName} opts in -> 3. Warm intro
+                          3-STEP DOUBLE OPT-IN (BISEOTING + BOARDY DOUBLE-CC WARM INTRO)
+                          1. Want to meet -> 2. {FirstName} decides -> 3. Mutual CC intro
                          =============================================================== */}
                       <View style={styles.doubleOptInBox}>
                         {/* 3-Step Visual Stepper */}
@@ -3014,7 +3224,7 @@ export default function BroadcastScreen() {
                               ]}
                               numberOfLines={1}
                             >
-                              1. You approve
+                              1. Want to meet
                             </Text>
                           </View>
 
@@ -3040,7 +3250,7 @@ export default function BroadcastScreen() {
                               ]}
                               numberOfLines={1}
                             >
-                              2. {loungeFirst} opts in
+                              2. {loungeFirst} decides
                             </Text>
                           </View>
 
@@ -3062,364 +3272,231 @@ export default function BroadcastScreen() {
                               ]}
                               numberOfLines={1}
                             >
-                              3. Warm intro
+                              3. Mutual intro
                             </Text>
                           </View>
                         </View>
 
-                        {/* STATE 1: Not yet approved */}
+                        {/* STEP 1: Pure Biseoting — Want to meet / Pass + Privacy Line */}
                         {!loungeWaitingOnThem && !loungeConnected ? (
-                          <View style={styles.optInDecisionRow}>
-                            <Pressable
-                              onPress={() =>
-                                handleApproveMatch(activeLoungeCandidate, loungePm, false)
-                              }
-                              style={({ pressed }) => [
-                                styles.optInPrimaryBtn,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Text style={styles.optInPrimaryBtnText} numberOfLines={1}>
-                                Yes, request warm intro →
-                              </Text>
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() =>
-                                handlePassMatch(activeLoungeCandidate, loungePm)
-                              }
-                              style={({ pressed }) => [
-                                styles.optInPassBtn,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Text style={styles.optInPassBtnText}>Pass</Text>
-                            </Pressable>
-                          </View>
-                        ) : null}
-
-                        {/* STATE 2: You approved — Waiting on them (Warm Intro Toolkit) */}
-                        {loungeWaitingOnThem ? (
-                          <View style={styles.waitingToolkitStack}>
-                            <View style={styles.waitingStatusRow}>
-                              <View style={styles.waitingStatusPill}>
-                                <Text style={styles.waitingStatusPillText}>
-                                  Waiting on {loungeFirst} to opt in
-                                </Text>
-                              </View>
+                          <View style={styles.biseotingStep1Wrap}>
+                            <View style={styles.optInDecisionRow}>
                               <Pressable
                                 onPress={() =>
-                                  markCopied(
-                                    `warm_note_${activeLoungeCandidate.key}`,
-                                    `${loungeCopy.emailSubject}\n\n${loungeCopy.emailBody}`,
-                                  )
+                                  handleWantToMeet(activeLoungeCandidate, loungePm, false)
                                 }
+                                disabled={creatingLinkForKey === activeLoungeCandidate.key}
                                 style={({ pressed }) => [
-                                  styles.copyMiniBtn,
+                                  styles.optInPrimaryBtn,
+                                  creatingLinkForKey === activeLoungeCandidate.key &&
+                                    styles.btnDisabled,
                                   pressed && styles.pressed,
                                 ]}
                               >
-                                {copiedId === `warm_note_${activeLoungeCandidate.key}` ? (
-                                  <Check color={Colors.signalLive} size={11.5} strokeWidth={2.5} />
+                                {creatingLinkForKey === activeLoungeCandidate.key ? (
+                                  <ActivityIndicator size="small" color={Colors.ctaInk} />
                                 ) : (
-                                  <Copy color={Colors.inkSecondary} size={11.5} strokeWidth={2} />
+                                  <Text style={styles.optInPrimaryBtnText} numberOfLines={1}>
+                                    Want to meet
+                                  </Text>
                                 )}
-                                <Text
-                                  style={[
-                                    styles.copyMiniBtnText,
-                                    copiedId === `warm_note_${activeLoungeCandidate.key}` &&
-                                      styles.copyMiniBtnTextDone,
-                                  ]}
-                                >
-                                  {copiedId === `warm_note_${activeLoungeCandidate.key}`
-                                    ? 'Copied note'
-                                    : 'Copy intro note'}
-                                </Text>
+                              </Pressable>
+
+                              <Pressable
+                                onPress={() =>
+                                  handlePassMatch(activeLoungeCandidate, loungePm)
+                                }
+                                style={({ pressed }) => [
+                                  styles.optInPassBtn,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Text style={styles.optInPassBtnText}>Pass</Text>
                               </Pressable>
                             </View>
 
-                            <View style={styles.warmDraftPreviewBox}>
-                              <Text style={styles.warmIntroSubject} numberOfLines={1}>
-                                {loungeCopy.emailSubject}
-                              </Text>
-                              <Text style={styles.warmIntroBody} numberOfLines={3}>
-                                {loungeCopy.emailBody}
+                            <View style={styles.privacyNoticeRow}>
+                              <Lock color={Colors.inkTertiary} size={11.5} strokeWidth={2} />
+                              <Text style={styles.privacyNoticeText}>
+                                Contact details stay private until {loungeFirst} also says yes.
                               </Text>
                             </View>
+                          </View>
+                        ) : null}
 
-                            {/* One-tap Create invite page / Preview guest page */}
-                            <View style={styles.invitePageActionRow}>
-                              {!hasActiveInviteLink ? (
+                        {/* STEP 2: Calm Waiting State — Zero Cold Email, Zero Fake Buttons */}
+                        {loungeWaitingOnThem ? (
+                          linkDeclined ? (
+                            <View style={styles.waitingCalmCard}>
+                              <View style={styles.waitingCalmHeader}>
+                                <View style={styles.waitingDeclinedDot} />
+                                <Text style={styles.waitingCalmTitle}>
+                                  {loungeFirst} passed politely
+                                </Text>
+                              </View>
+                              <Text style={styles.waitingCalmSubtext}>
+                                No awkwardness — your contact details stayed completely private.
+                              </Text>
+                              <Pressable
+                                onPress={() =>
+                                  handlePassMatch(activeLoungeCandidate, loungePm)
+                                }
+                                style={({ pressed }) => [
+                                  styles.optInPassBtn,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Text style={styles.optInPassBtnText}>Move to next match</Text>
+                              </Pressable>
+                            </View>
+                          ) : (
+                            <View style={styles.waitingCalmCard}>
+                              <View style={styles.waitingCalmHeader}>
+                                <View style={styles.waitingCalmDot} />
+                                <Text style={styles.waitingCalmTitle}>
+                                  Waiting for {loungeFirst} to decide privately
+                                </Text>
+                              </View>
+
+                              <Text style={styles.waitingCalmSubtext}>
+                                Your private match card is ready. Contact details and double-CC
+                                intro unlock automatically once {loungeFirst} also says yes.
+                              </Text>
+
+                              <View style={styles.waitingCalmActionsCol}>
                                 <Pressable
                                   onPress={() =>
-                                    handleGenerateReceptionLink(
+                                    handleOpenDecisionCardPreview(
                                       activeLoungeCandidate,
-                                      activeLoungeLockedBet?.id,
+                                      loungePm,
                                     )
                                   }
                                   disabled={creatingLinkForKey === activeLoungeCandidate.key}
                                   style={({ pressed }) => [
-                                    styles.inviteActionPillDark,
+                                    styles.previewDecisionCardBtn,
+                                    creatingLinkForKey === activeLoungeCandidate.key &&
+                                      styles.btnDisabled,
                                     pressed && styles.pressed,
                                   ]}
                                 >
                                   {creatingLinkForKey === activeLoungeCandidate.key ? (
                                     <ActivityIndicator size="small" color={Colors.ctaInk} />
                                   ) : (
-                                    <Link2 color={Colors.ctaInk} size={12.5} strokeWidth={2.1} />
+                                    <Sparkles color={Colors.ctaInk} size={13.5} strokeWidth={2.1} />
                                   )}
-                                  <Text style={styles.inviteActionPillDarkText}>
-                                    Create invite page
+                                  <Text
+                                    style={styles.previewDecisionCardBtnText}
+                                    numberOfLines={1}
+                                  >
+                                    Preview {loungeFirst}&apos;s decision card
                                   </Text>
                                 </Pressable>
-                              ) : (
-                                <>
-                                  <Pressable
-                                    onPress={() =>
-                                      setGuestPreviewOpenByKey(prev => ({
-                                        ...prev,
-                                        [activeLoungeCandidate.key]: !prev[activeLoungeCandidate.key],
-                                      }))
-                                    }
-                                    style={({ pressed }) => [
-                                      styles.inviteActionPillDark,
-                                      pressed && styles.pressed,
-                                    ]}
-                                  >
-                                    <Link2 color={Colors.ctaInk} size={12.5} strokeWidth={2.1} />
-                                    <Text style={styles.inviteActionPillDarkText}>
-                                      {guestPreviewOpen
-                                        ? 'Hide guest preview'
-                                        : 'Preview guest page'}
-                                    </Text>
-                                  </Pressable>
 
-                                  <Pressable
-                                    onPress={() => {
-                                      if (activeLoungeReceptionLink) {
-                                        markCopied(
-                                          `link_${activeLoungeReceptionLink.id}`,
-                                          activeLoungeReceptionLink.url,
-                                        );
-                                      }
-                                    }}
-                                    style={({ pressed }) => [
-                                      styles.reachPill,
-                                      styles.reachPillReady,
-                                      pressed && styles.pressed,
-                                    ]}
-                                  >
-                                    <Copy color={Colors.inkPrimary} size={12.5} strokeWidth={2} />
-                                    <Text style={styles.reachPillText}>
-                                      {activeLoungeReceptionLink &&
-                                      copiedId === `link_${activeLoungeReceptionLink.id}`
-                                        ? 'Copied link'
-                                        : 'Copy link'}
-                                    </Text>
-                                  </Pressable>
-                                </>
-                              )}
-                            </View>
-
-                            {/* Expandable Guest Page Preview */}
-                            {hasActiveInviteLink &&
-                            activeLoungeReceptionLink &&
-                            guestPreviewOpen ? (
-                              <View style={styles.receptionCard}>
-                                <View style={styles.receptionUrlBox}>
-                                  <Text style={styles.receptionUrlText} numberOfLines={1}>
-                                    {activeLoungeReceptionLink.url}
-                                  </Text>
-                                  <View style={styles.receptionUrlActions}>
-                                    <Pressable
-                                      onPress={() => {
-                                        Share.share({
-                                          title: `Private intro page for ${loungeFirst}`,
-                                          message: `Hi ${loungeFirst} — here is a private page where you can skim my background or ask a quick question: ${activeLoungeReceptionLink.url}`,
-                                        }).catch(() => {});
-                                      }}
-                                      style={({ pressed }) => [
-                                        styles.copyMiniBtn,
-                                        pressed && styles.pressed,
-                                      ]}
-                                    >
-                                      <Text style={styles.copyMiniBtnText}>Share</Text>
-                                    </Pressable>
-                                    <Pressable
-                                      onPress={() =>
-                                        handleRevokeReceptionLink(activeLoungeReceptionLink.id)
-                                      }
-                                      style={({ pressed }) => [
-                                        styles.revokeMiniBtn,
-                                        pressed && styles.pressed,
-                                      ]}
-                                    >
-                                      <Text style={styles.revokeMiniBtnText}>Turn off</Text>
-                                    </Pressable>
-                                  </View>
-                                </View>
-
-                                <View style={styles.testAskWrap}>
-                                  <Text style={styles.testAskLabel}>
-                                    Preview how {twinName} answers {loungeFirst}
-                                  </Text>
-                                  <View style={styles.testAskInputRow}>
-                                    <TextInput
-                                      value={testAskDraft}
-                                      onChangeText={setTestAskDraft}
-                                      onSubmitEditing={() =>
-                                        handleTestAskReceptionTwin(activeLoungeReceptionLink)
-                                      }
-                                      placeholder={`Ask a question as ${loungeFirst}…`}
-                                      placeholderTextColor={Colors.inkTertiary}
-                                      style={styles.testAskInput}
+                                <Pressable
+                                  onPress={() =>
+                                    handleCopyPrivateMatchCardLink(
+                                      activeLoungeCandidate,
+                                      loungePm,
+                                    )
+                                  }
+                                  disabled={creatingLinkForKey === activeLoungeCandidate.key}
+                                  style={({ pressed }) => [
+                                    styles.copyPrivateLinkBtn,
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  {isLinkCopied ? (
+                                    <Check
+                                      color={Colors.signalLive}
+                                      size={13}
+                                      strokeWidth={2.5}
                                     />
-                                    <Pressable
-                                      onPress={() =>
-                                        handleTestAskReceptionTwin(activeLoungeReceptionLink)
-                                      }
-                                      disabled={!testAskDraft.trim() || testAskLoading}
-                                      style={({ pressed }) => [
-                                        styles.testAskSendBtn,
-                                        (!testAskDraft.trim() || testAskLoading) &&
-                                          styles.btnDisabled,
-                                        pressed && styles.pressed,
-                                      ]}
-                                    >
-                                      {testAskLoading ? (
-                                        <ActivityIndicator size="small" color={Colors.ctaInk} />
-                                      ) : (
-                                        <Send color={Colors.ctaInk} size={12.5} strokeWidth={2.1} />
-                                      )}
-                                    </Pressable>
-                                  </View>
-
-                                  {activeLinkAnswer ? (
-                                    <View
-                                      style={[
-                                        styles.receptionAnswerBox,
-                                        activeLinkAnswer.escalatedToOwner &&
-                                          styles.receptionAnswerBoxGuardrail,
-                                      ]}
-                                    >
-                                      <View style={styles.receptionAnswerHead}>
-                                        {activeLinkAnswer.escalatedToOwner ? (
-                                          <ShieldAlert
-                                            color={Colors.signalDanger}
-                                            size={12.5}
-                                            strokeWidth={2.2}
-                                          />
-                                        ) : (
-                                          <ShieldCheck
-                                            color={Colors.signalLive}
-                                            size={12.5}
-                                            strokeWidth={2.2}
-                                          />
-                                        )}
-                                        <Text
-                                          style={[
-                                            styles.receptionAnswerTag,
-                                            activeLinkAnswer.escalatedToOwner &&
-                                              styles.receptionAnswerTagGuardrail,
-                                          ]}
-                                        >
-                                          {activeLinkAnswer.escalatedToOwner
-                                            ? 'Forwarded to you'
-                                            : 'From your shared Q&A'}
-                                        </Text>
-                                      </View>
-                                      <Text style={styles.receptionAnswerBody}>
-                                        {activeLinkAnswer.reply}
-                                      </Text>
-                                    </View>
-                                  ) : null}
-                                </View>
+                                  ) : (
+                                    <Link2
+                                      color={Colors.inkPrimary}
+                                      size={13}
+                                      strokeWidth={2}
+                                    />
+                                  )}
+                                  <Text
+                                    style={[
+                                      styles.copyPrivateLinkBtnText,
+                                      isLinkCopied && styles.copyMiniBtnTextDone,
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {isLinkCopied
+                                      ? 'Copied private match card link'
+                                      : 'Copy private match card link'}
+                                  </Text>
+                                </Pressable>
                               </View>
-                            ) : null}
-
-                            {/* External Reach Channels: X · LinkedIn · GitHub */}
-                            <View style={styles.reachActionRow}>
-                              <Pressable
-                                onPress={() =>
-                                  handleOpenReachChannel(activeLoungeCandidate, 'x', false)
-                                }
-                                style={({ pressed }) => [
-                                  styles.reachPill,
-                                  styles.reachPillReady,
-                                  pressed && styles.pressed,
-                                ]}
-                              >
-                                <ExternalLink
-                                  color={Colors.inkPrimary}
-                                  size={12.5}
-                                  strokeWidth={1.9}
-                                />
-                                <Text style={styles.reachPillText}>X</Text>
-                              </Pressable>
-
-                              <Pressable
-                                onPress={() =>
-                                  handleOpenReachChannel(activeLoungeCandidate, 'linkedin', false)
-                                }
-                                style={({ pressed }) => [
-                                  styles.reachPill,
-                                  styles.reachPillReady,
-                                  pressed && styles.pressed,
-                                ]}
-                              >
-                                <ExternalLink
-                                  color={Colors.inkPrimary}
-                                  size={12.5}
-                                  strokeWidth={1.9}
-                                />
-                                <Text style={styles.reachPillText}>LinkedIn</Text>
-                              </Pressable>
-
-                              <Pressable
-                                onPress={() =>
-                                  handleOpenReachChannel(activeLoungeCandidate, 'github', false)
-                                }
-                                style={({ pressed }) => [
-                                  styles.reachPill,
-                                  styles.reachPillReady,
-                                  pressed && styles.pressed,
-                                ]}
-                              >
-                                <ExternalLink
-                                  color={Colors.inkPrimary}
-                                  size={12.5}
-                                  strokeWidth={1.9}
-                                />
-                                <Text style={styles.reachPillText}>GitHub</Text>
-                              </Pressable>
                             </View>
-
-                            {/* Confirm Other Side Opted In */}
-                            <Pressable
-                              onPress={() =>
-                                handleMarkCandidateAgreed(activeLoungeCandidate, loungePm)
-                              }
-                              style={({ pressed }) => [
-                                styles.markAgreedBtn,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Check color={Colors.signalLive} size={14} strokeWidth={2.5} />
-                              <Text style={styles.markAgreedBtnText}>
-                                Mark {loungeFirst} agreed ✓
-                              </Text>
-                            </Pressable>
-                          </View>
+                          )
                         ) : null}
 
-                        {/* STATE 3: Mutual Match — Both Sides Agreed */}
+                        {/* STEP 3: Mutual Match — True Boardy Double-CC Warm Intro + Voice Room */}
                         {loungeConnected ? (
                           <View style={styles.mutualMatchStack}>
                             <View style={styles.mutualBanner}>
                               <Check color={Colors.signalLive} size={13.5} strokeWidth={2.6} />
                               <Text style={styles.mutualBannerText}>
-                                ✓ Both sides agreed · Intro unlocked
+                                ✓ Mutual Match · Both sides said yes
                               </Text>
+                            </View>
+
+                            {/* Boardy Double-CC Warm Intro Email Preview */}
+                            <View style={styles.boardyCcCard}>
+                              <View style={styles.boardyCcMetaRow}>
+                                <View style={styles.boardyCcToWrap}>
+                                  <Text style={styles.boardyCcToLabel} numberOfLines={1}>
+                                    To: You &amp; {loungeFirst}
+                                  </Text>
+                                  <View style={styles.boardyCcTag}>
+                                    <Text style={styles.boardyCcTagText}>CC Intro</Text>
+                                  </View>
+                                </View>
+
+                                <Pressable
+                                  onPress={() =>
+                                    markCopied(
+                                      `cc_intro_${activeLoungeCandidate.key}`,
+                                      `${ccIntroSubject}\n\n${ccIntroBody}`,
+                                    )
+                                  }
+                                  style={({ pressed }) => [
+                                    styles.copyMiniBtn,
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  {isCcCopied ? (
+                                    <Check
+                                      color={Colors.signalLive}
+                                      size={11.5}
+                                      strokeWidth={2.5}
+                                    />
+                                  ) : (
+                                    <Copy
+                                      color={Colors.inkSecondary}
+                                      size={11.5}
+                                      strokeWidth={2}
+                                    />
+                                  )}
+                                  <Text
+                                    style={[
+                                      styles.copyMiniBtnText,
+                                      isCcCopied && styles.copyMiniBtnTextDone,
+                                    ]}
+                                  >
+                                    {isCcCopied ? 'Copied' : 'Copy'}
+                                  </Text>
+                                </Pressable>
+                              </View>
+
+                              <Text style={styles.boardyCcSubject} numberOfLines={1}>
+                                {ccIntroSubject}
+                              </Text>
+                              <Text style={styles.boardyCcBody}>{ccIntroBody}</Text>
                             </View>
 
                             <View style={styles.mutualActionsRow}>
@@ -3431,12 +3508,18 @@ export default function BroadcastScreen() {
                                 ]}
                               >
                                 <Phone color={Colors.ctaInk} size={14} strokeWidth={2.1} />
-                                <Text style={styles.joinVoicePrimaryBtnText}>Join Voice Room</Text>
+                                <Text style={styles.joinVoicePrimaryBtnText}>
+                                  Join Voice Room
+                                </Text>
                               </Pressable>
 
                               <Pressable
                                 onPress={() =>
-                                  handleOpenReachChannel(activeLoungeCandidate, 'email', false)
+                                  handleSendBoardyCcEmail(
+                                    activeLoungeCandidate,
+                                    activeLoungeReceptionLink,
+                                    loungePm,
+                                  )
                                 }
                                 style={({ pressed }) => [
                                   styles.emailIntroSecondaryBtn,
@@ -3444,63 +3527,9 @@ export default function BroadcastScreen() {
                                 ]}
                               >
                                 <Mail color={Colors.inkPrimary} size={13.5} strokeWidth={2} />
-                                <Text style={styles.emailIntroSecondaryBtnText}>Email intro</Text>
-                              </Pressable>
-                            </View>
-
-                            <View style={styles.reachActionRow}>
-                              <Pressable
-                                onPress={() =>
-                                  handleOpenReachChannel(activeLoungeCandidate, 'x', false)
-                                }
-                                style={({ pressed }) => [
-                                  styles.reachPill,
-                                  styles.reachPillReady,
-                                  pressed && styles.pressed,
-                                ]}
-                              >
-                                <ExternalLink
-                                  color={Colors.inkPrimary}
-                                  size={12.5}
-                                  strokeWidth={1.9}
-                                />
-                                <Text style={styles.reachPillText}>X</Text>
-                              </Pressable>
-
-                              <Pressable
-                                onPress={() =>
-                                  handleOpenReachChannel(activeLoungeCandidate, 'linkedin', false)
-                                }
-                                style={({ pressed }) => [
-                                  styles.reachPill,
-                                  styles.reachPillReady,
-                                  pressed && styles.pressed,
-                                ]}
-                              >
-                                <ExternalLink
-                                  color={Colors.inkPrimary}
-                                  size={12.5}
-                                  strokeWidth={1.9}
-                                />
-                                <Text style={styles.reachPillText}>LinkedIn</Text>
-                              </Pressable>
-
-                              <Pressable
-                                onPress={() =>
-                                  handleOpenReachChannel(activeLoungeCandidate, 'github', false)
-                                }
-                                style={({ pressed }) => [
-                                  styles.reachPill,
-                                  styles.reachPillReady,
-                                  pressed && styles.pressed,
-                                ]}
-                              >
-                                <ExternalLink
-                                  color={Colors.inkPrimary}
-                                  size={12.5}
-                                  strokeWidth={1.9}
-                                />
-                                <Text style={styles.reachPillText}>GitHub</Text>
+                                <Text style={styles.emailIntroSecondaryBtnText}>
+                                  Send CC Intro Email
+                                </Text>
                               </Pressable>
                             </View>
                           </View>
@@ -4352,17 +4381,17 @@ export default function BroadcastScreen() {
                               onPress={() => handlePassMatch(candidate, preMatch)}
                               style={({ pressed }) => [styles.passBtn, pressed && styles.pressed]}
                             >
-                              <Text style={styles.passBtnText}>Skip</Text>
+                              <Text style={styles.passBtnText}>Pass</Text>
                             </Pressable>
 
                             <Pressable
-                              onPress={() => handleApproveMatch(candidate, preMatch, true)}
+                              onPress={() => handleWantToMeet(candidate, preMatch, true)}
                               style={({ pressed }) => [
                                 styles.approveBtn,
                                 pressed && styles.pressed,
                               ]}
                             >
-                              <Text style={styles.approveBtnText}>Approve intro →</Text>
+                              <Text style={styles.approveBtnText}>Want to meet</Text>
                             </Pressable>
                           </View>
                         </View>
@@ -4378,10 +4407,10 @@ export default function BroadcastScreen() {
                     <View style={styles.emptyIconCircle}>
                       <Check color={Colors.signalLive} size={18} strokeWidth={2.2} />
                     </View>
-                    <Text style={styles.emptyCardTitle}>No warm intros yet</Text>
+                    <Text style={styles.emptyCardTitle}>No mutual intros yet</Text>
                     <Text style={styles.emptyCardBody}>
-                      Once you choose an approach or approve an intro, your draft and 1-tap Email,
-                      X DM, and Call links live here.
+                      Once you tap Want to meet, your private match cards wait quietly here until
+                      both sides say yes and unlock a double-CC intro.
                     </Text>
                     <Pressable
                       onPress={handleReturnHome}
@@ -4394,9 +4423,42 @@ export default function BroadcastScreen() {
                 ) : (
                   <View style={styles.cardsStack}>
                     {connectedItems.map(({ candidate, preMatch, decision }) => {
-                      const copy = buildReachCopy(candidate, preMatch);
+                      const firstName = candidate.name.split(/\s+/)[0] || candidate.name;
+                      const candidateLink =
+                        receptionLinks.find(
+                          l => l.candidateKey === candidate.key && l.status === 'active',
+                        ) ||
+                        receptionLinks.find(l => l.candidateKey === candidate.key) ||
+                        null;
                       const isHighlighted = highlightedMatchedKey === candidate.key;
-                      const isSent = decision.decisionStatus === 'connected';
+                      const isMutual =
+                        decision.decisionStatus === 'connected' ||
+                        candidateLink?.counterpartyDecision === 'accepted';
+                      const fallbackLink: ReceptionLink = candidateLink || {
+                        id: `cc_${candidate.key}`,
+                        token: `cc_${candidate.key}`,
+                        url: '',
+                        candidateKey: candidate.key,
+                        candidateName: candidate.name,
+                        candidateOrg: candidate.organization,
+                        intent: activeIntentText,
+                        ownerName: inviterDisplayName,
+                        status: 'active',
+                        createdAt: new Date().toISOString(),
+                        expiresAt: '',
+                        approvedMaterialIds: [],
+                        escalationsCount: 0,
+                        sharedHighlights: buildSharedHighlights(
+                          candidate,
+                          preMatch,
+                          activeIntentText,
+                        ),
+                      };
+                      const builtCc = buildBoardyCcIntroMobile(fallbackLink, inviterDisplayName);
+                      const ccSubject = candidateLink?.ccIntroSubject || builtCc.subject;
+                      const ccBody = candidateLink?.ccIntroBody || builtCc.body;
+                      const isCardLinkCopied =
+                        Boolean(candidateLink) && copiedId === `link_${candidateLink?.id}`;
 
                       return (
                         <View
@@ -4424,14 +4486,16 @@ export default function BroadcastScreen() {
                                 <Text style={styles.personName} numberOfLines={1}>
                                   {candidate.name}
                                 </Text>
-                                <View style={styles.emeraldCuePill}>
-                                  <Check color={Colors.signalLive} size={11} strokeWidth={2.5} />
-                                  <Text style={styles.emeraldCueText}>
-                                    {isSent
-                                      ? `Sent · ${(decision.approvedChannel || 'direct').toUpperCase()}`
-                                      : 'Ready'}
-                                  </Text>
-                                </View>
+                                {isMutual ? (
+                                  <View style={styles.emeraldCuePill}>
+                                    <Check color={Colors.signalLive} size={11} strokeWidth={2.5} />
+                                    <Text style={styles.emeraldCueText}>Mutual Match</Text>
+                                  </View>
+                                ) : (
+                                  <View style={styles.waitingStatusPill}>
+                                    <Text style={styles.waitingStatusPillText}>Waiting</Text>
+                                  </View>
+                                )}
                               </View>
                               <Text style={styles.personRoleText} numberOfLines={1}>
                                 {candidate.role} · {candidate.organization}
@@ -4442,63 +4506,105 @@ export default function BroadcastScreen() {
                             </View>
                           </View>
 
-                          <View style={styles.warmIntroBox}>
-                            <Text style={styles.warmIntroSubject} numberOfLines={1}>
-                              {copy.emailSubject}
-                            </Text>
-                            <Text style={styles.warmIntroBody} numberOfLines={3}>
-                              {copy.emailBody}
-                            </Text>
-                          </View>
+                          {isMutual ? (
+                            <>
+                              <View style={styles.boardyCcCard}>
+                                <Text style={styles.boardyCcToLabel} numberOfLines={1}>
+                                  To: You &amp; {firstName}
+                                </Text>
+                                <Text style={styles.boardyCcSubject} numberOfLines={1}>
+                                  {ccSubject}
+                                </Text>
+                                <Text style={styles.boardyCcBody}>{ccBody}</Text>
+                              </View>
 
-                          <View style={styles.reachActionRow}>
-                            <Pressable
-                              onPress={() => handleOpenReachChannel(candidate, 'email', true)}
-                              style={({ pressed }) => [
-                                styles.reachPill,
-                                styles.reachPillReady,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Mail color={Colors.inkPrimary} size={13} strokeWidth={1.9} />
-                              <Text style={styles.reachPillText}>Email</Text>
-                            </Pressable>
+                              <View style={styles.mutualActionsRow}>
+                                <Pressable
+                                  onPress={() => handleJoinVoiceRoom(candidate)}
+                                  style={({ pressed }) => [
+                                    styles.joinVoicePrimaryBtn,
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  <Phone color={Colors.ctaInk} size={13.5} strokeWidth={2.1} />
+                                  <Text style={styles.joinVoicePrimaryBtnText}>
+                                    Join Voice Room
+                                  </Text>
+                                </Pressable>
 
-                            <Pressable
-                              onPress={() => handleOpenReachChannel(candidate, 'x', true)}
-                              style={({ pressed }) => [
-                                styles.reachPill,
-                                styles.reachPillReady,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <ExternalLink color={Colors.inkPrimary} size={13} strokeWidth={1.9} />
-                              <Text style={styles.reachPillText}>X DM</Text>
-                            </Pressable>
+                                <Pressable
+                                  onPress={() =>
+                                    handleSendBoardyCcEmail(candidate, candidateLink, preMatch)
+                                  }
+                                  style={({ pressed }) => [
+                                    styles.emailIntroSecondaryBtn,
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  <Mail color={Colors.inkPrimary} size={13} strokeWidth={2} />
+                                  <Text style={styles.emailIntroSecondaryBtnText}>
+                                    Send CC Intro Email
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            </>
+                          ) : (
+                            <View style={styles.waitingCalmCard}>
+                              <View style={styles.waitingCalmHeader}>
+                                <View style={styles.waitingCalmDot} />
+                                <Text style={styles.waitingCalmTitle}>
+                                  Waiting for {firstName} to decide privately
+                                </Text>
+                              </View>
+                              <Text style={styles.waitingCalmSubtext}>
+                                Contact details stay private until {firstName} also says yes.
+                              </Text>
+                              <View style={styles.waitingCalmActionsCol}>
+                                <Pressable
+                                  onPress={() => handleOpenDecisionCardPreview(candidate, preMatch)}
+                                  style={({ pressed }) => [
+                                    styles.previewDecisionCardBtn,
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  <Sparkles color={Colors.ctaInk} size={13} strokeWidth={2.1} />
+                                  <Text
+                                    style={styles.previewDecisionCardBtnText}
+                                    numberOfLines={1}
+                                  >
+                                    Preview {firstName}&apos;s decision card
+                                  </Text>
+                                </Pressable>
 
-                            <Pressable
-                              onPress={() => handleOpenReachChannel(candidate, 'linkedin', true)}
-                              style={({ pressed }) => [
-                                styles.reachPill,
-                                styles.reachPillReady,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <ExternalLink color={Colors.inkPrimary} size={13} strokeWidth={1.9} />
-                              <Text style={styles.reachPillText}>LinkedIn</Text>
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() => handleStartCall(candidate)}
-                              style={({ pressed }) => [
-                                styles.callDarkPill,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Phone color={Colors.ctaInk} size={12.5} strokeWidth={2.1} />
-                              <Text style={styles.callDarkPillText}>Call</Text>
-                            </Pressable>
-                          </View>
+                                <Pressable
+                                  onPress={() =>
+                                    handleCopyPrivateMatchCardLink(candidate, preMatch)
+                                  }
+                                  style={({ pressed }) => [
+                                    styles.copyPrivateLinkBtn,
+                                    pressed && styles.pressed,
+                                  ]}
+                                >
+                                  {isCardLinkCopied ? (
+                                    <Check color={Colors.signalLive} size={13} strokeWidth={2.5} />
+                                  ) : (
+                                    <Link2 color={Colors.inkPrimary} size={13} strokeWidth={2} />
+                                  )}
+                                  <Text
+                                    style={[
+                                      styles.copyPrivateLinkBtnText,
+                                      isCardLinkCopied && styles.copyMiniBtnTextDone,
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {isCardLinkCopied
+                                      ? 'Copied private match card link'
+                                      : 'Copy private match card link'}
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            </View>
+                          )}
                         </View>
                       );
                     })}
@@ -4858,6 +4964,286 @@ export default function BroadcastScreen() {
               </View>
             </ScrollView>
           </SafeAreaView>
+        </Modal>
+
+        {/* =================================================================
+            MODAL 4 — VISITOR PERSPECTIVE PRIVATE DECISION CARD (BISEOTING + RED-LINE TWIN)
+           ================================================================= */}
+        <Modal
+          visible={Boolean(decisionModalCandidate && decisionModalLink)}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => setDecisionModalCandidateKey(null)}
+        >
+          {decisionModalCandidate && decisionModalLink ? (() => {
+            const modalFirst =
+              decisionModalCandidate.name.split(/\s+/)[0] || decisionModalCandidate.name;
+            const modalScore =
+              decisionModalLink.matchScore ??
+              resolveScoreBreakdown(decisionModalPreMatch)?.overall ??
+              Math.max(1, Math.min(100, Math.round(decisionModalCandidate.matchPct || 84)));
+            const modalHighlights =
+              decisionModalLink.sharedHighlights && decisionModalLink.sharedHighlights.length > 0
+                ? decisionModalLink.sharedHighlights.slice(0, 3)
+                : buildSharedHighlights(
+                    decisionModalCandidate,
+                    decisionModalPreMatch,
+                    decisionModalLink.intent || activeIntentText,
+                  );
+            const modalAnswer = testAskAnswersByLinkId[decisionModalLink.id];
+            const modalLinkCopied = copiedId === `modal_link_${decisionModalLink.id}`;
+
+            return (
+              <SafeAreaView style={styles.modalRoot} edges={['top', 'bottom']}>
+                <View style={styles.modalHeader}>
+                  <View style={styles.flex1}>
+                    <Text style={styles.decisionModalEyebrow}>
+                      Private Match Card · {modalFirst}&apos;s Perspective
+                    </Text>
+                    <Text style={styles.modalTitle}>Meet {inviterDisplayName}?</Text>
+                    <Text style={styles.modalSubtitle}>
+                      Double opt-in · Contact details stay hidden unless you also say yes
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => setDecisionModalCandidateKey(null)}
+                    style={({ pressed }) => [styles.modalCloseBtn, pressed && styles.pressed]}
+                    accessibilityLabel="Close decision card preview"
+                  >
+                    <X color={Colors.inkPrimary} size={17} strokeWidth={2.2} />
+                  </Pressable>
+                </View>
+
+                <KeyboardAvoidingView
+                  style={styles.flex1}
+                  behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                >
+                  <ScrollView
+                    style={styles.flex1}
+                    contentContainerStyle={styles.modalListContent}
+                    showsVerticalScrollIndicator={false}
+                    keyboardShouldPersistTaps="handled"
+                  >
+                    {/* Top Match Score + 2–3 Core Consensus Highlights */}
+                    <View style={styles.decisionHeroCard}>
+                      <View style={styles.decisionHeroTopRow}>
+                        <View style={styles.decisionScoreBadge}>
+                          <Text style={styles.decisionScoreText}>
+                            {modalScore} / 100 Match
+                          </Text>
+                        </View>
+                        <View style={styles.decisionPrivatePill}>
+                          <Lock color={Colors.inkSecondary} size={11} strokeWidth={2.1} />
+                          <Text style={styles.decisionPrivatePillText}>Invite-only</Text>
+                        </View>
+                      </View>
+
+                      <Text style={styles.decisionHeroSummary}>
+                        {inviterDisplayName} ({mind.role}) would like to meet you. Both AI Twins
+                        found clear overlap before reaching out:
+                      </Text>
+
+                      <View style={styles.decisionHighlightsList}>
+                        {modalHighlights.map((point, idx) => (
+                          <View
+                            key={`${decisionModalLink.id}_hl_${idx}`}
+                            style={styles.bulletRow}
+                          >
+                            <View style={styles.decisionHighlightDot} />
+                            <Text style={styles.decisionHighlightText}>{point}</Text>
+                          </View>
+                        ))}
+                      </View>
+
+                      {/* Real Counterparty Decision Buttons */}
+                      <View style={styles.decisionCtaStack}>
+                        <Pressable
+                          onPress={() =>
+                            handleCounterpartyDecision(
+                              decisionModalCandidate,
+                              decisionModalLink,
+                              decisionModalPreMatch,
+                              'accepted',
+                            )
+                          }
+                          disabled={Boolean(respondingDecision)}
+                          style={({ pressed }) => [
+                            styles.decisionAcceptBtn,
+                            Boolean(respondingDecision) && styles.btnDisabled,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          {respondingDecision === 'accepted' ? (
+                            <ActivityIndicator size="small" color={Colors.ctaInk} />
+                          ) : (
+                            <Check color={Colors.ctaInk} size={15} strokeWidth={2.5} />
+                          )}
+                          <Text style={styles.decisionAcceptBtnText}>
+                            Yes, I&apos;d like to meet {inviterDisplayName}
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          onPress={() =>
+                            handleCounterpartyDecision(
+                              decisionModalCandidate,
+                              decisionModalLink,
+                              decisionModalPreMatch,
+                              'declined',
+                            )
+                          }
+                          disabled={Boolean(respondingDecision)}
+                          style={({ pressed }) => [
+                            styles.decisionDeclineBtn,
+                            Boolean(respondingDecision) && styles.btnDisabled,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          {respondingDecision === 'declined' ? (
+                            <ActivityIndicator size="small" color={Colors.inkSecondary} />
+                          ) : null}
+                          <Text style={styles.decisionDeclineBtnText}>Pass politely</Text>
+                        </Pressable>
+                      </View>
+
+                      <Text style={styles.decisionPrivacyFoot}>
+                        Saying yes triggers a brief double-CC warm intro and unlocks a private
+                        Voice Room for both of you.
+                      </Text>
+                    </View>
+
+                    {/* Optional AI Twin Red-Line Q&A */}
+                    <View style={styles.decisionTwinQaCard}>
+                      <View style={styles.decisionQaHeader}>
+                        <ShieldCheck color={Colors.signalLive} size={14} strokeWidth={2.2} />
+                        <Text style={styles.decisionQaTitle}>
+                          Optional · Ask {twinName} before deciding
+                        </Text>
+                      </View>
+                      <Text style={styles.decisionQaSubtitle}>
+                        Answers strictly from {inviterDisplayName}&apos;s approved brief.
+                        Valuation, pricing, and binding commitments are escalated privately.
+                      </Text>
+
+                      <View style={styles.testAskInputRow}>
+                        <TextInput
+                          value={testAskDraft}
+                          onChangeText={setTestAskDraft}
+                          onSubmitEditing={() => handleTestAskReceptionTwin(decisionModalLink)}
+                          placeholder={`Ask ${twinName} a quick question as ${modalFirst}…`}
+                          placeholderTextColor={Colors.inkTertiary}
+                          style={styles.testAskInput}
+                        />
+                        <Pressable
+                          onPress={() => handleTestAskReceptionTwin(decisionModalLink)}
+                          disabled={!testAskDraft.trim() || testAskLoading}
+                          style={({ pressed }) => [
+                            styles.testAskSendBtn,
+                            (!testAskDraft.trim() || testAskLoading) && styles.btnDisabled,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          {testAskLoading ? (
+                            <ActivityIndicator size="small" color={Colors.ctaInk} />
+                          ) : (
+                            <Send color={Colors.ctaInk} size={12.5} strokeWidth={2.1} />
+                          )}
+                        </Pressable>
+                      </View>
+
+                      {modalAnswer ? (
+                        <View
+                          style={[
+                            styles.receptionAnswerBox,
+                            modalAnswer.escalatedToOwner &&
+                              styles.receptionAnswerBoxGuardrail,
+                          ]}
+                        >
+                          <View style={styles.receptionAnswerHead}>
+                            {modalAnswer.escalatedToOwner ? (
+                              <ShieldAlert
+                                color={Colors.signalDanger}
+                                size={12.5}
+                                strokeWidth={2.2}
+                              />
+                            ) : (
+                              <ShieldCheck
+                                color={Colors.signalLive}
+                                size={12.5}
+                                strokeWidth={2.2}
+                              />
+                            )}
+                            <Text
+                              style={[
+                                styles.receptionAnswerTag,
+                                modalAnswer.escalatedToOwner &&
+                                  styles.receptionAnswerTagGuardrail,
+                              ]}
+                            >
+                              {modalAnswer.escalatedToOwner
+                                ? `Red-line guardrail · Escalated to ${inviterDisplayName}`
+                                : 'From approved brief'}
+                            </Text>
+                          </View>
+                          <Text style={styles.receptionAnswerBody}>{modalAnswer.reply}</Text>
+                        </View>
+                      ) : null}
+                    </View>
+
+                    {/* Private Link Controls */}
+                    <View style={styles.decisionLinkFooterCard}>
+                      <Text style={styles.receptionUrlText} numberOfLines={1}>
+                        {decisionModalLink.url}
+                      </Text>
+                      <View style={styles.receptionUrlActions}>
+                        <Pressable
+                          onPress={() =>
+                            markCopied(
+                              `modal_link_${decisionModalLink.id}`,
+                              decisionModalLink.url,
+                            )
+                          }
+                          style={({ pressed }) => [styles.copyMiniBtn, pressed && styles.pressed]}
+                        >
+                          <Text
+                            style={[
+                              styles.copyMiniBtnText,
+                              modalLinkCopied && styles.copyMiniBtnTextDone,
+                            ]}
+                          >
+                            {modalLinkCopied ? 'Copied' : 'Copy'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => {
+                            Share.share({
+                              title: `Private match card for ${modalFirst}`,
+                              message: `Hi ${modalFirst} — here is a private match card where you can review our overlap and decide privately: ${decisionModalLink.url}`,
+                            }).catch(() => {});
+                          }}
+                          style={({ pressed }) => [styles.copyMiniBtn, pressed && styles.pressed]}
+                        >
+                          <Text style={styles.copyMiniBtnText}>Share</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => {
+                            handleRevokeReceptionLink(decisionModalLink.id);
+                            setDecisionModalCandidateKey(null);
+                          }}
+                          style={({ pressed }) => [
+                            styles.revokeMiniBtn,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Text style={styles.revokeMiniBtnText}>Turn off</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  </ScrollView>
+                </KeyboardAvoidingView>
+              </SafeAreaView>
+            );
+          })() : null}
         </Modal>
       </SafeAreaView>
     </View>
@@ -7629,6 +8015,298 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: Colors.inkSecondary,
+  },
+  biseotingStep1Wrap: {
+    gap: 8,
+  },
+  privacyNoticeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingTop: 2,
+  },
+  privacyNoticeText: {
+    fontSize: 11.5,
+    color: Colors.inkTertiary,
+    textAlign: 'center',
+  },
+  waitingCalmCard: {
+    padding: 14,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 10,
+  },
+  waitingCalmHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  waitingCalmDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#D97706',
+  },
+  waitingDeclinedDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: Colors.inkTertiary,
+  },
+  waitingCalmTitle: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    letterSpacing: -0.15,
+  },
+  waitingCalmSubtext: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: Colors.inkSecondary,
+  },
+  waitingCalmActionsCol: {
+    gap: 8,
+    paddingTop: 2,
+  },
+  previewDecisionCardBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 11.5,
+    paddingHorizontal: 14,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  previewDecisionCardBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  copyPrivateLinkBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10.5,
+    paddingHorizontal: 14,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  copyPrivateLinkBtnText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  boardyCcCard: {
+    padding: 13,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 7,
+  },
+  boardyCcMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  boardyCcToWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  boardyCcToLabel: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  boardyCcTag: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  boardyCcTagText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  boardyCcSubject: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    letterSpacing: -0.15,
+  },
+  boardyCcBody: {
+    fontSize: 12.5,
+    lineHeight: 18.5,
+    color: Colors.inkSecondary,
+  },
+  decisionModalEyebrow: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    color: Colors.signalLive,
+    marginBottom: 2,
+  },
+  decisionHeroCard: {
+    padding: 16,
+    borderRadius: Radii.xl,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 13,
+    ...Shadows.card,
+  },
+  decisionHeroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  decisionScoreBadge: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  decisionScoreText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.signalLive,
+    fontVariant: ['tabular-nums'],
+  },
+  decisionPrivatePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  decisionPrivatePillText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  decisionHeroSummary: {
+    fontSize: 13.5,
+    lineHeight: 19.5,
+    color: Colors.inkPrimary,
+    fontWeight: '500',
+  },
+  decisionHighlightsList: {
+    padding: 12,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 8,
+  },
+  decisionHighlightDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Colors.signalLive,
+    marginTop: 6,
+  },
+  decisionHighlightText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18.5,
+    color: Colors.inkPrimary,
+  },
+  decisionCtaStack: {
+    gap: 8,
+    paddingTop: 2,
+  },
+  decisionAcceptBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 13.5,
+    paddingHorizontal: 16,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    ...Shadows.buttonDark,
+  },
+  decisionAcceptBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  decisionDeclineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  decisionDeclineBtnText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  decisionPrivacyFoot: {
+    fontSize: 11.5,
+    lineHeight: 16.5,
+    color: Colors.inkTertiary,
+    textAlign: 'center',
+  },
+  decisionTwinQaCard: {
+    padding: 15,
+    borderRadius: Radii.xl,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 10,
+  },
+  decisionQaHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  decisionQaTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  decisionQaSubtitle: {
+    fontSize: 12,
+    lineHeight: 17.5,
+    color: Colors.inkSecondary,
+  },
+  decisionLinkFooterCard: {
+    padding: 12,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 8,
   },
   waitingToolkitStack: {
     gap: 10,
