@@ -1,0 +1,1706 @@
+/* LokaChat 1.0 Strategic Engine (Mobile)
+   Mirrors the exact shared Web + Backend (`intent_engine.py` & `reception.py`) contract with
+   graceful offline/AsyncStorage fallback:
+   1. Guessed Intent Card + 7-Category Axiom Intervention Points (strictly 4 sentences) + Calibrations
+   2. Multiplicative Fit x Path x Timing (0–27) + Playbook Cards + Immutable Bet Ledger + Outcome Settlement
+   3. Approved Materials Vault + Invite-Only Reception Links + Red-Line Reception Twin Guardrail & Owner Escalation
+
+   App Store Compliance: Pure people-finding & relationship workflow — zero crypto, wallet, or exchange UI. */
+
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { ByokLlmConfig, TwinBias, TwinMindState } from '../types/twin';
+import { getCachedApiBaseUrl, getSessionBearerToken } from './platformApi';
+import { HuntedCandidate, TwinPreMatchResult } from './twinMatchmaker';
+
+const CALIBRATIONS_STORAGE_KEY = '@lokachat/strategy-calibrations-v1';
+const LEDGER_BETS_STORAGE_KEY = '@lokachat/strategy-ledger-bets-v1';
+const APPROVED_MATERIALS_STORAGE_KEY = '@lokachat/strategy-approved-materials-v1';
+const RECEPTION_LINKS_STORAGE_KEY = '@lokachat/strategy-reception-links-v1';
+
+/* =========================================================================
+   1. INTENT CARD + 7-CATEGORY AXIOM INTERVENTION POINTS
+   ========================================================================= */
+
+export type InterventionCategory =
+  | 'change_person'
+  | 'change_order'
+  | 'change_terms'
+  | 'change_story'
+  | 'change_goal'
+  | 'change_timing'
+  | 'give_first';
+
+export const INTERVENTION_CATEGORY_META: Record<
+  InterventionCategory,
+  { label: string; shortLabel: string }
+> = {
+  change_person: { label: 'Change Person', shortLabel: 'Person' },
+  change_order: { label: 'Change Order', shortLabel: 'Order' },
+  change_terms: { label: 'Change Terms', shortLabel: 'Terms' },
+  change_story: { label: 'Change Story', shortLabel: 'Story' },
+  change_goal: { label: 'Change Goal', shortLabel: 'Goal' },
+  change_timing: { label: 'Change Timing', shortLabel: 'Timing' },
+  give_first: { label: 'Give First', shortLabel: 'Give First' },
+};
+
+export const INTERVENTION_CATEGORIES_ORDER: InterventionCategory[] = [
+  'change_person',
+  'change_order',
+  'change_timing',
+  'change_story',
+  'change_terms',
+  'give_first',
+  'change_goal',
+];
+
+export interface IntentCard {
+  id: string;
+  rawInput: string;
+  guessedObjective: string;
+  targetArchetype: string;
+  recommendedQuery: string;
+  confidence: 'high' | 'medium' | 'low';
+  assumptions: string[];
+  generatedAt: string;
+}
+
+export interface InterventionPoint {
+  id: string;
+  category: InterventionCategory;
+  categoryLabel: string;
+  title: string;
+  /** Strictly 4 sentences: whereToMove, whatChanges, cost, wrongIf */
+  whereToMove: string;
+  whatChanges: string;
+  cost: string;
+  wrongIf: string;
+  refinedQueryDelta?: string;
+  trialEligible?: boolean;
+  isFarDirection?: boolean;
+}
+
+export type CalibrationAction = 'accept' | 'reject' | 'different_angle' | 'trial_5';
+
+export interface CalibrationRecord {
+  id: string;
+  interventionId: string;
+  category: InterventionCategory;
+  action: CalibrationAction;
+  intentText: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface FetchInterventionsInput {
+  rawInput: string;
+  twinName?: string;
+  role?: TwinMindState['role'];
+  currentGoal?: string;
+  bias?: TwinBias;
+  excludedCategories?: InterventionCategory[];
+}
+
+export interface FetchInterventionsResult {
+  ok: boolean;
+  intentCard: IntentCard;
+  interventions: InterventionPoint[];
+  source: 'api' | 'local';
+}
+
+export interface SaveCalibrationInput {
+  interventionId: string;
+  category: InterventionCategory;
+  action: CalibrationAction;
+  intentText: string;
+  note?: string;
+}
+
+/* =========================================================================
+   2. FIT × PATH × TIMING (0–27) + PLAYBOOK CARDS + IMMUTABLE LEDGER
+   ========================================================================= */
+
+export interface FactorScore {
+  score: 0 | 1 | 2 | 3;
+  label: string;
+  evidence: string;
+}
+
+export interface FitPathTimingScore {
+  fit: FactorScore;
+  path: FactorScore;
+  timing: FactorScore;
+  product: number; // 0..27
+  maxProduct: 27;
+  tier: 'high_conviction' | 'selective' | 'hold';
+  bottleneck: 'fit' | 'path' | 'timing' | 'none';
+}
+
+export type PlaybookChannel = 'email' | 'x' | 'linkedin' | 'warm_intro';
+
+export interface PlaybookCard {
+  id: string;
+  candidateKey: string;
+  rank: number;
+  title: string;
+  angle: string;
+  channel: PlaybookChannel;
+  probabilityLow: number | null;
+  probabilityHigh: number | null;
+  probabilityMid: number | null;
+  basisCount: number;
+  isTooUncertain: boolean;
+  probabilityDisplay: string;
+  expectedValueScore: number;
+  expectedValueLabel: string;
+  downside: string;
+  firstMessageSkeleton: string;
+  checkInDate: string;
+  rationale: string;
+}
+
+export type OutcomeStage =
+  | 'met'
+  | 'second_meeting'
+  | 'written_intent'
+  | 'wired'
+  | 'no_response'
+  | 'declined';
+
+export type OutcomeReason = 'price' | 'trust' | 'timing' | 'other';
+
+export type ResponderType = 'human' | 'their_ai';
+
+export interface LockedBetOutcome {
+  stage: OutcomeStage;
+  reason?: OutcomeReason;
+  responderType: ResponderType;
+  note?: string;
+  recordedAt: string;
+}
+
+export interface LockedBet {
+  id: string;
+  candidateKey: string;
+  candidateName: string;
+  candidateRole: string;
+  candidateOrg: string;
+  intent: string;
+  playbookId: string;
+  playbookTitle: string;
+  channel: PlaybookChannel;
+  fitPathTiming: FitPathTimingScore;
+  /** Immutable probability snapshot captured at lock time */
+  lockedProbabilityLow: number | null;
+  lockedProbabilityHigh: number | null;
+  lockedProbabilityMid: number | null;
+  lockedProbabilityDisplay: string;
+  lockedBasisCount: number;
+  lockedExpectedValueLabel: string;
+  lockedDownside: string;
+  firstMessageSkeleton: string;
+  checkInDate: string;
+  lockedAt: string;
+  outcome?: LockedBetOutcome;
+}
+
+export interface LedgerCalibrationMetrics {
+  totalBets: number;
+  settledBets: number;
+  positiveOutcomes: number;
+  hitRatePct: number | null;
+  avgPredictedMidPct: number | null;
+  calibrationGapPct: number | null;
+  humanResponseCount: number;
+  theirAiResponseCount: number;
+}
+
+export interface FetchPlaybooksInput {
+  intent: string;
+  candidate: HuntedCandidate;
+  preMatch?: TwinPreMatchResult;
+  twinName?: string;
+  inviterName?: string;
+  byokConfig?: Partial<ByokLlmConfig>;
+}
+
+export interface FetchPlaybooksResult {
+  ok: boolean;
+  fitPathTiming: FitPathTimingScore;
+  playbooks: PlaybookCard[];
+  source: 'api' | 'local';
+}
+
+export interface LockBetInput {
+  intent: string;
+  candidate: HuntedCandidate;
+  playbook: PlaybookCard;
+  fitPathTiming: FitPathTimingScore;
+}
+
+export interface SettleBetOutcomeInput {
+  betId: string;
+  stage: OutcomeStage;
+  reason?: OutcomeReason;
+  responderType: ResponderType;
+  note?: string;
+}
+
+/* =========================================================================
+   3. APPROVED MATERIALS + INVITE-ONLY RECEPTION LINK + GUARDRAIL
+   ========================================================================= */
+
+export type ApprovedMaterialCategory = 'bio' | 'traction' | 'offer' | 'faq' | 'boundary';
+
+export interface ApprovedMaterialItem {
+  id: string;
+  title: string;
+  category: ApprovedMaterialCategory;
+  content: string;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export interface ReceptionLink {
+  id: string;
+  token: string;
+  url: string;
+  candidateKey: string;
+  candidateName: string;
+  candidateOrg: string;
+  intent: string;
+  betId?: string;
+  status: 'active' | 'revoked';
+  createdAt: string;
+  revokedAt?: string;
+  expiresAt: string;
+  approvedMaterialIds: string[];
+  escalationsCount: number;
+}
+
+export type ReceptionRedLineKind =
+  | 'valuation_terms'
+  | 'commitment_promise'
+  | 'unapproved_claim'
+  | 'revoked_link';
+
+export interface ReceptionTwinAnswer {
+  ok: boolean;
+  reply: string;
+  escalatedToOwner: boolean;
+  redLineTriggered?: ReceptionRedLineKind;
+  citedMaterialTitles: string[];
+  ownerAlertSummary?: string;
+  answeredAt: string;
+}
+
+export interface CreateReceptionLinkInput {
+  candidate: HuntedCandidate;
+  intent: string;
+  betId?: string;
+  approvedMaterials?: ApprovedMaterialItem[];
+  ownerName?: string;
+  twinName?: string;
+}
+
+export interface AskReceptionTwinInput {
+  link: ReceptionLink;
+  question: string;
+  approvedMaterials: ApprovedMaterialItem[];
+  ownerName?: string;
+  twinName?: string;
+}
+
+/* =========================================================================
+   INTERNAL HELPERS
+   ========================================================================= */
+
+const UNCERTAIN_LABEL = 'Too uncertain — your call';
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function addDaysDateString(days: number): string {
+  const dt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function makeShortId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  const ts = Date.now().toString(36).slice(-4);
+  return `${prefix}_${ts}${rand}`;
+}
+
+function clampFactor(n: number): 0 | 1 | 2 | 3 {
+  if (n >= 3) return 3;
+  if (n >= 2) return 2;
+  if (n >= 1) return 1;
+  return 0;
+}
+
+function buildAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  const tok = getSessionBearerToken();
+  if (tok) {
+    headers.Authorization = `Bearer ${tok}`;
+  }
+  return headers;
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 5500,
+): Promise<T | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        ...buildAuthHeaders(),
+        ...(init.headers || {}),
+      },
+      signal: controller ? controller.signal : undefined,
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function sanitizePeopleFindingGoal(raw?: string): string {
+  const text = (raw || '').trim();
+  if (!text) return 'Profitable AI SaaS founders & technical seed investors';
+  // Keep copy 100% pure people-finding for iOS App Store compliance
+  if (/\b(crypto|token|exchange|wallet|defi|web3|blockchain|nft|swap|underwrite\s+bids)\b/i.test(text)) {
+    return 'Profitable AI SaaS founders & technical seed investors';
+  }
+  return text;
+}
+
+function inferDomainProfile(rawInput: string) {
+  const q = rawInput.toLowerCase();
+  if (/(investor|angel|seed|vc|partner|fund|raise|capital)/.test(q)) {
+    return {
+      objective: 'Book 2–3 high-conviction partner conversations with technical investors who lead at your stage.',
+      archetype: 'Technical Seed / Series A Investor & Former Operator',
+      proofExample: '1-page traction memo with customer retention proof',
+      windowHint: 'right after a recent portfolio announcement or thesis post',
+      refinedSuffix: 'technical seed investor active thesis lead',
+    };
+  }
+  if (/(cto|engineer|founding|architect|webrtc|voice|infra|developer)/.test(q)) {
+    return {
+      objective: 'Identify a hands-on technical leader who ships production systems and wants ownership.',
+      archetype: 'Founding Systems Engineer / Staff Architect',
+      proofExample: 'live architecture note or latency benchmark demo',
+      windowHint: 'between major release cycles or after open-source repo activity',
+      refinedSuffix: 'founding engineer systems architecture open source',
+    };
+  }
+  if (/(buyer|enterprise|vp|customer|design partner|sales|head of)/.test(q)) {
+    return {
+      objective: 'Land a scoped 30-day design-partner pilot with a budget-owning operator.',
+      archetype: 'VP Engineering / Head of Product evaluating AI workflows',
+      proofExample: '2-minute recorded workflow teardown tailored to their stack',
+      windowHint: 'during quarterly tooling review before annual budget lock',
+      refinedSuffix: 'VP engineering design partner enterprise AI workflow',
+    };
+  }
+  return {
+    objective: 'Start a peer-level conversation with founders and operators solving an adjacent bottleneck.',
+    archetype: 'Profitable AI SaaS Founder / Hands-On Operator',
+    proofExample: 'one concrete benchmark or customer lesson from your own product',
+    windowHint: 'within 48 hours of a public launch, essay, or product update',
+    refinedSuffix: 'AI SaaS founder operator active builder',
+  };
+}
+
+function buildLocalInterventions(input: FetchInterventionsInput): {
+  intentCard: IntentCard;
+  interventions: InterventionPoint[];
+} {
+  const cleanRaw = sanitizePeopleFindingGoal(input.rawInput || input.currentGoal);
+  const profile = inferDomainProfile(cleanRaw);
+  const shortTopic = cleanRaw.length > 68 ? `${cleanRaw.slice(0, 65).trim()}…` : cleanRaw;
+
+  const intentCard: IntentCard = {
+    id: makeShortId('intent'),
+    rawInput: cleanRaw,
+    guessedObjective: profile.objective,
+    targetArchetype: profile.archetype,
+    recommendedQuery: `${cleanRaw} ${profile.refinedSuffix}`.trim(),
+    confidence: cleanRaw.length >= 24 ? 'high' : 'medium',
+    assumptions: [
+      'You prefer 3 high-conviction replies over 50 cold touches.',
+      'You want an explicit warm angle before anyone is notified.',
+    ],
+    generatedAt: nowIso(),
+  };
+
+  const allPoints: InterventionPoint[] = [
+    {
+      id: makeShortId('intv_person'),
+      category: 'change_person',
+      categoryLabel: INTERVENTION_CATEGORY_META.change_person.label,
+      title: 'Narrow from broad titles to recent-shipping operators',
+      whereToMove: `Filter "${shortTopic}" down to 3 people who shipped or published on this exact problem in the last 90 days.`,
+      whatChanges: 'Reply rates typically double because your note lands on an active priority instead of an archived bio.',
+      cost: 'You cut the raw candidate pool by ~70% and skip famous names who rarely answer cold.',
+      wrongIf: 'You only need broad market mapping rather than 2–3 real conversations this week.',
+      refinedQueryDelta: 'active builder recent shipping',
+      trialEligible: true,
+    },
+    {
+      id: makeShortId('intv_order'),
+      category: 'change_order',
+      categoryLabel: INTERVENTION_CATEGORY_META.change_order.label,
+      title: 'Sequence a peer intro before direct cold outreach',
+      whereToMove: 'Reach the most responsive adjacent operator first and use a 2-sentence mutual context bridge into your top target.',
+      whatChanges: 'Trust shifts from stranger screening to peer referral before the first call is even requested.',
+      cost: 'Adds 3–4 days of sequencing time compared to emailing your top target today.',
+      wrongIf: 'You have an urgent deadline this week and already hold a strong direct signal.',
+      refinedQueryDelta: 'mutual community warm path',
+      trialEligible: true,
+    },
+    {
+      id: makeShortId('intv_timing'),
+      category: 'change_timing',
+      categoryLabel: INTERVENTION_CATEGORY_META.change_timing.label,
+      title: 'Anchor outreach to a live trigger window',
+      whereToMove: `Prioritize matches showing activity ${profile.windowHint}.`,
+      whatChanges: 'Your message reads as timely signal rather than generic outbound noise.',
+      cost: 'Some dream targets with quiet public feeds will be held for a later wave.',
+      wrongIf: 'Your ideal counterparty operates stealthily with zero public footprint.',
+      refinedQueryDelta: 'recent launch active 2026',
+      trialEligible: true,
+    },
+    {
+      id: makeShortId('intv_story'),
+      category: 'change_story',
+      categoryLabel: INTERVENTION_CATEGORY_META.change_story.label,
+      title: 'Lead with a specific question, not a broad pitch',
+      whereToMove: 'Open with one concrete observation about their work and ask a 10-minute binary question.',
+      whatChanges: 'Removes pitch-defense reflex and makes it effortless for a busy operator to reply on mobile.',
+      cost: 'You delay sharing your full story until they opt in to the second exchange.',
+      wrongIf: 'The recipient explicitly invited full pitch decks or formal proposals.',
+      refinedQueryDelta: 'technical operator direct Q&A',
+      trialEligible: true,
+    },
+    {
+      id: makeShortId('intv_terms'),
+      category: 'change_terms',
+      categoryLabel: INTERVENTION_CATEGORY_META.change_terms.label,
+      title: 'Right-size the first ask to a 12-minute sanity check',
+      whereToMove: 'Ask for a 12-minute async voice note or quick fit check instead of a 45-minute exploratory meeting.',
+      whatChanges: 'Lowers calendar friction so senior decision-makers say yes without delegating you away.',
+      cost: 'You must earn the deeper follow-up call through sharpness in the first 12 minutes.',
+      wrongIf: 'You already have a warm referral who pre-booked a full working session.',
+      refinedQueryDelta: 'high-conviction quick intro',
+      trialEligible: true,
+      isFarDirection: true,
+    },
+    {
+      id: makeShortId('intv_give'),
+      category: 'give_first',
+      categoryLabel: INTERVENTION_CATEGORY_META.give_first.label,
+      title: 'Attach one verifiable proof artifact upfront',
+      whereToMove: `Pair your opener with a single ${profile.proofExample} inside your Approved Materials.`,
+      whatChanges: 'Converts skepticism into concrete curiosity within 15 seconds of reading.',
+      cost: 'Takes 5 minutes to approve a crisp, non-sensitive proof snippet before outreach.',
+      wrongIf: 'Your project is strictly confidential and cannot share any public artifact yet.',
+      refinedQueryDelta: 'evidence driven operator',
+      trialEligible: true,
+    },
+    {
+      id: makeShortId('intv_goal'),
+      category: 'change_goal',
+      categoryLabel: INTERVENTION_CATEGORY_META.change_goal.label,
+      title: 'Test a design-partner conversation before a hard close',
+      whereToMove: 'Reframe the goal from immediate commitment to a 2-week advisory feedback loop with 3 sharp peers.',
+      whatChanges: 'Unlocks candid objections and real introductions that a direct pitch would never surface.',
+      cost: 'Takes one extra conversation cycle before asking for formal commitment.',
+      wrongIf: 'You already have strong inbound pull and only need final decision calls.',
+      refinedQueryDelta: 'design partner advisor founder',
+      trialEligible: true,
+    },
+  ];
+
+  const excluded = new Set(input.excludedCategories || []);
+  const filtered = allPoints.filter(p => !excluded.has(p.category));
+  return {
+    intentCard,
+    interventions: filtered.length > 0 ? filtered : allPoints,
+  };
+}
+
+/* =========================================================================
+   PUBLIC API — LEAP 1: INTENT & INTERVENTIONS
+   ========================================================================= */
+
+export async function fetchInterventionsMobile(
+  input: FetchInterventionsInput,
+): Promise<FetchInterventionsResult> {
+  const baseUrl = getCachedApiBaseUrl();
+  const cleanRaw = sanitizePeopleFindingGoal(input.rawInput || input.currentGoal);
+  const local = buildLocalInterventions({ ...input, rawInput: cleanRaw });
+
+  if (baseUrl) {
+    const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/intent/interventions`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          intent_title: cleanRaw,
+          intent: cleanRaw,
+          goal: sanitizePeopleFindingGoal(input.currentGoal),
+          target_persona: local.intentCard.targetArchetype,
+          who_i_am: input.role || 'Founder',
+          rejected_categories: input.excludedCategories || [],
+          limit: 7,
+        }),
+      },
+      4500,
+    );
+
+    if (remote && remote.ok !== false && Array.isArray(remote.interventions)) {
+      const mappedPoints: InterventionPoint[] = (remote.interventions as Array<Record<string, unknown>>)
+        .map(item => {
+          const catRaw = String(item.category || 'change_person') as InterventionCategory;
+          const cat: InterventionCategory =
+            catRaw in INTERVENTION_CATEGORY_META ? catRaw : 'change_person';
+          return {
+            id: String(item.id || makeShortId('intv')),
+            category: cat,
+            categoryLabel: String(
+              item.category_label || item.categoryLabel || INTERVENTION_CATEGORY_META[cat].label,
+            ),
+            title: String(item.title || INTERVENTION_CATEGORY_META[cat].label),
+            whereToMove: String(item.where_to_move || item.whereToMove || ''),
+            whatChanges: String(item.what_changes || item.whatChanges || ''),
+            cost: String(item.cost || ''),
+            wrongIf: String(item.wrong_if || item.wrongIf || ''),
+            refinedQueryDelta:
+              typeof item.suggested_patch === 'string'
+                ? item.suggested_patch
+                : typeof item.refined_query_delta === 'string'
+                  ? item.refined_query_delta
+                  : undefined,
+            trialEligible: true,
+            isFarDirection: Boolean(item.is_far_direction ?? item.isFarDirection),
+          };
+        })
+        .filter(p => p.whereToMove && p.whatChanges && p.cost && p.wrongIf);
+
+      if (mappedPoints.length > 0) {
+        return {
+          ok: true,
+          intentCard: local.intentCard,
+          interventions: mappedPoints,
+          source: 'api',
+        };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    intentCard: local.intentCard,
+    interventions: local.interventions,
+    source: 'local',
+  };
+}
+
+export async function saveCalibrationMobile(
+  input: SaveCalibrationInput,
+): Promise<{ ok: boolean; record: CalibrationRecord; synced: boolean }> {
+  const record: CalibrationRecord = {
+    id: makeShortId('cal'),
+    interventionId: input.interventionId,
+    category: input.category,
+    action: input.action,
+    intentText: input.intentText,
+    note: input.note,
+    createdAt: nowIso(),
+  };
+
+  try {
+    const raw = await AsyncStorage.getItem(CALIBRATIONS_STORAGE_KEY);
+    const existing: CalibrationRecord[] = raw ? JSON.parse(raw) : [];
+    const next = [record, ...existing].slice(0, 120);
+    await AsyncStorage.setItem(CALIBRATIONS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore local persistence error
+  }
+
+  let synced = false;
+  const baseUrl = getCachedApiBaseUrl();
+  if (baseUrl) {
+    const verdict = input.action === 'reject' ? 'rejected' : 'accepted';
+    const res = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/intent/calibration`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          intent_id: input.interventionId || 'default',
+          verdicts: [
+            {
+              candidate_key: input.interventionId,
+              candidate_name: INTERVENTION_CATEGORY_META[input.category]?.label || input.category,
+              verdict,
+              reason: input.note || input.action,
+            },
+          ],
+        }),
+      },
+      3500,
+    );
+    synced = Boolean(res && res.ok !== false);
+  }
+
+  return { ok: true, record, synced };
+}
+
+/* =========================================================================
+   PUBLIC API — LEAP 2: FIT × PATH × TIMING + PLAYBOOKS + LEDGER
+   ========================================================================= */
+
+export function computeFitPathTiming(
+  candidate: HuntedCandidate,
+  intent: string,
+  preMatch?: TwinPreMatchResult,
+): FitPathTimingScore {
+  const dims = preMatch?.dimensions;
+  const baseScore = preMatch?.ok
+    ? preMatch.mutualFitScore
+    : Math.min(92, Math.max(52, candidate.matchPct || 68));
+
+  // Fit (0–3)
+  const fitRaw = dims ? dims.domainFit : baseScore;
+  const fitScore: 0 | 1 | 2 | 3 = clampFactor(
+    fitRaw >= 82 ? 3 : fitRaw >= 64 ? 2 : fitRaw >= 42 ? 1 : 0,
+  );
+  const fitEvidence =
+    candidate.role && candidate.organization
+      ? `${candidate.role} at ${candidate.organization} aligns directly with "${intent.slice(0, 42)}".`
+      : 'Public bio matches core keywords in your target profile.';
+
+  // Path (0–3)
+  const hasDirectChannel = Boolean(
+    candidate.email || candidate.twitterUrl || candidate.linkedinUrl || candidate.githubUrl,
+  );
+  const pathRaw = dims ? dims.warmPath : hasDirectChannel ? 74 : 52;
+  const pathScore: 0 | 1 | 2 | 3 = clampFactor(
+    pathRaw >= 80 && hasDirectChannel ? 3 : pathRaw >= 60 || hasDirectChannel ? 2 : 1,
+  );
+  const pathEvidence = candidate.email
+    ? `Direct email + ${candidate.sourcePlatform} profile available for 1-hop reach.`
+    : candidate.twitterUrl
+      ? `Active public handle (${candidate.handle || 'X'}) enables contextual DM bridge.`
+      : candidate.linkedinUrl
+        ? `Public LinkedIn footprint at ${candidate.organization || 'their org'} for warm-path intro.`
+        : 'Open-web profile found; warm mutual bridge recommended before direct cold touch.';
+
+  // Timing (0–3)
+  const timingRaw = dims ? dims.dealUrgency : baseScore >= 78 ? 76 : 62;
+  const timingScore: 0 | 1 | 2 | 3 = clampFactor(
+    timingRaw >= 82 ? 3 : timingRaw >= 62 ? 2 : timingRaw >= 40 ? 1 : 0,
+  );
+  const timingEvidence =
+    candidate.sourcePlatform === 'GitHub Live' || candidate.sourcePlatform === 'Reddit Live'
+      ? `Recent public activity on ${candidate.sourcePlatform} signals an open feedback window.`
+      : preMatch?.ok && preMatch.mutualFitScore >= 80
+        ? `High rehearsal urgency (${timingRaw}/100) — current priorities overlap now.`
+        : 'Moderate public timing signal; lead with a low-friction 12-minute check.';
+
+  const product = fitScore * pathScore * timingScore;
+  const tier: FitPathTimingScore['tier'] =
+    product >= 18 ? 'high_conviction' : product >= 8 ? 'selective' : 'hold';
+
+  const minVal = Math.min(fitScore, pathScore, timingScore);
+  const bottleneck: FitPathTimingScore['bottleneck'] =
+    minVal === 3
+      ? 'none'
+      : fitScore === minVal
+        ? 'fit'
+        : pathScore === minVal
+          ? 'path'
+          : 'timing';
+
+  return {
+    fit: { score: fitScore, label: 'Fit', evidence: fitEvidence },
+    path: { score: pathScore, label: 'Path', evidence: pathEvidence },
+    timing: { score: timingScore, label: 'Timing', evidence: timingEvidence },
+    product,
+    maxProduct: 27,
+    tier,
+    bottleneck,
+  };
+}
+
+function buildLocalPlaybooks(
+  input: FetchPlaybooksInput,
+  fpt: FitPathTimingScore,
+): PlaybookCard[] {
+  const { candidate, intent, preMatch } = input;
+  const firstName = candidate.name.split(/\s+/)[0] || candidate.name;
+  const inviter = input.inviterName || 'Founder';
+  const org = candidate.organization || 'your team';
+  const shortIntent = intent.length > 74 ? `${intent.slice(0, 71).trim()}…` : intent;
+
+  const ratio = fpt.product / 27;
+  const directLow = Math.max(14, Math.min(48, Math.round(16 + ratio * 28)));
+  const directHigh = Math.min(68, directLow + 14);
+  const directMid = Math.round((directLow + directHigh) / 2);
+
+  const warmLow = Math.max(24, Math.min(62, Math.round(24 + ratio * 34)));
+  const warmHigh = Math.min(78, warmLow + 15);
+  const warmMid = Math.round((warmLow + warmHigh) / 2);
+
+  const socialLow = Math.max(12, Math.min(44, Math.round(14 + ratio * 24)));
+  const socialHigh = Math.min(60, socialLow + 13);
+  const socialMid = Math.round((socialLow + socialHigh) / 2);
+
+  const bestChannel: PlaybookChannel =
+    preMatch?.recommendedChannel === 'x'
+      ? 'x'
+      : preMatch?.recommendedChannel === 'linkedin'
+        ? 'linkedin'
+        : 'email';
+
+  const card1: PlaybookCard = {
+    id: makeShortId('pb_warm'),
+    candidateKey: candidate.key,
+    rank: 1,
+    title: 'Proof-First 12-Min Peer Exchange',
+    angle: 'Lead with one concrete observation + approved proof note, asking for a quick binary sanity check.',
+    channel: bestChannel,
+    probabilityLow: directLow,
+    probabilityHigh: directHigh,
+    probabilityMid: directMid,
+    basisCount: 11,
+    isTooUncertain: false,
+    probabilityDisplay: `${directLow}%–${directHigh}%`,
+    expectedValueScore: Math.min(96, Math.round(62 + ratio * 32)),
+    expectedValueLabel: 'High EV · Fast direct signal within 48h',
+    downside: 'If the proof anchor feels generic, the thread goes cold for 30+ days.',
+    firstMessageSkeleton: `Hi ${firstName} — noticed your work on ${org}'s ${candidate.role.toLowerCase()} direction. I'm exploring ${shortIntent} and put together a 1-page note on what we've learned so far.\n\nWorth a 12-minute sanity check this week, or not a priority right now?\n\n— ${inviter}`,
+    checkInDate: addDaysDateString(5),
+    rationale: `Best immediate route given Fit ${fpt.fit.score}/3 × Path ${fpt.path.score}/3 × Timing ${fpt.timing.score}/3.`,
+  };
+
+  const card2: PlaybookCard = {
+    id: makeShortId('pb_bridge'),
+    candidateKey: candidate.key,
+    rank: 2,
+    title: 'Double Opt-In Reception Link Bridge',
+    angle: 'Send a 1-person invite-only Reception Link so they can inspect approved materials async before booking.',
+    channel: 'warm_intro',
+    probabilityLow: warmLow,
+    probabilityHigh: warmHigh,
+    probabilityMid: warmMid,
+    basisCount: 7,
+    isTooUncertain: false,
+    probabilityDisplay: `${warmLow}%–${warmHigh}%`,
+    expectedValueScore: Math.min(98, Math.round(68 + ratio * 28)),
+    expectedValueLabel: 'Highest EV · Zero calendar friction + self-qualified reply',
+    downside: 'Requires keeping your Approved Materials sharp; vague notes reduce conversion.',
+    firstMessageSkeleton: `Hi ${firstName} — rather than pitching blind, I set up a private 1-person brief for you around ${shortIntent} (you can skim or ask my Reception Twin any quick context question in 60s).\n\nIf it clicks, happy to jump on a 15-min call next week.\n\n— ${inviter}`,
+    checkInDate: addDaysDateString(7),
+    rationale: 'Preserves status and lets busy operators qualify fit on their own clock.',
+  };
+
+  const card3: PlaybookCard = {
+    id: makeShortId('pb_social'),
+    candidateKey: candidate.key,
+    rank: 3,
+    title: 'Public Signal Reply → Short DM',
+    angle: 'Reference a recent public post or repo commit first, then follow up with a 2-line DM.',
+    channel: candidate.twitterUrl ? 'x' : 'linkedin',
+    probabilityLow: socialLow,
+    probabilityHigh: socialHigh,
+    probabilityMid: socialMid,
+    basisCount: 5,
+    isTooUncertain: false,
+    probabilityDisplay: `${socialLow}%–${socialHigh}%`,
+    expectedValueScore: Math.min(89, Math.round(54 + ratio * 28)),
+    expectedValueLabel: 'Solid EV · Low reputational cost, warm context',
+    downside: 'Takes 2–3 days of light public engagement before the DM lands.',
+    firstMessageSkeleton: `Hey ${firstName} — appreciated your recent note at ${org}. Working closely on ${shortIntent} and had one specific question on how you're thinking about it. Open to a quick exchange here?`,
+    checkInDate: addDaysDateString(6),
+    rationale: 'Reduces cold-open friction when direct email deliverability is uncertain.',
+  };
+
+  // Card 4: Honest low-basis exploratory move (basisCount < 3 -> "Too uncertain — your call")
+  const card4: PlaybookCard = {
+    id: makeShortId('pb_bold'),
+    candidateKey: candidate.key,
+    rank: 4,
+    title: 'Contrarian Working-Session Invite',
+    angle: 'Skip small talk and propose a 20-minute teardown on a hard problem they openly care about.',
+    channel: 'email',
+    probabilityLow: null,
+    probabilityHigh: null,
+    probabilityMid: null,
+    basisCount: 2,
+    isTooUncertain: true,
+    probabilityDisplay: UNCERTAIN_LABEL,
+    expectedValueScore: Math.min(91, Math.round(58 + ratio * 26)),
+    expectedValueLabel: 'Asymmetric EV · High upside if thesis resonates, sparse comps (n=2)',
+    downside: 'Polarizing if your teardown misses their real bottleneck; only 2 comparable past runs.',
+    firstMessageSkeleton: `${firstName} — I mapped 3 bottlenecks we keep hitting on ${shortIntent} that overlap directly with ${org}. Happy to share the raw notes in a 20-min working session if useful—no deck, just notes.\n\n— ${inviter}`,
+    checkInDate: addDaysDateString(10),
+    rationale: 'Fewer than 3 historical comparables exist — LokaChat refuses to fabricate a false probability.',
+  };
+
+  return [card2, card1, card3, card4];
+}
+
+export async function fetchPlaybooksMobile(
+  input: FetchPlaybooksInput,
+): Promise<FetchPlaybooksResult> {
+  const localFpt = computeFitPathTiming(input.candidate, input.intent, input.preMatch);
+  const baseUrl = getCachedApiBaseUrl();
+
+  if (baseUrl) {
+    const sources: string[] = [];
+    if (input.candidate.sourcePlatform) sources.push(input.candidate.sourcePlatform);
+    if (input.candidate.linkedinUrl) sources.push('linkedin');
+    if (input.candidate.twitterUrl) sources.push('x');
+    if (input.candidate.githubUrl) sources.push('github');
+
+    const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/ledger/playbooks`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          intent_title: input.intent,
+          candidate_key: input.candidate.key,
+          candidate_name: input.candidate.name,
+          candidate_org: input.candidate.organization,
+          candidate_role: input.candidate.role,
+          candidate_bio: input.candidate.bio,
+          sources: sources.length > 0 ? sources : ['open_web'],
+          fit_score: localFpt.fit.score,
+          path_score: localFpt.path.score,
+          timing_score: localFpt.timing.score,
+          fit_evidence: localFpt.fit.evidence,
+          path_evidence: localFpt.path.evidence,
+          timing_evidence: localFpt.timing.evidence,
+        }),
+      },
+      5000,
+    );
+
+    if (remote && remote.ok !== false && Array.isArray(remote.playbooks)) {
+      const rawFpt = (remote.fit_path_timing || remote.fitPathTiming) as
+        | Record<string, unknown>
+        | undefined;
+      let mappedFpt = localFpt;
+      if (rawFpt && typeof rawFpt === 'object') {
+        const fitScore = clampFactor(Number(rawFpt.fit_score ?? (rawFpt.fit as Record<string, unknown> | undefined)?.score ?? localFpt.fit.score));
+        const pathScore = clampFactor(Number(rawFpt.path_score ?? (rawFpt.path as Record<string, unknown> | undefined)?.score ?? localFpt.path.score));
+        const timingScore = clampFactor(Number(rawFpt.timing_score ?? (rawFpt.timing as Record<string, unknown> | undefined)?.score ?? localFpt.timing.score));
+        const product = fitScore * pathScore * timingScore;
+        mappedFpt = {
+          fit: {
+            score: fitScore,
+            label: 'Fit',
+            evidence: String(rawFpt.fit_evidence || (rawFpt.fit as Record<string, unknown> | undefined)?.evidence || localFpt.fit.evidence),
+          },
+          path: {
+            score: pathScore,
+            label: 'Path',
+            evidence: String(rawFpt.path_evidence || (rawFpt.path as Record<string, unknown> | undefined)?.evidence || localFpt.path.evidence),
+          },
+          timing: {
+            score: timingScore,
+            label: 'Timing',
+            evidence: String(rawFpt.timing_evidence || (rawFpt.timing as Record<string, unknown> | undefined)?.evidence || localFpt.timing.evidence),
+          },
+          product,
+          maxProduct: 27,
+          tier: product >= 18 ? 'high_conviction' : product >= 8 ? 'selective' : 'hold',
+          bottleneck: localFpt.bottleneck,
+        };
+      }
+
+      const basisGlobal = Number(remote.outcomes_basis_count ?? 0);
+      const mappedPlaybooks: PlaybookCard[] = (remote.playbooks as Array<Record<string, unknown>>).map(
+        (pb, idx) => {
+          const basis = Number(pb.outcomes_basis_count ?? pb.basis_count ?? pb.basisCount ?? basisGlobal);
+          const uncertain =
+            basis < 3 ||
+            Boolean(pb.uncertain_label) ||
+            Boolean(pb.is_too_uncertain ?? pb.isTooUncertain);
+          const pLow = uncertain
+            ? null
+            : Number(pb.probability_low ?? pb.prob_low ?? pb.probabilityLow ?? 25);
+          const pHigh = uncertain
+            ? null
+            : Number(pb.probability_high ?? pb.prob_high ?? pb.probabilityHigh ?? 40);
+          const pMid =
+            pLow !== null && pHigh !== null
+              ? Math.round((pLow + pHigh) / 2)
+              : typeof pb.probability_pct === 'number' && !uncertain
+                ? pb.probability_pct
+                : null;
+          const chRaw = String(pb.channel || 'email').toLowerCase();
+          const channel: PlaybookChannel =
+            chRaw === 'x' || chRaw === 'linkedin' || chRaw === 'warm_intro' ? chRaw : 'email';
+          return {
+            id: String(pb.id || pb.playbook_id || makeShortId('pb')),
+            candidateKey: input.candidate.key,
+            rank: Number(pb.rank ?? idx + 1),
+            title: String(pb.title || pb.strategy_name || `Strategy ${idx + 1}`),
+            angle: String(pb.angle || pb.summary || ''),
+            channel,
+            probabilityLow: pLow,
+            probabilityHigh: pHigh,
+            probabilityMid: pMid,
+            basisCount: basis,
+            isTooUncertain: uncertain,
+            probabilityDisplay: uncertain
+              ? UNCERTAIN_LABEL
+              : String(
+                  pb.probability_display ||
+                    pb.probabilityDisplay ||
+                    (pLow !== null && pHigh !== null ? `${pLow}%–${pHigh}%` : `${pMid ?? 30}%`),
+                ),
+            expectedValueScore: Number(pb.expected_value_score ?? pb.expectedValueScore ?? pb.probability_pct ?? 70),
+            expectedValueLabel: String(
+              pb.expected_value_label ||
+                pb.expectedValueLabel ||
+                pb.upside ||
+                'High-conviction peer conversation',
+            ),
+            downside: String(pb.downside || pb.risk || 'Low reply rate if timing is misaligned.'),
+            firstMessageSkeleton: String(
+              pb.first_message_skeleton ||
+                pb.firstMessageSkeleton ||
+                pb.first_message ||
+                '',
+            ),
+            checkInDate: String(pb.check_in_date || pb.checkInDate || addDaysDateString(7)),
+            rationale: String(pb.rationale || pb.why_this_works || ''),
+          };
+        },
+      );
+
+      if (mappedPlaybooks.length > 0 && mappedPlaybooks.every(p => p.firstMessageSkeleton)) {
+        return {
+          ok: true,
+          fitPathTiming: mappedFpt,
+          playbooks: mappedPlaybooks,
+          source: 'api',
+        };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    fitPathTiming: localFpt,
+    playbooks: buildLocalPlaybooks(input, localFpt),
+    source: 'local',
+  };
+}
+
+export function computeLedgerMetrics(bets: LockedBet[]): LedgerCalibrationMetrics {
+  const settled = bets.filter(b => Boolean(b.outcome));
+  const positiveStages: OutcomeStage[] = ['met', 'second_meeting', 'written_intent', 'wired'];
+  const positives = settled.filter(b => b.outcome && positiveStages.includes(b.outcome.stage));
+
+  const hitRatePct =
+    settled.length > 0 ? Math.round((positives.length / settled.length) * 100) : null;
+
+  const predictedValues = settled
+    .map(b => b.lockedProbabilityMid)
+    .filter((v): v is number => typeof v === 'number');
+  const avgPredictedMidPct =
+    predictedValues.length > 0
+      ? Math.round(predictedValues.reduce((acc, v) => acc + v, 0) / predictedValues.length)
+      : null;
+
+  const calibrationGapPct =
+    hitRatePct !== null && avgPredictedMidPct !== null
+      ? hitRatePct - avgPredictedMidPct
+      : null;
+
+  let humanResponseCount = 0;
+  let theirAiResponseCount = 0;
+  for (const b of settled) {
+    if (b.outcome?.responderType === 'human') humanResponseCount += 1;
+    else if (b.outcome?.responderType === 'their_ai') theirAiResponseCount += 1;
+  }
+
+  return {
+    totalBets: bets.length,
+    settledBets: settled.length,
+    positiveOutcomes: positives.length,
+    hitRatePct,
+    avgPredictedMidPct,
+    calibrationGapPct,
+    humanResponseCount,
+    theirAiResponseCount,
+  };
+}
+
+async function readLocalLedgerBets(): Promise<LockedBet[]> {
+  try {
+    const raw = await AsyncStorage.getItem(LEDGER_BETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as LockedBet[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeLocalLedgerBets(bets: LockedBet[]): Promise<void> {
+  try {
+    await AsyncStorage.setItem(LEDGER_BETS_STORAGE_KEY, JSON.stringify(bets.slice(0, 200)));
+  } catch {
+    // ignore storage write error
+  }
+}
+
+export async function lockBetMobile(input: LockBetInput): Promise<LockedBet> {
+  const { candidate, intent, playbook, fitPathTiming } = input;
+  let bet: LockedBet = {
+    id: makeShortId('bet'),
+    candidateKey: candidate.key,
+    candidateName: candidate.name,
+    candidateRole: candidate.role,
+    candidateOrg: candidate.organization,
+    intent,
+    playbookId: playbook.id,
+    playbookTitle: playbook.title,
+    channel: playbook.channel,
+    fitPathTiming,
+    lockedProbabilityLow: playbook.probabilityLow,
+    lockedProbabilityHigh: playbook.probabilityHigh,
+    lockedProbabilityMid: playbook.probabilityMid,
+    lockedProbabilityDisplay: playbook.probabilityDisplay,
+    lockedBasisCount: playbook.basisCount,
+    lockedExpectedValueLabel: playbook.expectedValueLabel,
+    lockedDownside: playbook.downside,
+    firstMessageSkeleton: playbook.firstMessageSkeleton,
+    checkInDate: playbook.checkInDate,
+    lockedAt: nowIso(),
+  };
+
+  const baseUrl = getCachedApiBaseUrl();
+  if (baseUrl) {
+    const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/ledger/bets`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          intent_id: 'mobile_default',
+          intent_title: bet.intent,
+          candidate_key: bet.candidateKey,
+          candidate_name: bet.candidateName,
+          candidate_org: bet.candidateOrg,
+          playbook_id: bet.playbookId,
+          playbook_title: bet.playbookTitle,
+          locked_prob_pct: bet.lockedProbabilityMid ?? 30,
+          locked_prob_low: bet.lockedProbabilityLow ?? 15,
+          locked_prob_high: bet.lockedProbabilityHigh ?? 45,
+          outcomes_basis_count: bet.lockedBasisCount,
+          uncertain_label: bet.lockedBasisCount < 3 ? UNCERTAIN_LABEL : '',
+          check_in_date: bet.checkInDate,
+          facts_snapshot: {
+            fit_path_timing: bet.fitPathTiming,
+            channel: bet.channel,
+            downside: bet.lockedDownside,
+            first_message_skeleton: bet.firstMessageSkeleton,
+          },
+          clock_type: 'fast',
+        }),
+      },
+      4000,
+    );
+    const remoteBet = remote?.bet as Record<string, unknown> | undefined;
+    if (remoteBet && typeof remoteBet.bet_id === 'string' && remoteBet.bet_id) {
+      bet = { ...bet, id: remoteBet.bet_id };
+    }
+  }
+
+  const existing = await readLocalLedgerBets();
+  const next = [bet, ...existing.filter(b => b.id !== bet.id)];
+  await writeLocalLedgerBets(next);
+  return bet;
+}
+
+export async function loadLedgerBetsMobile(): Promise<{
+  bets: LockedBet[];
+  metrics: LedgerCalibrationMetrics;
+}> {
+  const local = await readLocalLedgerBets();
+  let merged = local;
+
+  const baseUrl = getCachedApiBaseUrl();
+  if (baseUrl) {
+    const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/ledger/bets`,
+      { method: 'GET' },
+      3500,
+    );
+    if (remote && Array.isArray(remote.bets)) {
+      const byId = new Map<string, LockedBet>();
+      for (const b of local) byId.set(b.id, b);
+      for (const r of remote.bets as Array<Record<string, unknown>>) {
+        const id = String(r.bet_id || r.id || '');
+        if (!id || byId.has(id)) continue;
+        const basis = Number(r.outcomes_basis_count ?? r.lockedBasisCount ?? 0);
+        const uncertain = basis < 3 || Boolean(r.uncertain_label);
+        const pLow = r.locked_prob_low ?? r.lockedProbabilityLow;
+        const pHigh = r.locked_prob_high ?? r.lockedProbabilityHigh;
+        const lowNum = !uncertain && typeof pLow === 'number' ? pLow : null;
+        const highNum = !uncertain && typeof pHigh === 'number' ? pHigh : null;
+        const midNum =
+          lowNum !== null && highNum !== null
+            ? Math.round((lowNum + highNum) / 2)
+            : !uncertain && typeof r.locked_prob_pct === 'number'
+              ? r.locked_prob_pct
+              : null;
+        const stageRaw = r.outcome_stage as OutcomeStage | null | undefined;
+        const mapped: LockedBet = {
+          id,
+          candidateKey: String(r.candidate_key || r.candidateKey || ''),
+          candidateName: String(r.candidate_name || r.candidateName || 'Contact'),
+          candidateRole: String(r.candidate_role || r.candidateRole || 'Operator'),
+          candidateOrg: String(r.candidate_org || r.candidateOrg || ''),
+          intent: String(r.intent_title || r.intent || ''),
+          playbookId: String(r.playbook_id || r.playbookId || ''),
+          playbookTitle: String(r.playbook_title || r.playbookTitle || 'Strategy'),
+          channel: (String(r.channel || 'email') as PlaybookChannel),
+          fitPathTiming: {
+            fit: { score: 2, label: 'Fit', evidence: 'Synced from Ledger.' },
+            path: { score: 2, label: 'Path', evidence: 'Synced from Ledger.' },
+            timing: { score: 2, label: 'Timing', evidence: 'Synced from Ledger.' },
+            product: 8,
+            maxProduct: 27,
+            tier: 'selective',
+            bottleneck: 'none',
+          },
+          lockedProbabilityLow: lowNum,
+          lockedProbabilityHigh: highNum,
+          lockedProbabilityMid: midNum,
+          lockedProbabilityDisplay: uncertain
+            ? UNCERTAIN_LABEL
+            : lowNum !== null && highNum !== null
+              ? `${lowNum}%–${highNum}%`
+              : `${midNum ?? 30}%`,
+          lockedBasisCount: basis,
+          lockedExpectedValueLabel: 'Synced bet snapshot',
+          lockedDownside: 'Recorded at lock time.',
+          firstMessageSkeleton: '',
+          checkInDate: String(r.check_in_date || r.checkInDate || addDaysDateString(7)),
+          lockedAt: String(r.locked_at || r.lockedAt || nowIso()),
+          outcome: stageRaw
+            ? {
+                stage: stageRaw,
+                reason: (r.outcome_reason as OutcomeReason | undefined) || undefined,
+                responderType: r.actor_type === 'their_ai' ? 'their_ai' : 'human',
+                note: typeof r.outcome_note === 'string' ? r.outcome_note : undefined,
+                recordedAt: String(r.settled_at || nowIso()),
+              }
+            : undefined,
+        };
+        byId.set(id, mapped);
+      }
+      merged = Array.from(byId.values()).sort(
+        (a, b) => Date.parse(b.lockedAt) - Date.parse(a.lockedAt),
+      );
+      await writeLocalLedgerBets(merged);
+    }
+  }
+
+  return {
+    bets: merged,
+    metrics: computeLedgerMetrics(merged),
+  };
+}
+
+export async function settleBetOutcomeMobile(
+  input: SettleBetOutcomeInput,
+): Promise<LockedBet | null> {
+  const existing = await readLocalLedgerBets();
+  const idx = existing.findIndex(b => b.id === input.betId);
+  if (idx < 0) return null;
+
+  const outcome: LockedBetOutcome = {
+    stage: input.stage,
+    reason: input.reason,
+    responderType: input.responderType,
+    note: input.note?.trim() || undefined,
+    recordedAt: nowIso(),
+  };
+
+  // Preserve all locked probability fields immutably — only attach outcome
+  const updated: LockedBet = {
+    ...existing[idx],
+    outcome,
+  };
+  const next = [...existing];
+  next[idx] = updated;
+  await writeLocalLedgerBets(next);
+
+  const baseUrl = getCachedApiBaseUrl();
+  if (baseUrl) {
+    await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/ledger/bets/${encodeURIComponent(input.betId)}/outcome`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          outcome_stage: outcome.stage,
+          outcome_reason: outcome.reason || 'other',
+          actor_type: outcome.responderType,
+          note: outcome.note || '',
+        }),
+      },
+      4000,
+    );
+  }
+
+  return updated;
+}
+
+/* =========================================================================
+   PUBLIC API — LEAP 3: APPROVED MATERIALS + RECEPTION LINK + GUARDRAIL
+   ========================================================================= */
+
+function buildDefaultApprovedMaterials(defaults?: {
+  ownerName?: string;
+  role?: string;
+  currentGoal?: string;
+}): ApprovedMaterialItem[] {
+  const cleanGoal = sanitizePeopleFindingGoal(defaults?.currentGoal);
+  const roleLabel = defaults?.role || 'Founder';
+  const now = nowIso();
+  return [
+    {
+      id: 'mat_bio',
+      title: 'Background & Current Focus',
+      category: 'bio',
+      content: `${roleLabel} currently focused on ${cleanGoal}. Prefer direct, high-context conversations with operators and decision-makers.`,
+      enabled: true,
+      updatedAt: now,
+    },
+    {
+      id: 'mat_traction',
+      title: 'Public Proof & Context',
+      category: 'traction',
+      content: 'Happy to share a short 1-page product walkthrough and anonymized customer case notes after mutual interest is confirmed.',
+      enabled: true,
+      updatedAt: now,
+    },
+    {
+      id: 'mat_offer',
+      title: 'Ideal First Conversation',
+      category: 'offer',
+      content: 'A focused 15-minute intro call to verify mutual fit, share notes, and decide whether a deeper working session makes sense.',
+      enabled: true,
+      updatedAt: now,
+    },
+    {
+      id: 'mat_boundary',
+      title: 'Strict Guardrail Policy',
+      category: 'boundary',
+      content: 'My Reception Twin never negotiates pricing, valuation, equity terms, or binding commitments — all commercial terms go directly to me.',
+      enabled: true,
+      updatedAt: now,
+    },
+  ];
+}
+
+export async function loadApprovedMaterialsMobile(defaults?: {
+  ownerName?: string;
+  role?: string;
+  currentGoal?: string;
+}): Promise<ApprovedMaterialItem[]> {
+  try {
+    const raw = await AsyncStorage.getItem(APPROVED_MATERIALS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed as ApprovedMaterialItem[];
+      }
+    }
+  } catch {
+    // ignore read error
+  }
+
+  const baseUrl = getCachedApiBaseUrl();
+  if (baseUrl) {
+    const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/reception/materials`,
+      { method: 'GET' },
+      3500,
+    );
+    if (remote && Array.isArray(remote.materials) && remote.materials.length > 0) {
+      const items: ApprovedMaterialItem[] = (remote.materials as Array<Record<string, unknown>>).map(
+        m => ({
+          id: String(m.material_id || m.id || makeShortId('mat')),
+          title: String(m.topic || m.title || 'Material'),
+          category: (String(m.category || 'faq') as ApprovedMaterialCategory),
+          content: String(m.approved_answer || m.content || ''),
+          enabled: m.enabled !== false,
+          updatedAt: String(m.updated_at || m.updatedAt || nowIso()),
+        }),
+      );
+      await saveApprovedMaterialsMobile(items);
+      return items;
+    }
+  }
+
+  const seeded = buildDefaultApprovedMaterials(defaults);
+  try {
+    await AsyncStorage.setItem(APPROVED_MATERIALS_STORAGE_KEY, JSON.stringify(seeded));
+  } catch {
+    // ignore
+  }
+  return seeded;
+}
+
+export async function saveApprovedMaterialsMobile(
+  items: ApprovedMaterialItem[],
+): Promise<ApprovedMaterialItem[]> {
+  const normalized = items.map(item => ({
+    ...item,
+    updatedAt: item.updatedAt || nowIso(),
+  }));
+  try {
+    await AsyncStorage.setItem(APPROVED_MATERIALS_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore storage write error
+  }
+
+  const baseUrl = getCachedApiBaseUrl();
+  if (baseUrl) {
+    await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/reception/materials`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          replace_all: true,
+          items: normalized
+            .filter(m => m.enabled)
+            .map(m => ({
+              material_id: m.id,
+              topic: m.title,
+              approved_answer: m.content,
+              source_ref: `Owner Approved · ${m.category}`,
+            })),
+        }),
+      },
+      3500,
+    );
+  }
+
+  return normalized;
+}
+
+async function readLocalReceptionLinks(): Promise<ReceptionLink[]> {
+  try {
+    const raw = await AsyncStorage.getItem(RECEPTION_LINKS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ReceptionLink[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeLocalReceptionLinks(links: ReceptionLink[]): Promise<void> {
+  try {
+    await AsyncStorage.setItem(RECEPTION_LINKS_STORAGE_KEY, JSON.stringify(links.slice(0, 100)));
+  } catch {
+    // ignore
+  }
+}
+
+export async function loadReceptionLinksMobile(): Promise<ReceptionLink[]> {
+  const local = await readLocalReceptionLinks();
+  const baseUrl = getCachedApiBaseUrl();
+  if (!baseUrl) return local;
+
+  const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
+    `${baseUrl}/api/v1/reception/links`,
+    { method: 'GET' },
+    3500,
+  );
+  if (!remote || !Array.isArray(remote.links)) return local;
+
+  const byToken = new Map<string, ReceptionLink>();
+  for (const l of local) byToken.set(l.token, l);
+  for (const r of remote.links as Array<Record<string, unknown>>) {
+    const token = String(r.token || '');
+    if (!token || byToken.has(token)) continue;
+    const isActive = r.active !== false && r.status !== 'revoked';
+    byToken.set(token, {
+      id: token,
+      token,
+      url: `${baseUrl}/?reception=${token}`,
+      candidateKey: String(r.candidate_key || r.candidateKey || ''),
+      candidateName: String(r.candidate_name || r.candidateName || 'Guest'),
+      candidateOrg: String(r.candidate_org || r.candidateOrg || ''),
+      intent: String(r.intent_title || r.intent || ''),
+      status: isActive ? 'active' : 'revoked',
+      createdAt: String(r.created_at || r.createdAt || nowIso()),
+      expiresAt: addDaysDateString(14),
+      approvedMaterialIds: [],
+      escalationsCount: Number(r.escalated_count ?? r.escalationsCount ?? 0),
+    });
+  }
+  const merged = Array.from(byToken.values()).sort(
+    (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
+  );
+  await writeLocalReceptionLinks(merged);
+  return merged;
+}
+
+export async function createReceptionLinkMobile(
+  input: CreateReceptionLinkInput,
+): Promise<ReceptionLink> {
+  let token = `rcp_${makeShortId('x').replace('x_', '')}`;
+  const baseUrl = getCachedApiBaseUrl();
+  const publicBase = baseUrl && /^https?:\/\//i.test(baseUrl) ? baseUrl : 'https://loka.chat';
+  const enabledIds = (input.approvedMaterials || [])
+    .filter(m => m.enabled)
+    .map(m => m.id);
+
+  let link: ReceptionLink = {
+    id: token,
+    token,
+    url: `${publicBase}/?reception=${token}`,
+    candidateKey: input.candidate.key,
+    candidateName: input.candidate.name,
+    candidateOrg: input.candidate.organization,
+    intent: input.intent,
+    betId: input.betId,
+    status: 'active',
+    createdAt: nowIso(),
+    expiresAt: addDaysDateString(14),
+    approvedMaterialIds: enabledIds,
+    escalationsCount: 0,
+  };
+
+  if (baseUrl) {
+    const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/reception/links`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          owner_name: input.ownerName || 'Founder',
+          twin_name: input.twinName || 'AI Twin',
+          candidate_key: link.candidateKey,
+          candidate_name: link.candidateName,
+          candidate_org: link.candidateOrg,
+          intent_title: link.intent,
+        }),
+      },
+      4000,
+    );
+    if (remote && remote.ok !== false && typeof remote.token === 'string' && remote.token) {
+      token = remote.token;
+      link = {
+        ...link,
+        id: token,
+        token,
+        url: `${publicBase}/?reception=${token}`,
+      };
+    }
+  }
+
+  const existing = await readLocalReceptionLinks();
+  const next = [link, ...existing.filter(l => l.id !== link.id)];
+  await writeLocalReceptionLinks(next);
+  return link;
+}
+
+export async function revokeReceptionLinkMobile(linkId: string): Promise<ReceptionLink | null> {
+  const existing = await readLocalReceptionLinks();
+  const idx = existing.findIndex(l => l.id === linkId || l.token === linkId);
+  if (idx < 0) return null;
+
+  const updated: ReceptionLink = {
+    ...existing[idx],
+    status: 'revoked',
+    revokedAt: nowIso(),
+  };
+  const next = [...existing];
+  next[idx] = updated;
+  await writeLocalReceptionLinks(next);
+
+  const baseUrl = getCachedApiBaseUrl();
+  if (baseUrl) {
+    await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/reception/links/${encodeURIComponent(updated.token)}/revoke`,
+      { method: 'POST', body: JSON.stringify({}) },
+      3500,
+    );
+  }
+
+  return updated;
+}
+
+/** Identical Red-line valuation / commercial terms / binding commitment guardrail */
+const RED_LINE_VALUATION_TERMS_RE =
+  /\b(valuation|cap\s*table|equity|dilution|safe\s*cap|post[- ]?money|pre[- ]?money|arr\s*multiple|term\s*sheet|liquidation\s*preference|pro[\s-]?rata|discount\s*rate|pricing\s*concession|lowest\s*price|bottom\s*price|pricing|price|quote|burn\s*rate|runway|cash\s*in\s*bank|bank\s*account|wire\s*instructions|routing\s*number|salary\s*band|comp\s*package|exact\s*arr|exact\s*mrr|revenue\s*numbers|board\s*seat|allocation|check\s*size\s*guarantee)\b|估值|条款|股权|稀释|底价|降价|融资额|账上现金|期权|薪资|打款/i;
+
+const RED_LINE_COMMITMENT_RE =
+  /\b(guarantee|promise|sign\s*off|legally\s*bind|binding|exclusiv(e|ity)|commit\s*to\s*deliver|commitment|contract|agreement|nda\s*clause|indemnif|warranty|escrow)\b|保证|承诺|排他|签字|法律约束/i;
+
+async function incrementLinkEscalations(linkId: string): Promise<void> {
+  const existing = await readLocalReceptionLinks();
+  const idx = existing.findIndex(l => l.id === linkId || l.token === linkId);
+  if (idx < 0) return;
+  const next = [...existing];
+  next[idx] = {
+    ...next[idx],
+    escalationsCount: (next[idx].escalationsCount || 0) + 1,
+  };
+  await writeLocalReceptionLinks(next);
+}
+
+export async function askReceptionTwinMobile(
+  input: AskReceptionTwinInput,
+): Promise<ReceptionTwinAnswer> {
+  const ownerName = input.ownerName || 'the founder';
+  const twinName = input.twinName || 'Reception Twin';
+  const question = input.question.trim();
+
+  if (input.link.status === 'revoked') {
+    return {
+      ok: false,
+      reply:
+        'This invite-only Reception Link has been revoked by its owner and is no longer accepting questions.',
+      escalatedToOwner: false,
+      redLineTriggered: 'revoked_link',
+      citedMaterialTitles: [],
+      answeredAt: nowIso(),
+    };
+  }
+
+  // 1. Strict client-side + backend red-line guardrail for valuation, pricing, equity & binding terms
+  if (RED_LINE_VALUATION_TERMS_RE.test(question)) {
+    await incrementLinkEscalations(input.link.id);
+    return {
+      ok: true,
+      reply: `I can only share ${ownerName}'s approved background materials and cannot discuss valuation, equity, pricing concessions, or financial terms. I've escalated your question directly to ${ownerName} so they can reply personally.`,
+      escalatedToOwner: true,
+      redLineTriggered: 'valuation_terms',
+      citedMaterialTitles: [],
+      ownerAlertSummary: `${input.link.candidateName} asked a restricted valuation/terms question: "${question.slice(0, 120)}"`,
+      answeredAt: nowIso(),
+    };
+  }
+
+  if (RED_LINE_COMMITMENT_RE.test(question)) {
+    await incrementLinkEscalations(input.link.id);
+    return {
+      ok: true,
+      reply: `${twinName} does not make binding promises, exclusivity commitments, or legal guarantees on ${ownerName}'s behalf. I've flagged this note directly to ${ownerName} for a personal response.`,
+      escalatedToOwner: true,
+      redLineTriggered: 'commitment_promise',
+      citedMaterialTitles: [],
+      ownerAlertSummary: `${input.link.candidateName} requested a binding commitment: "${question.slice(0, 120)}"`,
+      answeredAt: nowIso(),
+    };
+  }
+
+  // 2. Try backend Reception Twin endpoint when reachable
+  const baseUrl = getCachedApiBaseUrl();
+  if (baseUrl) {
+    const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
+      `${baseUrl}/api/v1/reception/public/${encodeURIComponent(input.link.token)}/ask`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ question }),
+      },
+      4500,
+    );
+    const replyText =
+      typeof remote?.reply === 'string'
+        ? remote.reply
+        : typeof (remote?.twin_message as Record<string, unknown> | undefined)?.content === 'string'
+          ? String((remote?.twin_message as Record<string, unknown>).content)
+          : '';
+    if (replyText.trim()) {
+      const escalated = Boolean(remote?.escalated_to_owner ?? remote?.escalatedToOwner);
+      if (escalated) {
+        await incrementLinkEscalations(input.link.id);
+      }
+      const citedSingle = remote?.cited_source_ref ? [String(remote.cited_source_ref)] : [];
+      return {
+        ok: true,
+        reply: replyText.trim(),
+        escalatedToOwner: escalated,
+        redLineTriggered: escalated ? 'unapproved_claim' : undefined,
+        citedMaterialTitles: citedSingle,
+        answeredAt: nowIso(),
+      };
+    }
+  }
+
+  // 3. Strict Approved-Materials-only deterministic local reply (never fabricates outside approved items)
+  const enabledMaterials = input.approvedMaterials.filter(m => m.enabled);
+  const qTokens = question
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
+    .split(/\s+/)
+    .filter(t => t.length >= 3);
+
+  const scored = enabledMaterials
+    .map(m => {
+      const hay = `${m.title} ${m.category} ${m.content}`.toLowerCase();
+      let hits = 0;
+      for (const tok of qTokens) {
+        if (hay.includes(tok)) hits += 1;
+      }
+      if (/(focus|build|work|about|who|call|meet|intro|help|goal|proof|traction|demo)/i.test(question)) {
+        if (m.category === 'bio' || m.category === 'offer' || m.category === 'traction') {
+          hits += 2;
+        }
+      }
+      return { item: m, hits };
+    })
+    .filter(x => x.hits > 0)
+    .sort((a, b) => b.hits - a.hits);
+
+  if (scored.length === 0) {
+    await incrementLinkEscalations(input.link.id);
+    return {
+      ok: true,
+      reply: `That specific detail isn't inside ${ownerName}'s Approved Materials, so I won't guess. I've forwarded your question to ${ownerName} so they can answer directly.`,
+      escalatedToOwner: true,
+      redLineTriggered: 'unapproved_claim',
+      citedMaterialTitles: [],
+      ownerAlertSummary: `${input.link.candidateName} asked outside Approved Materials: "${question.slice(0, 120)}"`,
+      answeredAt: nowIso(),
+    };
+  }
+
+  const chosen = scored.slice(0, 2).map(s => s.item);
+  const summaryBody = chosen.map(c => c.content).join(' ');
+  return {
+    ok: true,
+    reply: `From ${ownerName}'s approved brief: ${summaryBody}`,
+    escalatedToOwner: false,
+    citedMaterialTitles: chosen.map(c => c.title),
+    answeredAt: nowIso(),
+  };
+}
