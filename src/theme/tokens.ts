@@ -1,56 +1,61 @@
-/* LokaChat Editorial Minimalist Design System — Boardy × Happenstance × Linear */
+/* LokaChat 3.0 Warm Ivory Design System — Calm, High-Craft Editorial Minimalism */
 
 export const Colors = {
-  // Warm Architectural Ivory Palette
-  bgCanvas: '#F7F6F2',
+  // LokaChat 3.0 Warm Ivory Palette
+  bgCanvas: '#F7F5F0',
   bgChassis: '#FFFFFF',
-  bgScreen: '#FAF9F6',
+  bgScreen: '#FBF9F5',
   surfaceGlass: '#FFFFFF',
-  surfaceActive: '#F0EFEA',
+  surfaceActive: '#F1EEE7',
 
-  // Whisper-Thin Hairline Borders
-  borderSubtle: 'rgba(15, 23, 42, 0.08)',
-  borderActive: 'rgba(15, 23, 42, 0.16)',
-  borderOnAir: '#111318',
+  // Whisper-Thin Warm Hairline Borders
+  borderSubtle: 'rgba(24, 23, 21, 0.08)',
+  borderActive: 'rgba(24, 23, 21, 0.16)',
+  borderOnAir: '#181715',
 
-  // Obsidian Typography Ink Hierarchy
-  inkPrimary: '#111318',
-  inkSecondary: '#545864',
-  inkTertiary: '#8C919C',
-  inkMuted: '#D6D4CD',
+  // Warm Charcoal Typography Ink Hierarchy
+  inkPrimary: '#181715',
+  inkSecondary: '#5A5650',
+  inkTertiary: '#8D8880',
+  inkMuted: '#D8D3C9',
 
-  // Obsidian Primary CTA
-  ctaBg: '#111318',
+  // Warm Charcoal Primary CTA
+  ctaBg: '#181715',
   ctaInk: '#FFFFFF',
 
-  // Calm Forest Emerald & Restrained Danger Micro-Signals
-  signalLive: '#059669',
-  signalDanger: '#DC2626',
-  signalLiveBg: '#ECFDF5',
-  signalLiveBorder: 'rgba(5, 150, 105, 0.22)',
-  signalDangerBg: '#FEF2F2',
-  signalDangerBorder: 'rgba(220, 38, 38, 0.22)',
+  // Restrained Forest Emerald, Warm Amber & Muted Rose Signals
+  signalLive: '#147A5B',
+  signalLiveBg: '#EDF7F3',
+  signalLiveBorder: 'rgba(20, 122, 91, 0.22)',
 
-  // Compatibility aliases mapped to Warm Architectural Ivory
-  bgStart: '#F7F6F2',
-  bgMid: '#FAF9F6',
-  bgEnd: '#F7F6F2',
+  signalAmber: '#B46916',
+  signalAmberBg: '#FDF5EA',
+  signalAmberBorder: 'rgba(180, 105, 22, 0.24)',
+
+  signalDanger: '#B84249',
+  signalDangerBg: '#FDF2F2',
+  signalDangerBorder: 'rgba(184, 66, 73, 0.22)',
+
+  // Compatibility aliases mapped to LokaChat 3.0 Warm Ivory
+  bgStart: '#F7F5F0',
+  bgMid: '#FBF9F5',
+  bgEnd: '#F7F5F0',
   surfacePure: '#FFFFFF',
   surfaceElevated: '#FFFFFF',
-  surfaceSoft: '#FAF9F6',
-  surfaceSubtle: '#F0EFEA',
-  navy: '#111318',
-  navyPressed: '#1F232B',
-  editorial: '#111318',
-  pillBlueBg: '#F0EFEA',
-  verified: '#059669',
-  verifiedBg: '#ECFDF5',
-  verifiedBorder: 'rgba(5, 150, 105, 0.22)',
-  caution: '#545864',
-  cautionBg: '#F0EFEA',
-  cautionBorder: 'rgba(15, 23, 42, 0.14)',
-  hairline: 'rgba(15, 23, 42, 0.08)',
-  hairlineStrong: 'rgba(15, 23, 42, 0.16)',
+  surfaceSoft: '#FBF9F5',
+  surfaceSubtle: '#F1EEE7',
+  navy: '#181715',
+  navyPressed: '#2A2825',
+  editorial: '#181715',
+  pillBlueBg: '#F1EEE7',
+  verified: '#147A5B',
+  verifiedBg: '#EDF7F3',
+  verifiedBorder: 'rgba(20, 122, 91, 0.22)',
+  caution: '#B46916',
+  cautionBg: '#FDF5EA',
+  cautionBorder: 'rgba(180, 105, 22, 0.24)',
+  hairline: 'rgba(24, 23, 21, 0.08)',
+  hairlineStrong: 'rgba(24, 23, 21, 0.16)',
 };
 
 export const Radii = {
@@ -64,35 +69,35 @@ export const Radii = {
 
 export const Shadows = {
   card: {
-    shadowColor: '#111318',
+    shadowColor: '#181715',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.035,
     shadowRadius: 10,
     elevation: 1,
   },
   composer: {
-    shadowColor: '#111318',
+    shadowColor: '#181715',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.05,
     shadowRadius: 14,
     elevation: 2,
   },
   buttonDark: {
-    shadowColor: '#111318',
+    shadowColor: '#181715',
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.14,
     shadowRadius: 8,
     elevation: 2,
   },
   buttonLight: {
-    shadowColor: '#111318',
+    shadowColor: '#181715',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.04,
     shadowRadius: 4,
     elevation: 1,
   },
   segmentThumb: {
-    shadowColor: '#111318',
+    shadowColor: '#181715',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.06,
     shadowRadius: 4,

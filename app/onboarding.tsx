@@ -61,10 +61,10 @@ const FIRST_MEET_CHIPS: Array<{ id: string; label: string; goal: string; query: 
     query: 'fintech risk compliance VP engineering enterprise design partner founder',
   },
   {
-    id: 'cashflow_buyers',
-    label: 'Cash-Flow Buyers',
-    goal: 'Connecting with SaaS cash-flow underwriters, credit founders, and recurring-revenue buyers',
-    query: 'recurring revenue exchange cash flow underwriting fintech founder institutional credit',
+    id: 'saas_growth_partners',
+    label: 'SaaS Growth Partners',
+    goal: 'Connecting with B2B SaaS growth & revenue partners and recurring-revenue founders',
+    query: 'B2B SaaS growth revenue partner recurring revenue founder operator',
   },
 ];
 

@@ -182,8 +182,6 @@ export default function TwinHubScreen() {
     updateApiBaseUrl,
     accountServerUrl,
     accountConfig,
-    walletAddress,
-    privyUserId,
     updateAccountServerUrl,
     vaultIdentity,
     vaultEvents,
@@ -1019,17 +1017,6 @@ export default function TwinHubScreen() {
                     {vaultIdentity.npub}
                   </Text>
                 </View>
-
-                {walletAddress ? (
-                  <View style={styles.monoBox}>
-                    <Text style={styles.monoLabel}>
-                      PRIVY EMBEDDED WALLET{privyUserId ? ` · ${privyUserId.slice(0, 14)}` : ''}
-                    </Text>
-                    <Text style={styles.monoValue} numberOfLines={1}>
-                      {walletAddress}
-                    </Text>
-                  </View>
-                ) : null}
 
                 <View style={styles.btnRow}>
                   <Pressable

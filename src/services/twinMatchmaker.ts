@@ -820,7 +820,7 @@ async function huntLiveRedditAuthors(
     }
     seenAuthors.add(author.toLowerCase());
     const sub = d?.subreddit_name_prefixed || 'r/startups';
-    const title = (d?.title || '').trim().slice(0, 110);
+    const title = smartClip(d?.title || '', 110);
     const permalink = d?.permalink ? `https://www.reddit.com${d.permalink}` : `https://www.reddit.com/user/${author}`;
     const redditUserUrl = `https://www.reddit.com/user/${author}`;
 
@@ -1165,6 +1165,87 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   return null;
 }
 
+function balanceDelimiters(raw: string): string {
+  let out = raw;
+  const pairs: Array<[string, string]> = [
+    ['(', ')'],
+    ['[', ']'],
+    ['（', '）'],
+    ['“', '”'],
+  ];
+  for (const [open, close] of pairs) {
+    let depth = 0;
+    let lastUnmatchedOpen = -1;
+    for (let i = 0; i < out.length; i += 1) {
+      const ch = out[i];
+      if (ch === open) {
+        if (depth === 0) lastUnmatchedOpen = i;
+        depth += 1;
+      } else if (ch === close) {
+        if (depth > 0) {
+          depth -= 1;
+          if (depth === 0) lastUnmatchedOpen = -1;
+        }
+      }
+    }
+    if (depth > 0 && lastUnmatchedOpen >= 0) {
+      out = out.slice(0, lastUnmatchedOpen);
+    }
+  }
+  const quoteCount = (out.match(/"/g) || []).length;
+  if (quoteCount % 2 === 1) {
+    const lastQuote = out.lastIndexOf('"');
+    if (lastQuote >= 0) {
+      out = out.slice(0, lastQuote);
+    }
+  }
+  return out.replace(/[\s,;:\-–—/&(\[（"“]+$/g, '').trimEnd();
+}
+
+/**
+ * Word-boundary safe clipping with delimiter/bracket balancing and double-clip protection.
+ */
+export function smartClip(text: string | undefined | null, maxLen: number): string {
+  const limit = Math.max(12, Math.floor(maxLen));
+  const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+
+  const alreadyClipped = /(?:…|\.{3})$/.test(normalized);
+  if (normalized.length <= limit) {
+    return alreadyClipped ? normalized : balanceDelimiters(normalized) || normalized;
+  }
+
+  // Prevent double-clipping artifacts by stripping any prior trailing ellipsis first
+  const source = normalized.replace(/(?:…|\.{3})+$/g, '').trimEnd();
+  if (source.length <= limit) {
+    const balanced = balanceDelimiters(source);
+    return balanced ? (alreadyClipped ? `${balanced}…` : balanced) : source;
+  }
+
+  const hardBudget = Math.max(8, limit - 1);
+  // Prefer a clean sentence break if one lands comfortably near the limit
+  const sentenceMatch = source.slice(0, hardBudget + 1).match(/^(.{24,}?[.!?])(?:\s|$)/);
+  if (sentenceMatch && sentenceMatch[1].length >= Math.floor(limit * 0.6)) {
+    const cleanSentence = balanceDelimiters(sentenceMatch[1]);
+    if (cleanSentence.length >= 16) return cleanSentence;
+  }
+
+  let cut = source.slice(0, hardBudget);
+  const nextChar = source.charAt(hardBudget);
+  if (nextChar && !/\s/.test(nextChar)) {
+    const lastSpace = cut.lastIndexOf(' ');
+    if (lastSpace >= Math.floor(hardBudget * 0.55)) {
+      cut = cut.slice(0, lastSpace);
+    }
+  }
+
+  const balanced = balanceDelimiters(cut);
+  const finalBase = balanced.length >= 6 ? balanced : cut.replace(/[\s,;:\-–—(\["]+$/g, '').trimEnd();
+  if (!finalBase) return `${source.slice(0, hardBudget).trimEnd()}…`;
+  if (/[.!?…]$/.test(finalBase)) return finalBase;
+  return `${finalBase}…`;
+}
+
 function buildSynergyBullets(
   rawBullets: unknown,
   synergySummary: string,
@@ -1173,25 +1254,25 @@ function buildSynergyBullets(
 ): string[] {
   if (Array.isArray(rawBullets)) {
     const clean = rawBullets
-      .map(b => String(b || '').trim())
+      .map(b => smartClip(String(b || ''), 148))
       .filter(Boolean)
       .slice(0, 3);
     if (clean.length > 0) return clean;
   }
   const derived: string[] = [];
   if (synergySummary.trim()) {
-    derived.push(synergySummary.trim());
+    derived.push(smartClip(synergySummary, 148));
   }
   const r2 = turns.find(t => t.round === 2)?.text?.trim();
   if (r2 && derived.length < 3) {
-    derived.push(r2.length > 130 ? `${r2.slice(0, 127)}…` : r2);
+    derived.push(smartClip(r2, 130));
   }
   const r4 = turns.find(t => t.round === 4)?.text?.trim();
   if (r4 && derived.length < 3) {
-    derived.push(r4.length > 130 ? `${r4.slice(0, 127)}…` : r4);
+    derived.push(smartClip(r4, 130));
   }
-  if (derived.length < 3 && candidate.role && candidate.organization) {
-    derived.push(`Verified role: ${candidate.role} at ${candidate.organization} (${candidate.sourcePlatform}).`);
+  if (derived.length < 3 && candidate.role && candidate.organization && candidate.organization !== 'Independent') {
+    derived.push(`${candidate.role} at ${candidate.organization} (${candidate.sourcePlatform}).`);
   }
   return derived.slice(0, 3);
 }
@@ -1247,15 +1328,24 @@ function extractCandidateMatchedTerms(candidate: HuntedCandidate, intent: string
   return hits;
 }
 
-function trimSentence(raw: string, maxLen: number): string {
-  const clean = (raw || '').replace(/\s+/g, ' ').trim();
-  if (!clean) return '';
-  if (clean.length <= maxLen) return clean;
-  const firstPeriod = clean.indexOf('. ');
-  if (firstPeriod > 28 && firstPeriod <= maxLen - 1) {
-    return clean.slice(0, firstPeriod + 1);
-  }
-  return `${clean.slice(0, Math.max(20, maxLen - 1)).trimEnd()}…`;
+function formatRoleOrg(role: string, organization: string): string {
+  const cleanRole = (role || '').trim();
+  const cleanOrg = (organization || '').trim();
+  const genericOrg =
+    !cleanOrg || /^(independent|stealth|n\/a|none|unknown|self[- ]?employed|their team)$/i.test(cleanOrg);
+  if (cleanRole && !genericOrg) return `${cleanRole} at ${cleanOrg}`;
+  if (cleanRole) return cleanRole;
+  if (!genericOrg) return cleanOrg;
+  return 'builder';
+}
+
+function cleanPublicBioExcerpt(bio: string | undefined, roleOrg: string, maxLen: number): string {
+  const cleaned = (bio || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^Active public GitHub developer\s*\([^)]+\)\s*surfaced live via GitHub Users Search for\s*"[^"]+"\.\s*/i, '')
+    .trim();
+  if (!cleaned) return roleOrg;
+  return smartClip(cleaned, maxLen);
 }
 
 function listVerifiedChannels(candidate: HuntedCandidate): string[] {
@@ -1429,8 +1519,11 @@ export function buildGroundedPreviewPreMatch(input: RunTwinPreChatInput): TwinPr
   const senderName = (input.inviterName || 'Founder').trim();
   const senderRole = (myTwin.role || 'Founder').trim();
   const firstName = candidate.name.split(/\s+/)[0] || candidate.name;
-  const org = candidate.organization || 'their team';
-  const role = candidate.role || 'Builder';
+  const rawOrg = (candidate.organization || '').trim();
+  const hasRealOrg = Boolean(rawOrg) && !/^(independent|stealth|n\/a|none|unknown|their team)$/i.test(rawOrg);
+  const org = hasRealOrg ? rawOrg : 'their team';
+  const role = (candidate.role || 'Builder').trim();
+  const roleOrg = formatRoleOrg(role, rawOrg);
   const recommendedChannel = inferBestChannelForCandidate(candidate);
   const channels = listVerifiedChannels(candidate);
   const channelLabel =
@@ -1462,49 +1555,54 @@ export function buildGroundedPreviewPreMatch(input: RunTwinPreChatInput): TwinPr
   const overlapPhrase =
     matchedTerms.length > 0
       ? matchedTerms.slice(0, 3).join(', ')
-      : (candidate.tags || []).filter(Boolean).slice(0, 2).join(', ') || role;
-  const bioExcerpt = trimSentence(candidate.bio || `${role} at ${org}.`, 112);
+      : (candidate.tags || []).filter(t => Boolean(t) && !/live|verified/i.test(t)).slice(0, 2).join(', ') || role;
+  const rawBio = (candidate.bio || '').replace(/\s+/g, ' ').trim();
+  const bioExcerpt = cleanPublicBioExcerpt(rawBio, roleOrg, 112);
+  const bioExcerptShort = cleanPublicBioExcerpt(rawBio, roleOrg, 84);
   const archetype = classifyCandidateArchetype(candidate);
-  const intentShort = trimSentence(cleanIntent, 74);
+  const intentShort = smartClip(cleanIntent, 72);
+  const intentSubject = smartClip(cleanIntent, 42);
+  const goalSnippet = myTwin.currentGoal ? smartClip(myTwin.currentGoal, 54) : '';
+  const orgPossessive = hasRealOrg ? `${org}'s` : `${firstName}'s`;
 
-  // Build 4 grounded, archetype-aware Twin ↔ Proxy Twin turns referencing real profile facts
+  // Build 4 natural, private-assistant-grade Twin ↔ Twin turns (zero raw placeholders or double-clipping)
   let round1Text = '';
   let round2Text = '';
   let round3Text = '';
   let round4Text = '';
 
   if (archetype === 'investor') {
-    round1Text = `Representing ${senderName} (${senderRole}). We're focused on "${intentShort}" and flagged ${candidate.name}'s work as ${role} at ${org} (${overlapPhrase}). Is ${firstName} actively backing or advising teams in this exact lane right now?`;
-    round2Text = `Grounded in ${firstName}'s public profile at ${org}: "${bioExcerpt}" Relevance on ${overlapPhrase} looks real (${dimensions.domainFit}/100), though ${firstName} filters out broad decks—what concrete traction or technical proof makes a 10-minute intro worthwhile?`;
-    round3Text = `Fair bar. ${senderName} can share a 3-line thesis & current metrics directly tied to ${intentShort} before asking for time—and nothing gets sent to ${firstName} unless both sides opt in.`;
+    round1Text = `Hi ${firstName}'s Twin — I'm ${twinName}, checking in for ${senderName} (${senderRole}). We're exploring ${intentShort}, and ${candidate.name}'s work as ${roleOrg} stood out around ${overlapPhrase}. Is ${firstName} actively backing or advising teams in this space right now?`;
+    round2Text = `${firstName} does stay close to ${overlapPhrase} — ${bioExcerpt}. They skip broad pitch decks, though, so what concrete traction or product proof would make a quick 10-minute chat worth their time?`;
+    round3Text = `Makes complete sense. ${senderName} can share a crisp 3-line summary with current numbers tied to ${intentShort} up front, and we won't share contact details unless ${firstName} opts in too.`;
     round4Text =
       verdict === 'strong_match'
-        ? `Strong signal (${mutualFitScore}/100). Stage alignment (${dimensions.stageAlignment}/100) and a direct path via ${channelLabel} clear ${firstName}'s bar—recommend unlocking a concise intro there.`
-        : `Worth exploring (${mutualFitScore}/100). Keep the first note hyper-specific to ${org}'s focus and lead with proof via ${channelLabel}.`;
+        ? `That clears ${firstName}'s bar cleanly. Strong alignment on stage and focus, and ${channelLabel} is the smoothest route once both sides say yes.`
+        : `Promising overlap here. Keeping the opener tight and anchored to ${orgPossessive} focus via ${channelLabel} gives this the best shot.`;
   } else if (archetype === 'technical') {
-    round1Text = `Checking fit for ${senderName} (${senderRole}) around "${intentShort}". ${candidate.name}'s background as ${role} at ${org} stood out on ${overlapPhrase}—is ${firstName} open to comparing architecture or collaborating right now?`;
-    round2Text = `Based on ${firstName}'s profile (${candidate.sourcePlatform}): "${bioExcerpt}" Technical overlap is ${dimensions.domainFit}/100, but ${firstName} only engages on concrete engineering bottlenecks—what specific problem would you tackle together?`;
-    round3Text = `Zero fluff: ${senderName} wants to compare notes on ${intentShort} and start with a tight 10-minute technical exchange or async review around ${org}'s domain, strictly double opt-in.`;
+    round1Text = `Hey there — ${twinName} here on behalf of ${senderName} (${senderRole}). We're working on ${intentShort} and noticed ${candidate.name}'s background as ${roleOrg} on ${overlapPhrase}. Is ${firstName} open to comparing technical notes right now?`;
+    round2Text = `${firstName} cares deeply about practical engineering problems — ${bioExcerpt}. They usually pass on vague coffee chats, so what specific architecture or bottleneck would you two actually dig into?`;
+    round3Text = `Totally fair. ${senderName} wants to keep it concrete — a focused 10-minute exchange or async note around ${intentShort}, strictly double opt-in before anyone gets pinged.`;
     round4Text =
       verdict === 'strong_match'
-        ? `Cleared (${mutualFitScore}/100). Strong technical overlap (${dimensions.domainFit}/100) plus verified reach via ${channelLabel}—ready for your approval to unlock the warm intro.`
-        : `Constructive match (${mutualFitScore}/100). Best move is a crisp technical question via ${channelLabel} referencing ${firstName}'s shipped work.`;
+        ? `Sounds genuinely useful for ${firstName}. The technical overlap is clear and ${channelLabel} is ready whenever you both confirm.`
+        : `Worth a light touch — leading with one sharp technical question about ${firstName}'s recent work via ${channelLabel} is the cleanest move.`;
   } else if (archetype === 'buyer') {
-    round1Text = `Hi ${firstName}'s Twin—${twinName} here for ${senderName} (${senderRole}). We're exploring "${intentShort}" and saw ${candidate.name} leads as ${role} at ${org}. Is this an active priority on ${firstName}'s roadmap this quarter?`;
-    round2Text = `From ${firstName}'s public focus at ${org}: "${bioExcerpt}" Domain fit sits at ${dimensions.domainFit}/100, though enterprise leaders guard calendar tightly unless ROI or pilot scope is clear up front.`;
-    round3Text = `Understood—${senderName} is proposing a zero-pressure design-partner conversation scoped to ${intentShort}, sharing relevant learnings first and only initiating outreach once approved.`;
+    round1Text = `Hi ${firstName}'s Twin — ${twinName} speaking for ${senderName} (${senderRole}). We're focusing on ${intentShort} and saw ${candidate.name} leads as ${roleOrg}. Is this an active priority on ${orgPossessive} roadmap this quarter?`;
+    round2Text = `It overlaps well with ${firstName}'s current scope — ${bioExcerpt}. Calendar time is tight, so ${firstName} only takes intros when the workflow value or pilot scope is concrete from line one.`;
+    round3Text = `Agreed. ${senderName} is aiming for a low-pressure peer conversation around ${intentShort}, sharing relevant learnings first and only unlocking an intro once both sides say yes.`;
     round4Text =
       verdict === 'strong_match'
-        ? `Green light (${mutualFitScore}/100). Clear buyer alignment (${dimensions.stageAlignment}/100) and verified route via ${channelLabel}. Recommend unlocking the warm intro draft.`
-        : `Selective fit (${mutualFitScore}/100). Lead with one concrete problem relevant to ${org} through ${channelLabel}.`;
+        ? `Clear fit for a short exploratory chat. Everything lines up well, and ${channelLabel} is the cleanest way to connect once mutual.`
+        : `Selective fit — anchor the note in one specific pain point for ${org} via ${channelLabel} rather than a broad overview.`;
   } else {
-    round1Text = `Representing ${senderName} (${senderRole}) on "${intentShort}". ${candidate.name} (${role} at ${org}) surfaced via ${candidate.sourcePlatform} for ${overlapPhrase}—is there a real mutual win here right now?`;
-    round2Text = `Checking ${firstName}'s profile at ${org}: "${bioExcerpt}" The overlap on ${overlapPhrase} scores ${dimensions.domainFit}/100, and ${firstName} responds best to peer-level founders with a concrete reason to talk.`;
-    round3Text = `Aligned—${senderName} wants a short, peer-to-peer exchange around ${intentShort}${myTwin.currentGoal ? ` (${trimSentence(myTwin.currentGoal, 56)})` : ''}. We'll keep it strictly double opt-in before reaching out.`;
+    round1Text = `Hi ${firstName}'s Twin — ${twinName} checking in for ${senderName} (${senderRole}) around ${intentShort}. ${candidate.name} (${roleOrg}) stood out on ${overlapPhrase} — could there be a real mutual win in connecting?`;
+    round2Text = `There's real common ground on ${overlapPhrase} — ${bioExcerpt}. ${firstName} responds best to peer founders who have a clear reason to compare notes rather than a generic outreach.`;
+    round3Text = `Right in line with how ${senderName} works — looking for a short peer-to-peer exchange around ${intentShort}${goalSnippet && goalSnippet.toLowerCase() !== intentShort.toLowerCase() ? `, tied to ${goalSnippet}` : ''}. Nothing is sent unless both sides say yes.`;
     round4Text =
       verdict === 'strong_match'
-        ? `Strong match (${mutualFitScore}/100). High peer alignment (${dimensions.stageAlignment}/100) with direct reach via ${channelLabel}—ready whenever you approve the intro.`
-        : `Worth exploring (${mutualFitScore}/100). Solid foundation on ${overlapPhrase}; a brief peer note via ${channelLabel} is the cleanest next step.`;
+        ? `Strong peer match. Both sides have something concrete to trade here, and ${channelLabel} is ready whenever you want to invite ${firstName}.`
+        : `Solid foundation around ${overlapPhrase} — a brief, specific peer note via ${channelLabel} is the best next step.`;
   }
 
   const turns: TwinPreChatTurn[] = [
@@ -1536,21 +1634,21 @@ export function buildGroundedPreviewPreMatch(input: RunTwinPreChatInput): TwinPr
 
   const synergySummary =
     matchedTerms.length > 0
-      ? `${candidate.name} (${role} at ${org}) directly matches your "${intentShort}" intent on ${matchedTerms.slice(0, 3).join(', ')}, with a verified warm path via ${channelLabel}.`
-      : `${candidate.name} (${role} at ${org}) brings direct ${candidate.sourcePlatform} relevance to "${intentShort}", with verified outreach ready via ${channelLabel}.`;
+      ? `${candidate.name} (${roleOrg}) aligns closely with your focus on ${matchedTerms.slice(0, 3).join(', ')}, with a clean path via ${channelLabel}.`
+      : `${candidate.name} (${roleOrg}) brings relevant hands-on context for ${intentShort}, reachable via ${channelLabel}.`;
 
   const synergyBullets: string[] = [
-    `Verified profile: ${role} at ${org} (${candidate.sourcePlatform}) — ${bioExcerpt}`,
-    `Profile-grounded fit: ${dimensions.domainFit}/100 domain overlap · ${dimensions.stageAlignment}/100 deal & stage alignment.`,
+    `${roleOrg} (${candidate.sourcePlatform}) — ${bioExcerpt}`,
+    `Strong alignment across domain fit (${dimensions.domainFit}/100) and stage relevance (${dimensions.stageAlignment}/100).`,
     channels.length > 0
-      ? `Reachable warm paths: ${channels.slice(0, 3).join(' · ')}.`
-      : `Best next step: unlock a concise peer note referencing ${org}.`,
+      ? `Reachable via ${channels.slice(0, 3).join(' · ')}.`
+      : `Best next step: send a brief, specific peer note.`,
   ];
 
-  const emailSubject = `${firstName} — quick note on ${trimSentence(cleanIntent, 38)}`;
-  const emailBody = `Hi ${firstName},\n\nI came across your work as ${role} at ${org} while focusing on ${intentShort}. ${bioExcerpt ? `Your background (${trimSentence(bioExcerpt, 85)}) stood out immediately.` : ''}\n\nWould love to trade notes for 10 minutes if this is on your radar right now.\n\n— ${senderName}`;
-  const warmIntroXDm = `Hi ${firstName} — saw your work as ${role} at ${org}. Focusing on ${trimSentence(cleanIntent, 70)} and spotted strong overlap on ${overlapPhrase}. Open to a quick 10-min chat?`;
-  const warmIntroLinkedinDm = `Hi ${firstName}, saw your work as ${role} at ${org}. I'm focused on ${trimSentence(cleanIntent, 85)} and think there's real overlap around ${overlapPhrase}—would love to connect.`;
+  const emailSubject = `${firstName} — quick note on ${intentSubject}`;
+  const emailBody = `Hi ${firstName},\n\nI came across your work as ${roleOrg} while focusing on ${intentShort}.${bioExcerptShort && bioExcerptShort !== roleOrg ? ` Your background (${bioExcerptShort}) stood out immediately.` : ''}\n\nWould love to trade notes for 10 minutes if this is on your radar right now.\n\n— ${senderName}`;
+  const warmIntroXDm = `Hi ${firstName} — saw your work as ${roleOrg}. Focusing on ${smartClip(cleanIntent, 68)} and spotted strong overlap on ${overlapPhrase}. Open to a quick 10-min chat?`;
+  const warmIntroLinkedinDm = `Hi ${firstName}, saw your work as ${roleOrg}. I'm focused on ${smartClip(cleanIntent, 84)} and think there's real overlap around ${overlapPhrase} — would love to connect.`;
 
   const previewSessionId = `preview_pre_${Date.now().toString(36)}_${candidate.key.replace(/[^a-z0-9]/gi, '').slice(0, 12)}`;
 
@@ -1694,7 +1792,7 @@ export async function runTwinPreChatMobile(
               a.warm_intro_subject ??
               a.warmIntroSubject ??
               d.warm_intro_subject ??
-              `${candidate.name.split(/\s+/)[0]} — quick note on ${intent.slice(0, 48)}`,
+              `${candidate.name.split(/\s+/)[0]} — quick note on ${smartClip(intent, 48)}`,
           );
           const emailBody = String(
             typeof rawWarmEmail === 'string'
@@ -1915,16 +2013,16 @@ export async function runTwinPreChatMobile(
   const firstName = candidate.name.split(/\s+/)[0] || candidate.name;
   const emailSubject =
     String(emailObj.subject || '').trim() ||
-    `${firstName} — quick note on ${intent.slice(0, 46)}`;
+    `${firstName} — quick note on ${smartClip(intent, 46)}`;
   const emailBody =
     String(emailObj.body || '').trim() ||
     `Hi ${firstName},\n\n${synergySummary}\n\nWould love to connect for 10 minutes.\n\n— ${senderName}`;
   const warmIntroXDm =
     String(parsed.warmIntroXDm || '').trim() ||
-    `Hi ${firstName} — ${synergySummary.slice(0, 150)} Open to a quick chat?`;
+    `Hi ${firstName} — ${smartClip(synergySummary, 150)} Open to a quick chat?`;
   const warmIntroLinkedinDm =
     String(parsed.warmIntroLinkedinDm || '').trim() ||
-    `Hi ${firstName}, ${synergySummary.slice(0, 190)} Would love to connect.`;
+    `Hi ${firstName}, ${smartClip(synergySummary, 190)} Would love to connect.`;
 
   const localSessionId = `local_pre_${Date.now().toString(36)}_${candidate.key.replace(/[^a-z0-9]/gi, '').slice(0, 12)}`;
 
@@ -2029,9 +2127,176 @@ export async function runBatchTwinPreMatchMobile(
   };
 }
 
+function isValidDecisionStatus(val: unknown): val is PreChatDecisionStatus {
+  return val === 'pending_review' || val === 'approved' || val === 'passed' || val === 'connected';
+}
+
+function isValidApprovedChannel(val: unknown): val is PreChatApprovedChannel {
+  return val === 'email' || val === 'x' || val === 'linkedin' || val === 'reddit';
+}
+
+function sanitizeCandidateSnapshot(raw: unknown): HuntedCandidate | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const key = typeof o.key === 'string' ? o.key.trim() : '';
+  const name = typeof o.name === 'string' ? o.name.trim() : '';
+  if (!key || !name) return undefined;
+  const role = typeof o.role === 'string' && o.role.trim() ? o.role.trim() : 'Builder';
+  const organization =
+    typeof o.organization === 'string' && o.organization.trim() ? o.organization.trim() : 'Independent';
+  const rawBadge = typeof o.sourcePlatform === 'string' ? o.sourcePlatform : 'Graph';
+  const sourcePlatform: SourcePlatformBadge =
+    rawBadge === 'X' ||
+    rawBadge === 'LinkedIn' ||
+    rawBadge === 'GitHub Live' ||
+    rawBadge === 'Reddit Live' ||
+    rawBadge === 'Graph'
+      ? rawBadge
+      : 'Graph';
+  const rawPKey = typeof o.platformKey === 'string' ? o.platformKey : 'graph';
+  const platformKey: Exclude<HuntPlatform, 'all'> =
+    rawPKey === 'x' ||
+    rawPKey === 'linkedin' ||
+    rawPKey === 'reddit' ||
+    rawPKey === 'github' ||
+    rawPKey === 'graph'
+      ? rawPKey
+      : 'graph';
+  return {
+    key,
+    name,
+    initials: typeof o.initials === 'string' && o.initials.trim() ? o.initials.trim() : initialsOf(name),
+    role,
+    organization,
+    topicLabel: typeof o.topicLabel === 'string' ? o.topicLabel : `${role} · ${organization}`,
+    bio: typeof o.bio === 'string' ? o.bio : '',
+    askFirst: typeof o.askFirst === 'string' ? o.askFirst : '',
+    matchPct:
+      typeof o.matchPct === 'number' && Number.isFinite(o.matchPct)
+        ? clampScore(o.matchPct, 1, 100)
+        : 78,
+    passedCount:
+      typeof o.passedCount === 'number' && Number.isFinite(o.passedCount)
+        ? Math.max(0, Math.round(o.passedCount))
+        : 7,
+    tags: Array.isArray(o.tags)
+      ? o.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 8)
+      : [],
+    avatarUrl: typeof o.avatarUrl === 'string' ? o.avatarUrl : undefined,
+    twitterUrl: typeof o.twitterUrl === 'string' ? o.twitterUrl : undefined,
+    linkedinUrl: typeof o.linkedinUrl === 'string' ? o.linkedinUrl : undefined,
+    githubUrl: typeof o.githubUrl === 'string' ? o.githubUrl : undefined,
+    redditUrl: typeof o.redditUrl === 'string' ? o.redditUrl : undefined,
+    domain: typeof o.domain === 'string' ? o.domain : undefined,
+    email: typeof o.email === 'string' ? o.email : undefined,
+    handle: typeof o.handle === 'string' ? o.handle : undefined,
+    liveProfileUrl: typeof o.liveProfileUrl === 'string' ? o.liveProfileUrl : undefined,
+    verifiedSignals: Array.isArray(o.verifiedSignals)
+      ? o.verifiedSignals.filter((s): s is string => typeof s === 'string')
+      : undefined,
+    sourcePlatform,
+    platformKey,
+    source: o.source === 'api' ? 'api' : 'local',
+  };
+}
+
+function sanitizePreMatchSnapshot(raw: unknown): TwinPreMatchResult | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const candidateKey = typeof o.candidateKey === 'string' ? o.candidateKey.trim() : '';
+  const candidateName = typeof o.candidateName === 'string' ? o.candidateName.trim() : '';
+  if (!candidateKey || !candidateName || o.ok !== true) return undefined;
+
+  const turns: TwinPreChatTurn[] = Array.isArray(o.turns)
+    ? o.turns
+        .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object' && !Array.isArray(t)))
+        .map<TwinPreChatTurn>((t, idx) => ({
+          round: typeof t.round === 'number' && Number.isFinite(t.round) ? t.round : idx + 1,
+          speaker: t.speaker === 'candidate_twin' ? 'candidate_twin' : 'my_twin',
+          speakerName: typeof t.speakerName === 'string' && t.speakerName.trim() ? t.speakerName : 'Twin',
+          text: typeof t.text === 'string' ? t.text : '',
+        }))
+        .filter(t => t.text.trim().length > 0)
+    : [];
+
+  const mutualFitScore =
+    typeof o.mutualFitScore === 'number' && Number.isFinite(o.mutualFitScore)
+      ? clampScore(o.mutualFitScore, 1, 100)
+      : 78;
+
+  const rawDims = o.dimensions && typeof o.dimensions === 'object' && !Array.isArray(o.dimensions)
+    ? (o.dimensions as Record<string, unknown>)
+    : undefined;
+  const dimensions: TwinScoreDimensions | undefined = rawDims
+    ? {
+        domainFit: clampScore(Number(rawDims.domainFit ?? mutualFitScore), 1, 100),
+        stageAlignment: clampScore(Number(rawDims.stageAlignment ?? mutualFitScore), 1, 100),
+        dealUrgency: clampScore(Number(rawDims.dealUrgency ?? mutualFitScore), 1, 100),
+        warmPath: clampScore(Number(rawDims.warmPath ?? mutualFitScore), 1, 100),
+      }
+    : undefined;
+
+  const rawEmail =
+    o.warmIntroEmail && typeof o.warmIntroEmail === 'object' && !Array.isArray(o.warmIntroEmail)
+      ? (o.warmIntroEmail as Record<string, unknown>)
+      : {};
+  const recChRaw = typeof o.recommendedChannel === 'string' ? o.recommendedChannel : 'email';
+  const recommendedChannel: TwinPreMatchResult['recommendedChannel'] =
+    recChRaw === 'email' ||
+    recChRaw === 'x' ||
+    recChRaw === 'linkedin' ||
+    recChRaw === 'github' ||
+    recChRaw === 'reddit'
+      ? recChRaw
+      : 'email';
+
+  const sourceRaw = o.source;
+  const source: TwinPreMatchResult['source'] =
+    sourceRaw === 'api' ||
+    sourceRaw === 'direct_llm' ||
+    sourceRaw === 'grounded_preview' ||
+    sourceRaw === 'error'
+      ? sourceRaw
+      : 'grounded_preview';
+
+  return {
+    ok: true,
+    sessionId: typeof o.sessionId === 'string' ? o.sessionId : undefined,
+    candidateKey,
+    candidateName,
+    turns,
+    mutualFitScore,
+    dimensions,
+    engineMode: o.engineMode === 'live_llm' ? 'live_llm' : 'grounded_preview',
+    verdict: normalizeVerdict(o.verdict, mutualFitScore),
+    synergySummary: typeof o.synergySummary === 'string' ? o.synergySummary : '',
+    synergyBullets: Array.isArray(o.synergyBullets)
+      ? o.synergyBullets.filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+      : undefined,
+    recommendedChannel,
+    warmIntroEmail: {
+      subject: typeof rawEmail.subject === 'string' ? rawEmail.subject : '',
+      body: typeof rawEmail.body === 'string' ? rawEmail.body : '',
+      mailtoUrl: typeof rawEmail.mailtoUrl === 'string' ? rawEmail.mailtoUrl : '',
+    },
+    warmIntroXDm: typeof o.warmIntroXDm === 'string' ? o.warmIntroXDm : '',
+    warmIntroLinkedinDm: typeof o.warmIntroLinkedinDm === 'string' ? o.warmIntroLinkedinDm : '',
+    decisionStatus: isValidDecisionStatus(o.decisionStatus) ? o.decisionStatus : undefined,
+    approvedChannel: isValidApprovedChannel(o.approvedChannel) ? o.approvedChannel : undefined,
+    outreachSentAt: typeof o.outreachSentAt === 'string' ? o.outreachSentAt : undefined,
+    provider: typeof o.provider === 'string' ? o.provider : undefined,
+    model: typeof o.model === 'string' ? o.model : undefined,
+    source,
+    completedAt:
+      typeof o.completedAt === 'number' && Number.isFinite(o.completedAt)
+        ? o.completedAt
+        : Date.now(),
+  };
+}
+
 /**
  * Loads all persisted Double Opt-In pre-chat decisions (`approved`, `passed`, `connected`)
- * from AsyncStorage (`lokachat_prechat_decisions_v1`).
+ * from AsyncStorage (`lokachat_prechat_decisions_v1`) with strict field-level sanitization.
  */
 export async function loadPersistedPreChatDecisionsMobile(): Promise<
   Record<string, PersistedPreChatDecision>
@@ -2041,7 +2306,31 @@ export async function loadPersistedPreChatDecisionsMobile(): Promise<
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return parsed as Record<string, PersistedPreChatDecision>;
+    const cleanMap: Record<string, PersistedPreChatDecision> = {};
+    for (const [mapKey, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const r = entry as Record<string, unknown>;
+      const candidateKey =
+        typeof r.candidateKey === 'string' && r.candidateKey.trim()
+          ? r.candidateKey.trim()
+          : mapKey.trim();
+      if (!candidateKey) continue;
+      if (!isValidDecisionStatus(r.decisionStatus)) continue;
+      cleanMap[candidateKey] = {
+        sessionId: typeof r.sessionId === 'string' ? r.sessionId : '',
+        candidateKey,
+        decisionStatus: r.decisionStatus,
+        approvedChannel: isValidApprovedChannel(r.approvedChannel) ? r.approvedChannel : undefined,
+        outreachSentAt: typeof r.outreachSentAt === 'string' ? r.outreachSentAt : undefined,
+        updatedAt:
+          typeof r.updatedAt === 'string' && r.updatedAt.trim()
+            ? r.updatedAt
+            : new Date().toISOString(),
+        candidateSnapshot: sanitizeCandidateSnapshot(r.candidateSnapshot),
+        preMatchSnapshot: sanitizePreMatchSnapshot(r.preMatchSnapshot),
+      };
+    }
+    return cleanMap;
   } catch {
     return {};
   }

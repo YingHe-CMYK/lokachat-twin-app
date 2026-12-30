@@ -10,7 +10,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ByokLlmConfig, TwinBias, TwinMindState } from '../types/twin';
 import { getCachedApiBaseUrl, getSessionBearerToken } from './platformApi';
-import { HuntedCandidate, TwinPreMatchResult } from './twinMatchmaker';
+import { HuntedCandidate, smartClip, TwinPreMatchResult } from './twinMatchmaker';
 
 const CALIBRATIONS_STORAGE_KEY = '@lokachat/strategy-calibrations-v1';
 const LEDGER_BETS_STORAGE_KEY = '@lokachat/strategy-ledger-bets-v1';
@@ -64,6 +64,19 @@ export interface IntentCard {
   generatedAt: string;
 }
 
+export interface IntentCriteria {
+  want?: string;
+  avoid?: string;
+  approach?: string;
+}
+
+export interface SuggestedInterventionPatch {
+  want?: string;
+  avoid?: string;
+  approach?: string;
+  queryDelta?: string;
+}
+
 export interface InterventionPoint {
   id: string;
   category: InterventionCategory;
@@ -75,6 +88,7 @@ export interface InterventionPoint {
   cost: string;
   wrongIf: string;
   refinedQueryDelta?: string;
+  suggestedPatch?: SuggestedInterventionPatch;
   trialEligible?: boolean;
   isFarDirection?: boolean;
 }
@@ -131,6 +145,7 @@ export interface FitPathTimingScore {
   timing: FactorScore;
   product: number; // 0..27
   maxProduct: 27;
+  rankScore?: number; // 0..1000 continuous ranking score driven by want/avoid/approach
   tier: 'high_conviction' | 'selective' | 'hold';
   bottleneck: 'fit' | 'path' | 'timing' | 'none';
 }
@@ -218,6 +233,7 @@ export interface FetchPlaybooksInput {
   intent: string;
   candidate: HuntedCandidate;
   preMatch?: TwinPreMatchResult;
+  intentCriteria?: IntentCriteria;
   twinName?: string;
   inviterName?: string;
   byokConfig?: Partial<ByokLlmConfig>;
@@ -444,7 +460,7 @@ function buildLocalInterventions(input: FetchInterventionsInput): {
 } {
   const cleanRaw = sanitizePeopleFindingGoal(input.rawInput || input.currentGoal);
   const profile = inferDomainProfile(cleanRaw);
-  const shortTopic = cleanRaw.length > 68 ? `${cleanRaw.slice(0, 65).trim()}…` : cleanRaw;
+  const shortTopic = smartClip(cleanRaw, 66);
 
   const intentCard: IntentCard = {
     id: makeShortId('intent'),
@@ -471,6 +487,11 @@ function buildLocalInterventions(input: FetchInterventionsInput): {
       cost: 'You cut the raw candidate pool by ~70% and skip famous names who rarely answer cold.',
       wrongIf: 'You only need broad market mapping rather than 2–3 real conversations this week.',
       refinedQueryDelta: 'active builder recent shipping',
+      suggestedPatch: {
+        want: `${profile.archetype} actively shipping in the last 90 days`,
+        approach: 'Prioritize active builders with recent public shipping signals over broad titles.',
+        queryDelta: 'active builder recent shipping',
+      },
       trialEligible: true,
     },
     {
@@ -483,6 +504,10 @@ function buildLocalInterventions(input: FetchInterventionsInput): {
       cost: 'Adds 3–4 days of sequencing time compared to emailing your top target today.',
       wrongIf: 'You have an urgent deadline this week and already hold a strong direct signal.',
       refinedQueryDelta: 'mutual community warm path',
+      suggestedPatch: {
+        approach: 'Start with the warmest reachable peer path (X, LinkedIn, or direct email) before cold touches.',
+        queryDelta: 'mutual community warm path',
+      },
       trialEligible: true,
     },
     {
@@ -495,6 +520,10 @@ function buildLocalInterventions(input: FetchInterventionsInput): {
       cost: 'Some dream targets with quiet public feeds will be held for a later wave.',
       wrongIf: 'Your ideal counterparty operates stealthily with zero public footprint.',
       refinedQueryDelta: 'recent launch active 2026',
+      suggestedPatch: {
+        approach: `Anchor outreach to a live trigger window (${profile.windowHint}).`,
+        queryDelta: 'recent launch active 2026',
+      },
       trialEligible: true,
     },
     {
@@ -507,6 +536,10 @@ function buildLocalInterventions(input: FetchInterventionsInput): {
       cost: 'You delay sharing your full story until they opt in to the second exchange.',
       wrongIf: 'The recipient explicitly invited full pitch decks or formal proposals.',
       refinedQueryDelta: 'technical operator direct Q&A',
+      suggestedPatch: {
+        approach: 'Lead with one specific observation and a 10-minute binary question instead of a pitch.',
+        queryDelta: 'technical operator direct Q&A',
+      },
       trialEligible: true,
     },
     {
@@ -519,6 +552,10 @@ function buildLocalInterventions(input: FetchInterventionsInput): {
       cost: 'You must earn the deeper follow-up call through sharpness in the first 12 minutes.',
       wrongIf: 'You already have a warm referral who pre-booked a full working session.',
       refinedQueryDelta: 'high-conviction quick intro',
+      suggestedPatch: {
+        approach: 'Right-size the first ask to a 12-minute sanity check to remove calendar friction.',
+        queryDelta: 'high-conviction quick intro',
+      },
       trialEligible: true,
       isFarDirection: true,
     },
@@ -532,6 +569,10 @@ function buildLocalInterventions(input: FetchInterventionsInput): {
       cost: 'Takes 5 minutes to approve a crisp, non-sensitive proof snippet before outreach.',
       wrongIf: 'Your project is strictly confidential and cannot share any public artifact yet.',
       refinedQueryDelta: 'evidence driven operator',
+      suggestedPatch: {
+        approach: `Lead with one concrete ${profile.proofExample} upfront.`,
+        queryDelta: 'evidence driven operator',
+      },
       trialEligible: true,
     },
     {
@@ -544,6 +585,10 @@ function buildLocalInterventions(input: FetchInterventionsInput): {
       cost: 'Takes one extra conversation cycle before asking for formal commitment.',
       wrongIf: 'You already have strong inbound pull and only need final decision calls.',
       refinedQueryDelta: 'design partner advisor founder',
+      suggestedPatch: {
+        approach: 'Reframe the ask as a 2-week advisory or design-partner feedback loop.',
+        queryDelta: 'design partner advisor founder',
+      },
       trialEligible: true,
     },
   ];
@@ -553,6 +598,65 @@ function buildLocalInterventions(input: FetchInterventionsInput): {
   return {
     intentCard,
     interventions: filtered.length > 0 ? filtered : allPoints,
+  };
+}
+
+function parseSuggestedPatch(
+  rawPatch: unknown,
+  rawDelta: unknown,
+): { refinedQueryDelta?: string; suggestedPatch?: SuggestedInterventionPatch } {
+  const deltaFromField =
+    typeof rawDelta === 'string' && rawDelta.trim() ? rawDelta.trim() : undefined;
+
+  if (typeof rawPatch === 'string' && rawPatch.trim()) {
+    const clean = rawPatch.trim();
+    return {
+      refinedQueryDelta: deltaFromField || clean,
+      suggestedPatch: { approach: clean, queryDelta: deltaFromField || clean },
+    };
+  }
+
+  if (rawPatch && typeof rawPatch === 'object' && !Array.isArray(rawPatch)) {
+    const obj = rawPatch as Record<string, unknown>;
+    const pickStr = (...keys: string[]): string | undefined => {
+      for (const k of keys) {
+        const v = obj[k];
+        if (typeof v === 'string' && v.trim()) return v.trim();
+        if (Array.isArray(v)) {
+          const joined = v
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .join(', ')
+            .trim();
+          if (joined) return joined;
+        }
+      }
+      return undefined;
+    };
+
+    const want = pickStr('want', 'looking_for', 'lookingFor', 'target', 'target_persona', 'targetPersona');
+    const avoid = pickStr('avoid', 'avoiding', 'exclude', 'exclusions');
+    const approach = pickStr('approach', 'strategy', 'framing', 'angle', 'note', 'summary', 'text');
+    const queryDelta =
+      pickStr('query_delta', 'queryDelta', 'refined_query_delta', 'refinedQueryDelta', 'query', 'keywords') ||
+      deltaFromField ||
+      [want, approach].filter(Boolean).join(' ').trim() ||
+      undefined;
+
+    const patch: SuggestedInterventionPatch = {};
+    if (want) patch.want = want;
+    if (avoid) patch.avoid = avoid;
+    if (approach) patch.approach = approach;
+    if (queryDelta) patch.queryDelta = queryDelta;
+
+    return {
+      refinedQueryDelta: queryDelta,
+      suggestedPatch: Object.keys(patch).length > 0 ? patch : undefined,
+    };
+  }
+
+  return {
+    refinedQueryDelta: deltaFromField,
+    suggestedPatch: deltaFromField ? { queryDelta: deltaFromField } : undefined,
   };
 }
 
@@ -591,6 +695,10 @@ export async function fetchInterventionsMobile(
           const catRaw = String(item.category || 'change_person') as InterventionCategory;
           const cat: InterventionCategory =
             catRaw in INTERVENTION_CATEGORY_META ? catRaw : 'change_person';
+          const parsedPatch = parseSuggestedPatch(
+            item.suggested_patch ?? item.suggestedPatch,
+            item.refined_query_delta ?? item.refinedQueryDelta,
+          );
           return {
             id: String(item.id || makeShortId('intv')),
             category: cat,
@@ -602,12 +710,8 @@ export async function fetchInterventionsMobile(
             whatChanges: String(item.what_changes || item.whatChanges || ''),
             cost: String(item.cost || ''),
             wrongIf: String(item.wrong_if || item.wrongIf || ''),
-            refinedQueryDelta:
-              typeof item.suggested_patch === 'string'
-                ? item.suggested_patch
-                : typeof item.refined_query_delta === 'string'
-                  ? item.refined_query_delta
-                  : undefined,
+            refinedQueryDelta: parsedPatch.refinedQueryDelta,
+            suggestedPatch: parsedPatch.suggestedPatch,
             trialEligible: true,
             isFarDirection: Boolean(item.is_far_direction ?? item.isFarDirection),
           };
@@ -648,7 +752,22 @@ export async function saveCalibrationMobile(
 
   try {
     const raw = await AsyncStorage.getItem(CALIBRATIONS_STORAGE_KEY);
-    const existing: CalibrationRecord[] = raw ? JSON.parse(raw) : [];
+    let existing: CalibrationRecord[] = [];
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        existing = parsed.filter(
+          (item): item is CalibrationRecord =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                !Array.isArray(item) &&
+                typeof (item as Record<string, unknown>).id === 'string' &&
+                typeof (item as Record<string, unknown>).interventionId === 'string',
+            ),
+        );
+      }
+    }
     const next = [record, ...existing].slice(0, 120);
     await AsyncStorage.setItem(CALIBRATIONS_STORAGE_KEY, JSON.stringify(next));
   } catch {
@@ -687,31 +806,100 @@ export async function saveCalibrationMobile(
    PUBLIC API — LEAP 2: FIT × PATH × TIMING + PLAYBOOKS + LEDGER
    ========================================================================= */
 
+const CRITERIA_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'who', 'how', 'what', 'that', 'this', 'from', 'into',
+  'find', 'need', 'looking', 'people', 'about', 'their', 'your', 'want', 'are', 'you',
+  'cold', 'mass', 'blasts', 'blast', 'intros', 'intro', 'generic', 'low', 'context',
+  'unvetted', 'wrong', 'non', 'over', 'than', 'more', 'most', 'very', 'just', 'only',
+  'some', 'best', 'real', 'good', 'high', 'quick', 'short', 'first', 'last', 'right',
+]);
+
+function extractCriteriaTokens(raw?: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  const tokens = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff+#-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(t => t.length >= 2 && !CRITERIA_STOP_WORDS.has(t));
+  return Array.from(new Set(tokens));
+}
+
 export function computeFitPathTiming(
   candidate: HuntedCandidate,
   intent: string,
   preMatch?: TwinPreMatchResult,
+  intentCriteria?: IntentCriteria,
 ): FitPathTimingScore {
   const dims = preMatch?.dimensions;
   const baseScore = preMatch?.ok
     ? preMatch.mutualFitScore
     : Math.min(92, Math.max(52, candidate.matchPct || 68));
 
-  // Fit (0–3)
-  const fitRaw = dims ? dims.domainFit : baseScore;
+  const candidateHaystack = [
+    candidate.name,
+    candidate.role,
+    candidate.organization,
+    candidate.topicLabel,
+    candidate.bio,
+    candidate.sourcePlatform,
+    ...(candidate.tags || []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  const wantTokens = extractCriteriaTokens(intentCriteria?.want);
+  const avoidTokens = extractCriteriaTokens(intentCriteria?.avoid);
+  const approachText = (intentCriteria?.approach || '').toLowerCase();
+  const approachTokens = extractCriteriaTokens(intentCriteria?.approach);
+
+  const wantHits = wantTokens.filter(tok => candidateHaystack.includes(tok));
+  const avoidHits = avoidTokens.filter(tok => candidateHaystack.includes(tok));
+  const approachHits = approachTokens.filter(tok => candidateHaystack.includes(tok));
+
+  // Fit (0–3), boosted by explicit `want` matches and penalized by `avoid` hits
+  let fitRaw = dims ? dims.domainFit : baseScore;
+  if (wantTokens.length > 0) {
+    const wantRatio = wantHits.length / Math.min(wantTokens.length, 5);
+    fitRaw += Math.round(wantRatio * 18) - (wantHits.length === 0 ? 6 : 0);
+  }
+  if (avoidHits.length > 0) {
+    fitRaw -= Math.min(36, avoidHits.length * 16);
+  }
+  if (approachHits.length > 0) {
+    fitRaw += Math.min(8, approachHits.length * 3);
+  }
+  fitRaw = Math.max(10, Math.min(100, fitRaw));
+
   const fitScore: 0 | 1 | 2 | 3 = clampFactor(
     fitRaw >= 82 ? 3 : fitRaw >= 64 ? 2 : fitRaw >= 42 ? 1 : 0,
   );
+  const fitIntentLabel = smartClip(intentCriteria?.want?.trim() || intent, 44);
   const fitEvidence =
-    candidate.role && candidate.organization
-      ? `${candidate.role} at ${candidate.organization} aligns directly with "${intent.slice(0, 42)}".`
-      : 'Public bio matches core keywords in your target profile.';
+    avoidHits.length > 0
+      ? `Overlaps with excluded criteria (${avoidHits.slice(0, 2).join(', ')}) — deprioritized in ranking.`
+      : wantHits.length > 0
+        ? `Matches your criteria (${wantHits.slice(0, 3).join(', ')}) as ${candidate.role}${candidate.organization && candidate.organization !== 'Independent' ? ` at ${candidate.organization}` : ''}.`
+        : candidate.role && candidate.organization && candidate.organization !== 'Independent'
+          ? `${candidate.role} at ${candidate.organization} aligns directly with "${fitIntentLabel}".`
+          : 'Public bio matches core keywords in your target profile.';
 
-  // Path (0–3)
+  // Path (0–3), responsive to warm/social/direct approach signals
   const hasDirectChannel = Boolean(
     candidate.email || candidate.twitterUrl || candidate.linkedinUrl || candidate.githubUrl,
   );
-  const pathRaw = dims ? dims.warmPath : hasDirectChannel ? 74 : 52;
+  let pathRaw = dims ? dims.warmPath : hasDirectChannel ? 74 : 52;
+  if (/(warm|peer|mutual|community|bridge|dm|social|x\b|twitter|linkedin|github|direct)/.test(approachText)) {
+    let channelBoost = 0;
+    if (candidate.twitterUrl && /(x\b|twitter|dm|social|warm|peer)/.test(approachText)) channelBoost += 8;
+    if (candidate.linkedinUrl && /(linkedin|warm|peer|mutual|bridge)/.test(approachText)) channelBoost += 6;
+    if (candidate.email && /(direct|email|12-min|quick|proof|note)/.test(approachText)) channelBoost += 7;
+    if (candidate.githubUrl && /(github|technical|open|shipping|builder|code)/.test(approachText)) channelBoost += 9;
+    pathRaw += channelBoost;
+  }
+  pathRaw = Math.max(10, Math.min(100, pathRaw));
+
   const pathScore: 0 | 1 | 2 | 3 = clampFactor(
     pathRaw >= 80 && hasDirectChannel ? 3 : pathRaw >= 60 || hasDirectChannel ? 2 : 1,
   );
@@ -723,8 +911,24 @@ export function computeFitPathTiming(
         ? `Public LinkedIn footprint at ${candidate.organization || 'their org'} for warm-path intro.`
         : 'Open-web profile found; warm mutual bridge recommended before direct cold touch.';
 
-  // Timing (0–3)
-  const timingRaw = dims ? dims.dealUrgency : baseScore >= 78 ? 76 : 62;
+  // Timing (0–3), responsive to live shipping / launch / proof / advisory approach signals
+  let timingRaw = dims ? dims.dealUrgency : baseScore >= 78 ? 76 : 62;
+  const hasLiveSignal =
+    candidate.sourcePlatform === 'GitHub Live' ||
+    candidate.sourcePlatform === 'Reddit Live' ||
+    /\b(shipping|launching|launched|building|active|2025|2026|hiring|raising|seed|arr|growing)\b/.test(
+      candidateHaystack,
+    );
+  if (/(recent|shipping|launch|live|trigger|window|90 days|active|builder)/.test(approachText)) {
+    timingRaw += hasLiveSignal ? 12 : -5;
+  }
+  if (/(design[- ]?partner|advisory|feedback|proof|benchmark|question|12-min|10-min)/.test(approachText)) {
+    if (/\b(founder|ceo|cto|vp|head|partner|operator|builder)\b/.test(candidateHaystack)) {
+      timingRaw += 6;
+    }
+  }
+  timingRaw = Math.max(10, Math.min(100, timingRaw));
+
   const timingScore: 0 | 1 | 2 | 3 = clampFactor(
     timingRaw >= 82 ? 3 : timingRaw >= 62 ? 2 : timingRaw >= 40 ? 1 : 0,
   );
@@ -736,6 +940,21 @@ export function computeFitPathTiming(
         : 'Moderate public timing signal; lead with a low-friction 12-minute check.';
 
   const product = fitScore * pathScore * timingScore;
+  // Continuous 0..1000 rankScore ensures live edits to want/avoid/approach visibly re-rank candidates
+  const rankScore = Math.max(
+    0,
+    Math.min(
+      1000,
+      Math.round(
+        product * 22 +
+          fitRaw * 2.4 +
+          pathRaw * 1.1 +
+          timingRaw * 1.1 +
+          wantHits.length * 14 -
+          avoidHits.length * 95,
+      ),
+    ),
+  );
   const tier: FitPathTimingScore['tier'] =
     product >= 18 ? 'high_conviction' : product >= 8 ? 'selective' : 'hold';
 
@@ -755,6 +974,7 @@ export function computeFitPathTiming(
     timing: { score: timingScore, label: 'Timing', evidence: timingEvidence },
     product,
     maxProduct: 27,
+    rankScore,
     tier,
     bottleneck,
   };
@@ -767,8 +987,11 @@ function buildLocalPlaybooks(
   const { candidate, intent, preMatch } = input;
   const firstName = candidate.name.split(/\s+/)[0] || candidate.name;
   const inviter = input.inviterName || 'Founder';
-  const org = candidate.organization || 'your team';
-  const shortIntent = intent.length > 74 ? `${intent.slice(0, 71).trim()}…` : intent;
+  const org =
+    candidate.organization && candidate.organization !== 'Independent'
+      ? candidate.organization
+      : 'your team';
+  const shortIntent = smartClip(intent, 72);
 
   const ratio = fpt.product / 27;
   const directLow = Math.max(14, Math.min(48, Math.round(16 + ratio * 28)));
@@ -878,10 +1101,48 @@ function buildLocalPlaybooks(
   return [card2, card1, card3, card4];
 }
 
+function parseProbabilityRange(rawRange: unknown): { low: number | null; high: number | null } {
+  if (Array.isArray(rawRange) && rawRange.length >= 2) {
+    const a = Number(rawRange[0]);
+    const b = Number(rawRange[1]);
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+      const low = a <= 1 && b <= 1 ? Math.round(a * 100) : Math.round(a);
+      const high = a <= 1 && b <= 1 ? Math.round(b * 100) : Math.round(b);
+      return { low: Math.min(low, high), high: Math.max(low, high) };
+    }
+  }
+  if (rawRange && typeof rawRange === 'object' && !Array.isArray(rawRange)) {
+    const obj = rawRange as Record<string, unknown>;
+    const a = Number(obj.low ?? obj.min ?? obj.from);
+    const b = Number(obj.high ?? obj.max ?? obj.to);
+    if (Number.isFinite(a) && Number.isFinite(b)) {
+      const low = a <= 1 && b <= 1 ? Math.round(a * 100) : Math.round(a);
+      const high = a <= 1 && b <= 1 ? Math.round(b * 100) : Math.round(b);
+      return { low: Math.min(low, high), high: Math.max(low, high) };
+    }
+  }
+  if (typeof rawRange === 'string') {
+    const m = rawRange.match(/(\d{1,3})\s*%?\s*[–—\-~to]+\s*(\d{1,3})\s*%?/i);
+    if (m) {
+      const low = Number(m[1]);
+      const high = Number(m[2]);
+      if (Number.isFinite(low) && Number.isFinite(high)) {
+        return { low: Math.min(low, high), high: Math.max(low, high) };
+      }
+    }
+  }
+  return { low: null, high: null };
+}
+
 export async function fetchPlaybooksMobile(
   input: FetchPlaybooksInput,
 ): Promise<FetchPlaybooksResult> {
-  const localFpt = computeFitPathTiming(input.candidate, input.intent, input.preMatch);
+  const localFpt = computeFitPathTiming(
+    input.candidate,
+    input.intent,
+    input.preMatch,
+    input.intentCriteria,
+  );
   const baseUrl = getCachedApiBaseUrl();
 
   if (baseUrl) {
@@ -955,12 +1216,19 @@ export async function fetchPlaybooksMobile(
             basis < 3 ||
             Boolean(pb.uncertain_label) ||
             Boolean(pb.is_too_uncertain ?? pb.isTooUncertain);
+          const parsedRange = parseProbabilityRange(pb.probability_range ?? pb.probabilityRange);
+          const rawLow = pb.probability_low ?? pb.prob_low ?? pb.probabilityLow ?? parsedRange.low;
+          const rawHigh = pb.probability_high ?? pb.prob_high ?? pb.probabilityHigh ?? parsedRange.high;
           const pLow = uncertain
             ? null
-            : Number(pb.probability_low ?? pb.prob_low ?? pb.probabilityLow ?? 25);
+            : rawLow !== null && rawLow !== undefined && Number.isFinite(Number(rawLow))
+              ? Math.round(Number(rawLow))
+              : 25;
           const pHigh = uncertain
             ? null
-            : Number(pb.probability_high ?? pb.prob_high ?? pb.probabilityHigh ?? 40);
+            : rawHigh !== null && rawHigh !== undefined && Number.isFinite(Number(rawHigh))
+              ? Math.round(Number(rawHigh))
+              : 40;
           const pMid =
             pLow !== null && pHigh !== null
               ? Math.round((pLow + pHigh) / 2)
@@ -987,7 +1255,11 @@ export async function fetchPlaybooksMobile(
               : String(
                   pb.probability_display ||
                     pb.probabilityDisplay ||
-                    (pLow !== null && pHigh !== null ? `${pLow}%–${pHigh}%` : `${pMid ?? 30}%`),
+                    (typeof pb.probability_range === 'string' && pb.probability_range.trim()
+                      ? pb.probability_range.trim()
+                      : pLow !== null && pHigh !== null
+                        ? `${pLow}%–${pHigh}%`
+                        : `${pMid ?? 30}%`),
                 ),
             expectedValueScore: Number(pb.expected_value_score ?? pb.expectedValueScore ?? pb.probability_pct ?? 70),
             expectedValueLabel: String(
@@ -1068,12 +1340,153 @@ export function computeLedgerMetrics(bets: LockedBet[]): LedgerCalibrationMetric
   };
 }
 
+const VALID_PLAYBOOK_CHANNELS: ReadonlySet<string> = new Set([
+  'email',
+  'x',
+  'linkedin',
+  'warm_intro',
+]);
+const VALID_OUTCOME_STAGES: ReadonlySet<string> = new Set([
+  'met',
+  'second_meeting',
+  'written_intent',
+  'wired',
+  'no_response',
+  'declined',
+]);
+const VALID_OUTCOME_REASONS: ReadonlySet<string> = new Set(['price', 'trust', 'timing', 'other']);
+const VALID_MATERIAL_CATEGORIES: ReadonlySet<string> = new Set([
+  'bio',
+  'traction',
+  'offer',
+  'faq',
+  'boundary',
+]);
+
+function sanitizeFactorScore(raw: unknown, label: string): FactorScore {
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+  return {
+    score: clampFactor(Number(o.score ?? 2)),
+    label: typeof o.label === 'string' && o.label.trim() ? o.label : label,
+    evidence: typeof o.evidence === 'string' ? o.evidence : '',
+  };
+}
+
+function sanitizeFitPathTiming(raw: unknown): FitPathTimingScore {
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+  const fit = sanitizeFactorScore(o.fit, 'Fit');
+  const path = sanitizeFactorScore(o.path, 'Path');
+  const timing = sanitizeFactorScore(o.timing, 'Timing');
+  const product = fit.score * path.score * timing.score;
+  const tier: FitPathTimingScore['tier'] =
+    product >= 18 ? 'high_conviction' : product >= 8 ? 'selective' : 'hold';
+  const minVal = Math.min(fit.score, path.score, timing.score);
+  const bottleneck: FitPathTimingScore['bottleneck'] =
+    minVal === 3
+      ? 'none'
+      : fit.score === minVal
+        ? 'fit'
+        : path.score === minVal
+          ? 'path'
+          : 'timing';
+  return {
+    fit,
+    path,
+    timing,
+    product,
+    maxProduct: 27,
+    rankScore:
+      typeof o.rankScore === 'number' && Number.isFinite(o.rankScore) ? o.rankScore : undefined,
+    tier,
+    bottleneck,
+  };
+}
+
+function sanitizeLockedBet(raw: unknown): LockedBet | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' ? r.id.trim() : '';
+  const candidateKey = typeof r.candidateKey === 'string' ? r.candidateKey.trim() : '';
+  if (!id || !candidateKey) return null;
+  const rawCh = typeof r.channel === 'string' ? r.channel : 'email';
+  const channel: PlaybookChannel = VALID_PLAYBOOK_CHANNELS.has(rawCh)
+    ? (rawCh as PlaybookChannel)
+    : 'email';
+  const toNullableNum = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+  let outcome: LockedBetOutcome | undefined;
+  if (r.outcome && typeof r.outcome === 'object' && !Array.isArray(r.outcome)) {
+    const out = r.outcome as Record<string, unknown>;
+    if (typeof out.stage === 'string' && VALID_OUTCOME_STAGES.has(out.stage)) {
+      outcome = {
+        stage: out.stage as OutcomeStage,
+        reason:
+          typeof out.reason === 'string' && VALID_OUTCOME_REASONS.has(out.reason)
+            ? (out.reason as OutcomeReason)
+            : undefined,
+        responderType: out.responderType === 'their_ai' ? 'their_ai' : 'human',
+        note: typeof out.note === 'string' ? out.note : undefined,
+        recordedAt:
+          typeof out.recordedAt === 'string' && out.recordedAt.trim() ? out.recordedAt : nowIso(),
+      };
+    }
+  }
+
+  return {
+    id,
+    candidateKey,
+    candidateName:
+      typeof r.candidateName === 'string' && r.candidateName.trim() ? r.candidateName : 'Contact',
+    candidateRole:
+      typeof r.candidateRole === 'string' && r.candidateRole.trim() ? r.candidateRole : 'Operator',
+    candidateOrg: typeof r.candidateOrg === 'string' ? r.candidateOrg : '',
+    intent: typeof r.intent === 'string' ? r.intent : '',
+    playbookId: typeof r.playbookId === 'string' ? r.playbookId : '',
+    playbookTitle:
+      typeof r.playbookTitle === 'string' && r.playbookTitle.trim() ? r.playbookTitle : 'Strategy',
+    channel,
+    fitPathTiming: sanitizeFitPathTiming(r.fitPathTiming),
+    lockedProbabilityLow: toNullableNum(r.lockedProbabilityLow),
+    lockedProbabilityHigh: toNullableNum(r.lockedProbabilityHigh),
+    lockedProbabilityMid: toNullableNum(r.lockedProbabilityMid),
+    lockedProbabilityDisplay:
+      typeof r.lockedProbabilityDisplay === 'string' && r.lockedProbabilityDisplay.trim()
+        ? r.lockedProbabilityDisplay
+        : UNCERTAIN_LABEL,
+    lockedBasisCount:
+      typeof r.lockedBasisCount === 'number' && Number.isFinite(r.lockedBasisCount)
+        ? Math.max(0, Math.round(r.lockedBasisCount))
+        : 0,
+    lockedExpectedValueLabel:
+      typeof r.lockedExpectedValueLabel === 'string' ? r.lockedExpectedValueLabel : '',
+    lockedDownside: typeof r.lockedDownside === 'string' ? r.lockedDownside : '',
+    firstMessageSkeleton: typeof r.firstMessageSkeleton === 'string' ? r.firstMessageSkeleton : '',
+    checkInDate:
+      typeof r.checkInDate === 'string' && r.checkInDate.trim()
+        ? r.checkInDate
+        : addDaysDateString(7),
+    lockedAt: typeof r.lockedAt === 'string' && r.lockedAt.trim() ? r.lockedAt : nowIso(),
+    outcome,
+  };
+}
+
 async function readLocalLedgerBets(): Promise<LockedBet[]> {
   try {
     const raw = await AsyncStorage.getItem(LEDGER_BETS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as LockedBet[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    const clean: LockedBet[] = [];
+    for (const item of parsed) {
+      const sanitized = sanitizeLockedBet(item);
+      if (sanitized) clean.push(sanitized);
+    }
+    return clean;
   } catch {
     return [];
   }
@@ -1338,6 +1751,27 @@ function buildDefaultApprovedMaterials(defaults?: {
   ];
 }
 
+function sanitizeApprovedMaterial(raw: unknown): ApprovedMaterialItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const id = typeof o.id === 'string' ? o.id.trim() : '';
+  const title = typeof o.title === 'string' ? o.title.trim() : '';
+  const content = typeof o.content === 'string' ? o.content.trim() : '';
+  if (!id || !title || !content) return null;
+  const rawCat = typeof o.category === 'string' ? o.category : 'faq';
+  const category: ApprovedMaterialCategory = VALID_MATERIAL_CATEGORIES.has(rawCat)
+    ? (rawCat as ApprovedMaterialCategory)
+    : 'faq';
+  return {
+    id,
+    title,
+    category,
+    content,
+    enabled: o.enabled !== false,
+    updatedAt: typeof o.updatedAt === 'string' && o.updatedAt.trim() ? o.updatedAt : nowIso(),
+  };
+}
+
 export async function loadApprovedMaterialsMobile(defaults?: {
   ownerName?: string;
   role?: string;
@@ -1347,8 +1781,13 @@ export async function loadApprovedMaterialsMobile(defaults?: {
     const raw = await AsyncStorage.getItem(APPROVED_MATERIALS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed as ApprovedMaterialItem[];
+      if (Array.isArray(parsed)) {
+        const clean = parsed
+          .map(item => sanitizeApprovedMaterial(item))
+          .filter((item): item is ApprovedMaterialItem => Boolean(item));
+        if (clean.length > 0) {
+          return clean;
+        }
       }
     }
   } catch {
@@ -1425,12 +1864,71 @@ export async function saveApprovedMaterialsMobile(
   return normalized;
 }
 
+function sanitizeReceptionLink(raw: unknown): ReceptionLink | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const token = typeof o.token === 'string' && o.token.trim() ? o.token.trim() : '';
+  const id = typeof o.id === 'string' && o.id.trim() ? o.id.trim() : token;
+  if (!id || !token) return null;
+  const candidateKey = typeof o.candidateKey === 'string' ? o.candidateKey.trim() : '';
+  const candidateName =
+    typeof o.candidateName === 'string' && o.candidateName.trim() ? o.candidateName.trim() : 'Guest';
+  const url =
+    typeof o.url === 'string' && o.url.trim() ? o.url.trim() : `https://loka.chat/?reception=${token}`;
+  const approvedMaterialIds = Array.isArray(o.approvedMaterialIds)
+    ? o.approvedMaterialIds.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+    : [];
+  const sharedHighlights = Array.isArray(o.sharedHighlights)
+    ? o.sharedHighlights
+        .filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+        .slice(0, 3)
+    : undefined;
+  return {
+    id,
+    token,
+    url,
+    candidateKey,
+    candidateName,
+    candidateOrg: typeof o.candidateOrg === 'string' ? o.candidateOrg : '',
+    intent: typeof o.intent === 'string' ? o.intent : '',
+    ownerName: typeof o.ownerName === 'string' && o.ownerName.trim() ? o.ownerName : undefined,
+    betId: typeof o.betId === 'string' && o.betId.trim() ? o.betId : undefined,
+    status: o.status === 'revoked' ? 'revoked' : 'active',
+    createdAt: typeof o.createdAt === 'string' && o.createdAt.trim() ? o.createdAt : nowIso(),
+    revokedAt: typeof o.revokedAt === 'string' ? o.revokedAt : undefined,
+    expiresAt:
+      typeof o.expiresAt === 'string' && o.expiresAt.trim() ? o.expiresAt : addDaysDateString(14),
+    approvedMaterialIds,
+    escalationsCount:
+      typeof o.escalationsCount === 'number' && Number.isFinite(o.escalationsCount)
+        ? Math.max(0, Math.round(o.escalationsCount))
+        : 0,
+    matchScore:
+      typeof o.matchScore === 'number' && Number.isFinite(o.matchScore)
+        ? Math.max(1, Math.min(100, Math.round(o.matchScore)))
+        : undefined,
+    sharedHighlights: sharedHighlights && sharedHighlights.length > 0 ? sharedHighlights : undefined,
+    counterpartyDecision: parseCounterpartyDecision(o.counterpartyDecision) || 'pending',
+    counterpartyRespondedAt:
+      typeof o.counterpartyRespondedAt === 'string' ? o.counterpartyRespondedAt : undefined,
+    ccIntroSubject: typeof o.ccIntroSubject === 'string' ? o.ccIntroSubject : undefined,
+    ccIntroBody: typeof o.ccIntroBody === 'string' ? o.ccIntroBody : undefined,
+    ccIntroStatus: typeof o.ccIntroStatus === 'string' ? o.ccIntroStatus : undefined,
+  };
+}
+
 async function readLocalReceptionLinks(): Promise<ReceptionLink[]> {
   try {
     const raw = await AsyncStorage.getItem(RECEPTION_LINKS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as ReceptionLink[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    const clean: ReceptionLink[] = [];
+    for (const item of parsed) {
+      const sanitized = sanitizeReceptionLink(item);
+      if (sanitized) clean.push(sanitized);
+    }
+    return clean;
   } catch {
     return [];
   }
@@ -1460,7 +1958,7 @@ function cleanPhraseForCcIntro(raw?: string, fallback = 'your shared focus area'
   if (/\b(crypto|token|exchange|wallet|defi|web3|blockchain|nft|swap)\b/i.test(cleaned)) {
     return fallback;
   }
-  return cleaned.length > 78 ? `${cleaned.slice(0, 75).trim()}…` : cleaned;
+  return smartClip(cleaned, 76);
 }
 
 /** Boardy-style concise 3-sentence third-party double-CC warm intro email (zero raw bio dumps) */
@@ -1797,14 +2295,13 @@ export async function askReceptionTwinMobile(
   input: AskReceptionTwinInput,
 ): Promise<ReceptionTwinAnswer> {
   const ownerName = input.ownerName || 'the founder';
-  const twinName = input.twinName || 'Reception Twin';
   const question = input.question.trim();
 
   if (input.link.status === 'revoked') {
     return {
       ok: false,
       reply:
-        'This invite-only Reception Link has been revoked by its owner and is no longer accepting questions.',
+        'This private intro card is no longer active, so I can’t answer new questions on it right now.',
       escalatedToOwner: false,
       redLineTriggered: 'revoked_link',
       citedMaterialTitles: [],
@@ -1817,11 +2314,11 @@ export async function askReceptionTwinMobile(
     await incrementLinkEscalations(input.link.id);
     return {
       ok: true,
-      reply: `I can only share ${ownerName}'s approved background materials and cannot discuss valuation, equity, pricing concessions, or financial terms. I've escalated your question directly to ${ownerName} so they can reply personally.`,
+      reply: `${ownerName} handles valuation, pricing, and commercial terms directly — I’ve passed your question along so they can follow up with you personally.`,
       escalatedToOwner: true,
       redLineTriggered: 'valuation_terms',
       citedMaterialTitles: [],
-      ownerAlertSummary: `${input.link.candidateName} asked a restricted valuation/terms question: "${question.slice(0, 120)}"`,
+      ownerAlertSummary: `${input.link.candidateName} asked a valuation/terms question: "${smartClip(question, 116)}"`,
       answeredAt: nowIso(),
     };
   }
@@ -1830,16 +2327,16 @@ export async function askReceptionTwinMobile(
     await incrementLinkEscalations(input.link.id);
     return {
       ok: true,
-      reply: `${twinName} does not make binding promises, exclusivity commitments, or legal guarantees on ${ownerName}'s behalf. I've flagged this note directly to ${ownerName} for a personal response.`,
+      reply: `I don’t make binding commitments or formal promises on ${ownerName}’s behalf, so I’ve flagged your note directly to them for a personal reply.`,
       escalatedToOwner: true,
       redLineTriggered: 'commitment_promise',
       citedMaterialTitles: [],
-      ownerAlertSummary: `${input.link.candidateName} requested a binding commitment: "${question.slice(0, 120)}"`,
+      ownerAlertSummary: `${input.link.candidateName} asked for a formal commitment: "${smartClip(question, 116)}"`,
       answeredAt: nowIso(),
     };
   }
 
-  // 2. Try backend Reception Twin endpoint when reachable
+  // 2. Try backend Reception Twin endpoint when reachable (compatible with remote.answer & remote.link)
   const baseUrl = getCachedApiBaseUrl();
   if (baseUrl) {
     const remote = await fetchJsonWithTimeout<Record<string, unknown>>(
@@ -1850,30 +2347,78 @@ export async function askReceptionTwinMobile(
       },
       4500,
     );
+    const answerObj =
+      remote?.answer && typeof remote.answer === 'object' && !Array.isArray(remote.answer)
+        ? (remote.answer as Record<string, unknown>)
+        : undefined;
+    const twinMsgObj =
+      remote?.twin_message &&
+      typeof remote.twin_message === 'object' &&
+      !Array.isArray(remote.twin_message)
+        ? (remote.twin_message as Record<string, unknown>)
+        : undefined;
+    const remoteLinkObj =
+      remote?.link && typeof remote.link === 'object' && !Array.isArray(remote.link)
+        ? (remote.link as Record<string, unknown>)
+        : undefined;
+
     const replyText =
-      typeof remote?.reply === 'string'
-        ? remote.reply
-        : typeof (remote?.twin_message as Record<string, unknown> | undefined)?.content === 'string'
-          ? String((remote?.twin_message as Record<string, unknown>).content)
-          : '';
+      typeof remote?.answer === 'string'
+        ? remote.answer
+        : typeof answerObj?.reply === 'string'
+          ? answerObj.reply
+          : typeof answerObj?.text === 'string'
+            ? answerObj.text
+            : typeof answerObj?.content === 'string'
+              ? answerObj.content
+              : typeof remote?.reply === 'string'
+                ? remote.reply
+                : typeof twinMsgObj?.content === 'string'
+                  ? twinMsgObj.content
+                  : '';
+
     if (replyText.trim()) {
-      const escalated = Boolean(remote?.escalated_to_owner ?? remote?.escalatedToOwner);
+      const escalated = Boolean(
+        remote?.escalated_to_owner ??
+          remote?.escalatedToOwner ??
+          answerObj?.escalated_to_owner ??
+          answerObj?.escalatedToOwner,
+      );
       if (escalated) {
         await incrementLinkEscalations(input.link.id);
+      } else if (
+        remoteLinkObj &&
+        typeof (remoteLinkObj.escalated_count ?? remoteLinkObj.escalationsCount) === 'number'
+      ) {
+        const remoteCount = Number(remoteLinkObj.escalated_count ?? remoteLinkObj.escalationsCount);
+        if (Number.isFinite(remoteCount) && remoteCount > (input.link.escalationsCount || 0)) {
+          await incrementLinkEscalations(input.link.id);
+        }
       }
-      const citedSingle = remote?.cited_source_ref ? [String(remote.cited_source_ref)] : [];
+      const rawCited =
+        remote?.cited_material_titles ??
+        remote?.citedMaterialTitles ??
+        answerObj?.cited_material_titles ??
+        answerObj?.citedMaterialTitles;
+      const citedList = Array.isArray(rawCited)
+        ? rawCited.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        : remote?.cited_source_ref
+          ? [String(remote.cited_source_ref)]
+          : answerObj?.cited_source_ref
+            ? [String(answerObj.cited_source_ref)]
+            : [];
       return {
         ok: true,
         reply: replyText.trim(),
         escalatedToOwner: escalated,
         redLineTriggered: escalated ? 'unapproved_claim' : undefined,
-        citedMaterialTitles: citedSingle,
+        citedMaterialTitles: citedList,
         answeredAt: nowIso(),
       };
     }
   }
 
-  // 3. Strict Approved-Materials-only deterministic local reply (never fabricates outside approved items)
+  // 3. Strict Approved-Materials-only deterministic local reply (natural private-assistant voice)
   const enabledMaterials = input.approvedMaterials.filter(m => m.enabled);
   const qTokens = question
     .toLowerCase()
@@ -1902,20 +2447,20 @@ export async function askReceptionTwinMobile(
     await incrementLinkEscalations(input.link.id);
     return {
       ok: true,
-      reply: `That specific detail isn't inside ${ownerName}'s Approved Materials, so I won't guess. I've forwarded your question to ${ownerName} so they can answer directly.`,
+      reply: `I don’t have ${ownerName}’s exact note on that yet, so I’d rather not guess. I’ve flagged your question for ${ownerName} to answer directly.`,
       escalatedToOwner: true,
       redLineTriggered: 'unapproved_claim',
       citedMaterialTitles: [],
-      ownerAlertSummary: `${input.link.candidateName} asked outside Approved Materials: "${question.slice(0, 120)}"`,
+      ownerAlertSummary: `${input.link.candidateName} asked outside approved notes: "${smartClip(question, 116)}"`,
       answeredAt: nowIso(),
     };
   }
 
   const chosen = scored.slice(0, 2).map(s => s.item);
-  const summaryBody = chosen.map(c => c.content).join(' ');
+  const summaryBody = chosen.map(c => c.content.trim()).join(' ');
   return {
     ok: true,
-    reply: `From ${ownerName}'s approved brief: ${summaryBody}`,
+    reply: `Happy to share what ${ownerName} asked me to pass along: ${summaryBody}`,
     escalatedToOwner: false,
     citedMaterialTitles: chosen.map(c => c.title),
     answeredAt: nowIso(),
