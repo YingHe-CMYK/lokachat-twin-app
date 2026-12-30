@@ -25,6 +25,8 @@ import {
   TOTAL_STANDALONE_FOUNDERS,
 } from './standalonePeople';
 
+export { TOTAL_STANDALONE_FOUNDERS };
+
 export type HuntPlatform = 'all' | 'x' | 'linkedin' | 'reddit' | 'github' | 'graph';
 
 export type SwarmMode = 'standard' | '10x' | '100x';
@@ -1517,7 +1519,6 @@ export function buildGroundedPreviewPreMatch(input: RunTwinPreChatInput): TwinPr
   const cleanIntent = (intent || myTwin.currentGoal || 'high-signal founders and operators').trim();
   const twinName = (myTwin.twinName || 'Nora').trim();
   const senderName = (input.inviterName || 'Founder').trim();
-  const senderRole = (myTwin.role || 'Founder').trim();
   const firstName = candidate.name.split(/\s+/)[0] || candidate.name;
   const rawOrg = (candidate.organization || '').trim();
   const hasRealOrg = Boolean(rawOrg) && !/^(independent|stealth|n\/a|none|unknown|their team)$/i.test(rawOrg);
@@ -1526,20 +1527,6 @@ export function buildGroundedPreviewPreMatch(input: RunTwinPreChatInput): TwinPr
   const roleOrg = formatRoleOrg(role, rawOrg);
   const recommendedChannel = inferBestChannelForCandidate(candidate);
   const channels = listVerifiedChannels(candidate);
-  const channelLabel =
-    recommendedChannel === 'x'
-      ? candidate.handle
-        ? `X DM (${candidate.handle})`
-        : 'X DM'
-      : recommendedChannel === 'email'
-        ? candidate.email
-          ? `direct email (${candidate.email})`
-          : 'direct email'
-        : recommendedChannel === 'linkedin'
-          ? 'LinkedIn'
-          : recommendedChannel === 'github'
-            ? 'GitHub'
-            : 'Reddit';
 
   const dimensions = computeScoreDimensions(candidate, cleanIntent);
   const mutualFitScore = clampScore(
@@ -1554,55 +1541,66 @@ export function buildGroundedPreviewPreMatch(input: RunTwinPreChatInput): TwinPr
   const matchedTerms = extractCandidateMatchedTerms(candidate, cleanIntent);
   const overlapPhrase =
     matchedTerms.length > 0
-      ? matchedTerms.slice(0, 3).join(', ')
-      : (candidate.tags || []).filter(t => Boolean(t) && !/live|verified/i.test(t)).slice(0, 2).join(', ') || role;
+      ? matchedTerms.slice(0, 2).join(' & ')
+      : (candidate.tags || []).filter(t => Boolean(t) && !/live|verified/i.test(t)).slice(0, 2).join(' & ') || role;
+  const focusShort = smartClip(overlapPhrase || cleanIntent, 26);
   const rawBio = (candidate.bio || '').replace(/\s+/g, ' ').trim();
-  const bioExcerpt = cleanPublicBioExcerpt(rawBio, roleOrg, 112);
-  const bioExcerptShort = cleanPublicBioExcerpt(rawBio, roleOrg, 84);
+  const bioExcerpt = cleanPublicBioExcerpt(rawBio, roleOrg, 92);
+  const bioExcerptShort = cleanPublicBioExcerpt(rawBio, roleOrg, 72);
   const archetype = classifyCandidateArchetype(candidate);
-  const intentShort = smartClip(cleanIntent, 72);
+  const intentShort = smartClip(cleanIntent, 58);
   const intentSubject = smartClip(cleanIntent, 42);
-  const goalSnippet = myTwin.currentGoal ? smartClip(myTwin.currentGoal, 54) : '';
-  const orgPossessive = hasRealOrg ? `${org}'s` : `${firstName}'s`;
+  const orgShort = smartClip(org, 22);
+  const orgPossessive = hasRealOrg ? `${orgShort}'s` : `${firstName}'s`;
+  const channelShort =
+    recommendedChannel === 'x'
+      ? 'X DM'
+      : recommendedChannel === 'email'
+        ? 'email'
+        : recommendedChannel === 'linkedin'
+          ? 'LinkedIn'
+          : recommendedChannel === 'github'
+            ? 'GitHub'
+            : 'Reddit';
 
-  // Build 4 natural, private-assistant-grade Twin ↔ Twin turns (zero raw placeholders or double-clipping)
+  // 4 punchy, human Twin ↔ Twin turns (strictly 1 sentence ≤ 18 words each)
   let round1Text = '';
   let round2Text = '';
   let round3Text = '';
   let round4Text = '';
 
   if (archetype === 'investor') {
-    round1Text = `Hi ${firstName}'s Twin — I'm ${twinName}, checking in for ${senderName} (${senderRole}). We're exploring ${intentShort}, and ${candidate.name}'s work as ${roleOrg} stood out around ${overlapPhrase}. Is ${firstName} actively backing or advising teams in this space right now?`;
-    round2Text = `${firstName} does stay close to ${overlapPhrase} — ${bioExcerpt}. They skip broad pitch decks, though, so what concrete traction or product proof would make a quick 10-minute chat worth their time?`;
-    round3Text = `Makes complete sense. ${senderName} can share a crisp 3-line summary with current numbers tied to ${intentShort} up front, and we won't share contact details unless ${firstName} opts in too.`;
+    round1Text = `Hi ${firstName}'s Twin — ${senderName} builds in ${focusShort}. Is ${firstName} backing early teams here now?`;
+    round2Text = `${firstName} backs ${focusShort} builders, never cold decks. Got concrete traction proof for a 10-min chat?`;
+    round3Text = `Yes — 3-line traction memo up front, and contact stays private until ${firstName} says yes.`;
     round4Text =
       verdict === 'strong_match'
-        ? `That clears ${firstName}'s bar cleanly. Strong alignment on stage and focus, and ${channelLabel} is the smoothest route once both sides say yes.`
-        : `Promising overlap here. Keeping the opener tight and anchored to ${orgPossessive} focus via ${channelLabel} gives this the best shot.`;
+        ? `Clears ${firstName}'s bar cleanly — strong stage fit, and ${channelShort} is fastest once mutual.`
+        : `Solid overlap on ${focusShort} — lead with your sharpest metric via ${channelShort} if mutual.`;
   } else if (archetype === 'technical') {
-    round1Text = `Hey there — ${twinName} here on behalf of ${senderName} (${senderRole}). We're working on ${intentShort} and noticed ${candidate.name}'s background as ${roleOrg} on ${overlapPhrase}. Is ${firstName} open to comparing technical notes right now?`;
-    round2Text = `${firstName} cares deeply about practical engineering problems — ${bioExcerpt}. They usually pass on vague coffee chats, so what specific architecture or bottleneck would you two actually dig into?`;
-    round3Text = `Totally fair. ${senderName} wants to keep it concrete — a focused 10-minute exchange or async note around ${intentShort}, strictly double opt-in before anyone gets pinged.`;
+    round1Text = `Hey — ${senderName} is shipping ${focusShort}. Open to comparing engineering notes with ${firstName} right now?`;
+    round2Text = `${firstName} loves practical ${focusShort} work, never vague coffee chats. What specific bottleneck would you unpack?`;
+    round3Text = `A crisp 10-min architecture swap on ${focusShort} — zero outreach sent unless both sides opt in.`;
     round4Text =
       verdict === 'strong_match'
-        ? `Sounds genuinely useful for ${firstName}. The technical overlap is clear and ${channelLabel} is ready whenever you both confirm.`
-        : `Worth a light touch — leading with one sharp technical question about ${firstName}'s recent work via ${channelLabel} is the cleanest move.`;
+        ? `High technical signal for ${firstName} — ${channelShort} is ready the moment you both confirm.`
+        : `Good fit — open with one sharp technical question on ${firstName}'s work via ${channelShort}.`;
   } else if (archetype === 'buyer') {
-    round1Text = `Hi ${firstName}'s Twin — ${twinName} speaking for ${senderName} (${senderRole}). We're focusing on ${intentShort} and saw ${candidate.name} leads as ${roleOrg}. Is this an active priority on ${orgPossessive} roadmap this quarter?`;
-    round2Text = `It overlaps well with ${firstName}'s current scope — ${bioExcerpt}. Calendar time is tight, so ${firstName} only takes intros when the workflow value or pilot scope is concrete from line one.`;
-    round3Text = `Agreed. ${senderName} is aiming for a low-pressure peer conversation around ${intentShort}, sharing relevant learnings first and only unlocking an intro once both sides say yes.`;
+    round1Text = `Hi ${firstName}'s Twin — ${senderName} works on ${focusShort}. Is this on ${orgPossessive} roadmap this quarter?`;
+    round2Text = `Relevant to ${firstName}'s scope at ${orgShort}, but calendars are tight. Is the pilot value concrete?`;
+    round3Text = `Totally — quick peer workflow swap on ${focusShort}, unlocked only if ${firstName} says yes too.`;
     round4Text =
       verdict === 'strong_match'
-        ? `Clear fit for a short exploratory chat. Everything lines up well, and ${channelLabel} is the cleanest way to connect once mutual.`
-        : `Selective fit — anchor the note in one specific pain point for ${org} via ${channelLabel} rather than a broad overview.`;
+        ? `Clear fit for a brief exploratory call — ${channelShort} works best once both opt in.`
+        : `Selective fit — anchor on one urgent workflow pain for ${orgShort} via ${channelShort}.`;
   } else {
-    round1Text = `Hi ${firstName}'s Twin — ${twinName} checking in for ${senderName} (${senderRole}) around ${intentShort}. ${candidate.name} (${roleOrg}) stood out on ${overlapPhrase} — could there be a real mutual win in connecting?`;
-    round2Text = `There's real common ground on ${overlapPhrase} — ${bioExcerpt}. ${firstName} responds best to peer founders who have a clear reason to compare notes rather than a generic outreach.`;
-    round3Text = `Right in line with how ${senderName} works — looking for a short peer-to-peer exchange around ${intentShort}${goalSnippet && goalSnippet.toLowerCase() !== intentShort.toLowerCase() ? `, tied to ${goalSnippet}` : ''}. Nothing is sent unless both sides say yes.`;
+    round1Text = `Hi — ${senderName} is building around ${focusShort}. Worth a quick peer swap with ${firstName}?`;
+    round2Text = `Real overlap on ${focusShort}. ${firstName} loves sharp peer founders, just skips generic networking pitches.`;
+    round3Text = `Same here — 10-min peer trade on ${focusShort}, zero contact shared until both say yes.`;
     round4Text =
       verdict === 'strong_match'
-        ? `Strong peer match. Both sides have something concrete to trade here, and ${channelLabel} is ready whenever you want to invite ${firstName}.`
-        : `Solid foundation around ${overlapPhrase} — a brief, specific peer note via ${channelLabel} is the best next step.`;
+        ? `Strong peer match — real mutual value here, and ${channelShort} is set once mutual.`
+        : `Good common ground on ${focusShort} — a short peer note via ${channelShort} fits best.`;
   }
 
   const turns: TwinPreChatTurn[] = [
@@ -1634,15 +1632,15 @@ export function buildGroundedPreviewPreMatch(input: RunTwinPreChatInput): TwinPr
 
   const synergySummary =
     matchedTerms.length > 0
-      ? `${candidate.name} (${roleOrg}) aligns closely with your focus on ${matchedTerms.slice(0, 3).join(', ')}, with a clean path via ${channelLabel}.`
-      : `${candidate.name} (${roleOrg}) brings relevant hands-on context for ${intentShort}, reachable via ${channelLabel}.`;
+      ? `${candidate.name} (${smartClip(roleOrg, 30)}) matches ${matchedTerms.slice(0, 2).join(' & ')} — best via ${channelShort}.`
+      : `${candidate.name} (${smartClip(roleOrg, 30)}) brings direct ${focusShort} context via ${channelShort}.`;
 
   const synergyBullets: string[] = [
-    `${roleOrg} (${candidate.sourcePlatform}) — ${bioExcerpt}`,
-    `Strong alignment across domain fit (${dimensions.domainFit}/100) and stage relevance (${dimensions.stageAlignment}/100).`,
+    `${smartClip(roleOrg, 44)} · ${smartClip(bioExcerpt, 72)}`,
+    `Domain ${dimensions.domainFit}/100 · Stage ${dimensions.stageAlignment}/100`,
     channels.length > 0
-      ? `Reachable via ${channels.slice(0, 3).join(' · ')}.`
-      : `Best next step: send a brief, specific peer note.`,
+      ? `Reachable via ${channels.slice(0, 2).join(' · ')}.`
+      : `Best path: short peer note via ${channelShort}.`,
   ];
 
   const emailSubject = `${firstName} — quick note on ${intentSubject}`;
@@ -1894,10 +1892,11 @@ export async function runTwinPreChatMobile(
     `Available outreach channels: ${availableChannels.join(', ') || 'email (manual)'}`,
     '',
     'Negotiation rules:',
-    '- Round 1 (my_twin): Pitch the concrete intent & ask 1 sharp qualifying question.',
-    '- Round 2 (candidate_twin): Respond candidly based ONLY on the candidate background, stating fit or real friction/gap.',
-    '- Round 3 (my_twin): Propose a concrete low-friction mutual win or test.',
-    '- Round 4 (candidate_twin): Deliver clear pre-qualification verdict (strong_match / worth_exploring / pass) & best next step.',
+    '- STRICT: Every turn MUST be ONE punchy, natural human sentence of 18 words or fewer. No fluff or filler.',
+    '- Round 1 (my_twin): 1 crisp sentence (<=18 words) pitching the angle & 1 sharp qualifying question.',
+    '- Round 2 (candidate_twin): 1 candid sentence (<=18 words) on real fit or friction based ONLY on bio.',
+    '- Round 3 (my_twin): 1 concrete sentence (<=18 words) proposing a low-friction mutual win (double opt-in).',
+    '- Round 4 (candidate_twin): 1 verdict sentence (<=18 words) with clear fit & best channel.',
     '- Be honest and critical: do NOT inflate scores; use "pass" if overlap is weak.',
     '',
     'Return strictly this JSON schema:',
@@ -1911,7 +1910,7 @@ export async function runTwinPreChatMobile(
     '  "mutualFitScore": 84,',
     '  "dimensions": { "domainFit": 86, "stageAlignment": 84, "dealUrgency": 78, "warmPath": 88 },',
     '  "verdict": "strong_match",',
-    '  "synergySummary": "1-2 crisp sentences on exact mutual fit or why to pass.",',
+    '  "synergySummary": "1 crisp sentence under 18 words on exact mutual fit or why to pass.",',
     '  "synergyBullets": ["Concrete synergy #1", "Concrete synergy #2", "Key qualification / next step #3"],',
     `  "recommendedChannel": "${fallbackChannel}",`,
     '  "warmIntroEmail": { "subject": "under 60 chars", "body": "3 crisp peer sentences referencing the specific synergy" },',

@@ -68,6 +68,7 @@ import {
   savePreChatDecisionMobile,
   smartClip,
   SwarmReport,
+  TOTAL_STANDALONE_FOUNDERS,
   TwinPreMatchResult,
 } from '../../src/services/twinMatchmaker';
 import {
@@ -76,12 +77,9 @@ import {
   buildBoardyCcIntroMobile,
   computeFitPathTiming,
   createReceptionLinkMobile,
-  fetchInterventionsMobile,
   fetchPlaybooksMobile,
   FitPathTimingScore,
-  IntentCard,
   IntentCriteria,
-  InterventionPoint,
   loadApprovedMaterialsMobile,
   loadLedgerBetsMobile,
   loadReceptionLinksMobile,
@@ -94,7 +92,6 @@ import {
   respondToReceptionDecisionMobile,
   revokeReceptionLinkMobile,
   saveApprovedMaterialsMobile,
-  saveCalibrationMobile,
   settleBetOutcomeMobile,
 } from '../../src/services/lokaStrategy';
 import { RoundtableParticipant, useTwin } from '../../src/store/TwinContext';
@@ -175,18 +172,175 @@ const HOME_FOUNDER_AVATARS = [
   { id: 'jobs', source: LEGEND_PORTRAITS.jobs },
 ];
 
-function resolveAvoidingLine(rawInput?: string): string {
-  const q = (rawInput || '').toLowerCase();
+type FilterChipKind = 'include' | 'exclude' | 'approach';
+
+interface LiveFilterChip {
+  id: string;
+  label: string;
+  kind: FilterChipKind;
+  tokens: string;
+}
+
+const FILTER_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'who', 'how', 'what', 'that', 'this', 'from', 'into',
+  'find', 'need', 'looking', 'people', 'about', 'their', 'your', 'want', 'are', 'you',
+  'meet', 'connect', 'someone', 'best', 'real', 'good', 'high', 'with', 'who', 'can',
+]);
+
+function deriveLiveFilterChips(rawInput?: string): {
+  active: LiveFilterChip[];
+  suggested: LiveFilterChip[];
+} {
+  const clean = (rawInput || '').trim();
+  const q = clean.toLowerCase();
+
+  if (/(voice|webrtc|cto|founding|architect|engineer|infra|systems|developer)/.test(q)) {
+    const active: LiveFilterChip[] = [
+      { id: 'c_role', label: /cto/.test(q) ? 'Founding CTO' : 'Systems Engineer', kind: 'include', tokens: 'founding cto engineer architect builder' },
+      { id: 'c_domain', label: /voice|webrtc/.test(q) ? 'Voice AI' : 'AI Infra', kind: 'include', tokens: /voice|webrtc/.test(q) ? 'voice ai webrtc realtime audio' : 'ai infra distributed systems developer' },
+      { id: 'c_ship', label: 'Hands-on shipper', kind: 'include', tokens: 'shipping building github open source systems' },
+      { id: 'c_ex', label: 'No agencies', kind: 'exclude', tokens: 'agency recruiter staffing consulting' },
+    ];
+    const suggested: LiveFilterChip[] = [
+      { id: 's_oss', label: 'Open-source', kind: 'include', tokens: 'github open source repos code' },
+      { id: 's_li', label: 'LinkedIn warm', kind: 'approach', tokens: 'linkedin warm peer mutual bridge' },
+    ];
+    return { active, suggested };
+  }
+
   if (/(investor|angel|seed|vc|partner|fund|raise|capital)/.test(q)) {
-    return 'Cold deck blasts, wrong-stage funds & unvetted intros';
+    const active: LiveFilterChip[] = [
+      { id: 'c_inv', label: 'Seed investor', kind: 'include', tokens: 'seed investor angel vc partner fund' },
+      { id: 'c_dom', label: /infra|dev/.test(q) ? 'AI infra' : 'AI thesis', kind: 'include', tokens: 'ai infrastructure developer tools saas' },
+      { id: 'c_op', label: 'Former operator', kind: 'include', tokens: 'founder operator technical angel' },
+      { id: 'c_ex', label: 'No late-stage', kind: 'exclude', tokens: 'growth late stage corporate recruiter' },
+    ];
+    const suggested: LiveFilterChip[] = [
+      { id: 's_x', label: 'Active on X', kind: 'approach', tokens: 'x twitter dm social warm' },
+      { id: 's_li', label: 'LinkedIn warm', kind: 'approach', tokens: 'linkedin warm peer mutual' },
+    ];
+    return { active, suggested };
   }
-  if (/(cto|engineer|founding|architect|webrtc|voice|infra|developer)/.test(q)) {
-    return 'Generic recruiter blasts & low-context technical outreach';
-  }
+
   if (/(buyer|enterprise|vp|customer|design partner|sales|head of)/.test(q)) {
-    return 'Cold sales pitches & non-decision-maker intros';
+    const active: LiveFilterChip[] = [
+      { id: 'c_buy', label: 'Enterprise buyer', kind: 'include', tokens: 'enterprise buyer vp head director chief' },
+      { id: 'c_ai', label: 'AI workflow', kind: 'include', tokens: 'ai workflow saas fintech engineering' },
+      { id: 'c_dp', label: 'Design partner', kind: 'include', tokens: 'design partner pilot leader' },
+      { id: 'c_ex', label: 'No recruiters', kind: 'exclude', tokens: 'recruiter agency intern staffing' },
+    ];
+    const suggested: LiveFilterChip[] = [
+      { id: 's_li', label: 'LinkedIn warm', kind: 'approach', tokens: 'linkedin warm peer mutual' },
+      { id: 's_ship', label: 'Recent launcher', kind: 'approach', tokens: 'recent shipping launch active' },
+    ];
+    return { active, suggested };
   }
-  return 'Cold mass blasts & low-context intros';
+
+  if (/(saas|profitable|revenue|b2b|founder|ceo)/.test(q)) {
+    const active: LiveFilterChip[] = [
+      { id: 'c_saas', label: /saas/.test(q) ? 'AI SaaS' : 'AI Startup', kind: 'include', tokens: 'ai saas b2b startup software' },
+      { id: 'c_fdr', label: /profitable|revenue/.test(q) ? 'Profitable founder' : 'Founder / CEO', kind: 'include', tokens: 'profitable founder ceo revenue arr' },
+      { id: 'c_act', label: 'Active shipper', kind: 'include', tokens: 'shipping building launching active' },
+      { id: 'c_ex', label: 'No agencies', kind: 'exclude', tokens: 'agency recruiter staffing cold' },
+    ];
+    const suggested: LiveFilterChip[] = [
+      { id: 's_oss', label: 'Open-source', kind: 'include', tokens: 'github open source builder' },
+      { id: 's_li', label: 'LinkedIn warm', kind: 'approach', tokens: 'linkedin warm peer mutual' },
+    ];
+    return { active, suggested };
+  }
+
+  // Generic smart extraction for any custom user query
+  const words = clean
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fff+#-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(w => w.length >= 2 && !FILTER_STOP_WORDS.has(w.toLowerCase()));
+
+  const uniqueWords = Array.from(new Set(words));
+  const active: LiveFilterChip[] = [];
+  if (uniqueWords.length >= 2) {
+    const firstPair = uniqueWords.slice(0, 2).join(' ');
+    active.push({
+      id: 'c_q1',
+      label: smartClip(firstPair.charAt(0).toUpperCase() + firstPair.slice(1), 20),
+      kind: 'include',
+      tokens: firstPair.toLowerCase(),
+    });
+  } else if (uniqueWords.length === 1) {
+    const w = uniqueWords[0];
+    active.push({
+      id: 'c_q1',
+      label: smartClip(w.charAt(0).toUpperCase() + w.slice(1), 20),
+      kind: 'include',
+      tokens: w.toLowerCase(),
+    });
+  } else {
+    active.push({
+      id: 'c_q1',
+      label: 'AI Founder',
+      kind: 'include',
+      tokens: 'ai founder builder startup',
+    });
+  }
+
+  if (uniqueWords.length >= 3) {
+    const secondPair = uniqueWords.slice(2, 4).join(' ');
+    active.push({
+      id: 'c_q2',
+      label: smartClip(secondPair.charAt(0).toUpperCase() + secondPair.slice(1), 20),
+      kind: 'include',
+      tokens: secondPair.toLowerCase(),
+    });
+  } else {
+    active.push({
+      id: 'c_q2',
+      label: 'Active builder',
+      kind: 'include',
+      tokens: 'active builder shipping founder',
+    });
+  }
+
+  active.push({
+    id: 'c_ex',
+    label: 'No agencies',
+    kind: 'exclude',
+    tokens: 'agency recruiter staffing cold',
+  });
+
+  const suggested: LiveFilterChip[] = [
+    { id: 's_oss', label: 'Open-source', kind: 'include', tokens: 'github open source repos code' },
+    { id: 's_li', label: 'LinkedIn warm', kind: 'approach', tokens: 'linkedin warm peer mutual' },
+  ];
+
+  return { active, suggested };
+}
+
+function buildIntentCriteriaFromChips(
+  chips: LiveFilterChip[],
+  fallbackIntent: string,
+): IntentCriteria {
+  const wantTokens = chips
+    .filter(c => c.kind === 'include')
+    .map(c => c.tokens)
+    .join(' ')
+    .trim();
+  const avoidTokens = chips
+    .filter(c => c.kind === 'exclude')
+    .map(c => c.tokens)
+    .join(' ')
+    .trim();
+  const approachTokens = chips
+    .filter(c => c.kind === 'approach')
+    .map(c => c.tokens)
+    .join(' ')
+    .trim();
+
+  return {
+    want: wantTokens || fallbackIntent,
+    avoid: avoidTokens,
+    approach: approachTokens || 'Warm peer intro',
+  };
 }
 
 const HOME_PROMPT_CHIPS: Array<{ id: string; label: string; query: string }> = [
@@ -309,8 +463,6 @@ export default function BroadcastScreen() {
   const homeInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const lastMainViewRef = useRef<'home' | 'results'>('home');
-  const intentRequestIdRef = useRef(0);
-  const lastFetchedIntentSeedRef = useRef('');
   const timeoutsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
   const scheduleSafeTimeout = useCallback((fn: () => void, ms: number) => {
@@ -358,22 +510,21 @@ export default function BroadcastScreen() {
   const [activePromptLabel, setActivePromptLabel] = useState('');
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
 
-  // Live Intent Strip (Non-blocking inline criteria + 1-at-a-time upgrade tip)
-  const [intentCard, setIntentCard] = useState<IntentCard | null>(null);
-  const [intentStripExpanded, setIntentStripExpanded] = useState(false);
-  const [editingLiveIntent, setEditingLiveIntent] = useState(false);
-  const [intentWant, setIntentWant] = useState('');
-  const [intentAvoid, setIntentAvoid] = useState('');
-  const [intentApproach, setIntentApproach] = useState('');
-  const [draftWant, setDraftWant] = useState('');
-  const [draftAvoid, setDraftAvoid] = useState('');
-  const [draftApproach, setDraftApproach] = useState('');
-  const [interventions, setInterventions] = useState<InterventionPoint[]>([]);
-  const [activeInterventionIdx, setActiveInterventionIdx] = useState(0);
-  const [loadingInterventions, setLoadingInterventions] = useState(false);
-  const [acceptedIntervention, setAcceptedIntervention] = useState<InterventionPoint | null>(null);
+  // Happenstance-style AI Live Filter Chips (2–4 word living capsules + instant re-rank)
+  const [activeFilterChips, setActiveFilterChips] = useState<LiveFilterChip[]>([]);
+  const [suggestedFilterChips, setSuggestedFilterChips] = useState<LiveFilterChip[]>([]);
+  const [addingFilterChip, setAddingFilterChip] = useState(false);
+  const [newFilterDraft, setNewFilterDraft] = useState('');
+  const [newFilterIsExclude, setNewFilterIsExclude] = useState(false);
   const [calibrationToast, setCalibrationToast] = useState<string | null>(null);
   const [selectedPlaybookIdByKey, setSelectedPlaybookIdByKey] = useState<Record<string, string>>({});
+
+  // Immediate Centered Confirmation Modal on "Want to meet" (Step 2 · Waiting on {FirstName})
+  const [matchSentModalData, setMatchSentModalData] = useState<{
+    candidate: HuntedCandidate;
+    link: ReceptionLink;
+    preMatch?: TwinPreMatchResult;
+  } | null>(null);
 
   // Infinite Multi-Platform Hunter state
   const [hunting, setHunting] = useState(false);
@@ -528,7 +679,6 @@ export default function BroadcastScreen() {
     const activeTimeouts = timeoutsRef.current;
     return () => {
       intentSessionRef.current += 1;
-      intentRequestIdRef.current += 1;
       if (scanTimerRef.current) {
         clearInterval(scanTimerRef.current);
         scanTimerRef.current = null;
@@ -537,58 +687,6 @@ export default function BroadcastScreen() {
       activeTimeouts.clear();
     };
   }, []);
-
-  // Fetch/refresh Live Intent Strip criteria + 7 Axiom Interventions silently in background
-  const refreshIntentCard = useCallback(
-    async (rawText: string, force = false) => {
-      const normalizedSeed = (rawText.trim() || mind.currentGoal || '').trim();
-      if (!force && normalizedSeed && lastFetchedIntentSeedRef.current === normalizedSeed) {
-        return;
-      }
-      lastFetchedIntentSeedRef.current = normalizedSeed;
-      const reqId = intentRequestIdRef.current + 1;
-      intentRequestIdRef.current = reqId;
-      setLoadingInterventions(true);
-      try {
-        const res = await fetchInterventionsMobile({
-          rawInput: normalizedSeed,
-          twinName,
-          role: mind.role,
-          currentGoal: mind.currentGoal,
-          bias: mind.bias,
-        });
-        if (intentRequestIdRef.current !== reqId) return;
-        setIntentCard(res.intentCard);
-        setInterventions(res.interventions);
-        setActiveInterventionIdx(0);
-        if (force) {
-          setIntentWant(res.intentCard.targetArchetype);
-          setIntentAvoid(resolveAvoidingLine(normalizedSeed || res.intentCard.rawInput));
-          setIntentApproach(res.intentCard.guessedObjective);
-        }
-      } catch {
-        // fallback handled inside fetchInterventionsMobile
-      } finally {
-        if (intentRequestIdRef.current === reqId) {
-          setLoadingInterventions(false);
-        }
-      }
-    },
-    [mind.bias, mind.currentGoal, mind.role, twinName],
-  );
-
-  // Hydrate initial Intent Card silently in background
-  useEffect(() => {
-    const seed = activePromptLabel.trim() || mind.currentGoal;
-    const handle = scheduleSafeTimeout(() => {
-      refreshIntentCard(seed);
-    }, 0);
-
-    return () => {
-      clearTimeout(handle);
-      timeoutsRef.current.delete(handle);
-    };
-  }, [activePromptLabel, mind.currentGoal, refreshIntentCard, scheduleSafeTimeout]);
 
   // Gentle pulse dot while scouting or rehearsing
   useEffect(() => {
@@ -644,40 +742,15 @@ export default function BroadcastScreen() {
     () =>
       activePromptLabel ||
       activeSearchQuery ||
-      intentCard?.rawInput ||
+      mind.currentGoal ||
       'Profitable AI SaaS founders & technical seed investors',
-    [activePromptLabel, activeSearchQuery, intentCard?.rawInput],
+    [activePromptLabel, activeSearchQuery, mind.currentGoal],
   );
 
-  const currentIntervention = useMemo(() => {
-    if (interventions.length === 0) return null;
-    return interventions[activeInterventionIdx % interventions.length] || interventions[0];
-  }, [activeInterventionIdx, interventions]);
-
-  // Live Intent Strip criteria actively driving computeFitPathTiming & real-time ranking
+  // AI Live Filter Chips actively driving computeFitPathTiming & real-time ranking
   const intentCriteria = useMemo<IntentCriteria>(
-    () => ({
-      want: intentWant.trim() || intentCard?.targetArchetype || activeIntentText,
-      avoid: intentAvoid.trim() || resolveAvoidingLine(activePromptLabel || intentCard?.rawInput),
-      approach:
-        intentApproach.trim() ||
-        acceptedIntervention?.suggestedPatch?.approach ||
-        acceptedIntervention?.title ||
-        intentCard?.guessedObjective ||
-        'Warm, specific 12-minute peer intro',
-    }),
-    [
-      acceptedIntervention?.suggestedPatch?.approach,
-      acceptedIntervention?.title,
-      activeIntentText,
-      activePromptLabel,
-      intentApproach,
-      intentAvoid,
-      intentCard?.guessedObjective,
-      intentCard?.rawInput,
-      intentCard?.targetArchetype,
-      intentWant,
-    ],
+    () => buildIntentCriteriaFromChips(activeFilterChips, activeIntentText),
+    [activeFilterChips, activeIntentText],
   );
 
   const trackerCounts = useMemo(() => {
@@ -963,13 +1036,13 @@ export default function BroadcastScreen() {
       setActivePromptLabel(cleanLabel);
       setActiveSearchQuery(cleanQuery);
       setTrialBatchLabel(options?.trialLabel ?? null);
-      setIntentStripExpanded(false);
-      setEditingLiveIntent(false);
-      setAcceptedIntervention(null);
+      const derivedChips = deriveLiveFilterChips(`${cleanLabel} ${cleanQuery}`);
+      setActiveFilterChips(derivedChips.active);
+      setSuggestedFilterChips(derivedChips.suggested);
+      setAddingFilterChip(false);
+      setNewFilterDraft('');
+      setNewFilterIsExclude(false);
       setCalibrationToast(null);
-      setIntentWant('');
-      setIntentAvoid('');
-      setIntentApproach('');
       lastMainViewRef.current = 'results';
       setViewMode('results');
       setHunting(true);
@@ -999,7 +1072,6 @@ export default function BroadcastScreen() {
       setSwarmReport(null);
 
       recordSearchEvent(cleanLabel);
-      refreshIntentCard(cleanLabel, true);
       scrollRef.current?.scrollTo({ y: 0, animated: false });
 
       let huntedCandidates: HuntedCandidate[] = [];
@@ -1148,7 +1220,6 @@ export default function BroadcastScreen() {
       mind.role,
       mind.tone,
       recordSearchEvent,
-      refreshIntentCard,
       sleepCancellable,
       twinName,
     ],
@@ -1156,7 +1227,7 @@ export default function BroadcastScreen() {
 
   // Show a short auto-clearing toast using safe tracked timers
   const flashCalibrationToast = useCallback(
-    (msg: string, durationMs = 2200) => {
+    (msg: string, durationMs = 2000) => {
       setCalibrationToast(msg);
       scheduleSafeTimeout(() => {
         setCalibrationToast(prev => (prev === msg ? null : prev));
@@ -1165,28 +1236,7 @@ export default function BroadcastScreen() {
     [scheduleSafeTimeout],
   );
 
-  // Smoothly toggle Live Intent Strip inline drawer
-  const handleToggleIntentStrip = useCallback(() => {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setIntentStripExpanded(prev => {
-      const next = !prev;
-      if (!next) {
-        setEditingLiveIntent(false);
-      }
-      return next;
-    });
-  }, []);
-
-  const handleStartLiveIntentEdit = useCallback(() => {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setDraftWant(intentCriteria.want || '');
-    setDraftAvoid(intentCriteria.avoid || '');
-    setDraftApproach(intentCriteria.approach || '');
-    setEditingLiveIntent(true);
-    setIntentStripExpanded(true);
-  }, [intentCriteria.approach, intentCriteria.avoid, intentCriteria.want]);
-
-  // Immediately re-rank visible candidates & Top 3 after any Live Intent Strip edit or tip adoption
+  // Immediately re-rank visible candidates & Top 3 after any Live Filter Chip edit
   const focusTopAfterRerank = useCallback(
     (nextCriteria: IntentCriteria) => {
       const pool = candidates.filter(c => getDecisionStatus(c.key) !== 'passed');
@@ -1208,106 +1258,83 @@ export default function BroadcastScreen() {
     [activeIntentText, candidates, getDecisionStatus, preMatchesByKey],
   );
 
-  const handleSaveLiveIntentEdit = useCallback(() => {
+  // Remove a Live Filter Chip and immediately re-rank results
+  const handleRemoveFilterChip = useCallback(
+    (chip: LiveFilterChip) => {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      const nextChips = activeFilterChips.filter(c => c.id !== chip.id);
+      setActiveFilterChips(nextChips);
+      focusTopAfterRerank(buildIntentCriteriaFromChips(nextChips, activeIntentText));
+      flashCalibrationToast(`Removed "${chip.label}" · Re-ranked`, 1900);
+    },
+    [activeFilterChips, activeIntentText, flashCalibrationToast, focusTopAfterRerank],
+  );
+
+  // Adopt a shimmering AI Suggestion Chip and immediately re-rank results
+  const handleAdoptSuggestedChip = useCallback(
+    (chip: LiveFilterChip) => {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      const nextActive = [
+        ...activeFilterChips.filter(c => c.id !== chip.id),
+        chip,
+      ];
+      setActiveFilterChips(nextActive);
+      setSuggestedFilterChips(prev => prev.filter(s => s.id !== chip.id));
+      focusTopAfterRerank(buildIntentCriteriaFromChips(nextActive, activeIntentText));
+      flashCalibrationToast(`Added "${chip.label}" · Re-ranked`, 1900);
+    },
+    [activeFilterChips, activeIntentText, flashCalibrationToast, focusTopAfterRerank],
+  );
+
+  // Add a custom 2–4 word filter chip via "+ Filter"
+  const handleAddCustomFilterChip = useCallback(() => {
+    const raw = newFilterDraft.trim();
+    if (!raw) return;
     Keyboard.dismiss();
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    const nextWant = draftWant.trim() || intentCriteria.want || '';
-    const nextAvoid = draftAvoid.trim() || intentCriteria.avoid || '';
-    const nextApproach = draftApproach.trim() || intentCriteria.approach || '';
-    setIntentWant(nextWant);
-    setIntentAvoid(nextAvoid);
-    setIntentApproach(nextApproach);
-    setEditingLiveIntent(false);
-    focusTopAfterRerank({ want: nextWant, avoid: nextAvoid, approach: nextApproach });
-    flashCalibrationToast('Updated criteria · Re-ranked matches', 2200);
+    const autoExclude = /^(no|not|exclude|avoid)\s+/i.test(raw);
+    const isExclude = newFilterIsExclude || autoExclude;
+    const cleanedTokens = raw.replace(/^(no|not|exclude|avoid)\s+/i, '').trim() || raw;
+    const displayLabel = isExclude
+      ? autoExclude
+        ? smartClip(raw.charAt(0).toUpperCase() + raw.slice(1), 22)
+        : `No ${smartClip(cleanedTokens, 18)}`
+      : smartClip(raw.charAt(0).toUpperCase() + raw.slice(1), 22);
+
+    const nextChip: LiveFilterChip = {
+      id: `custom_${Date.now().toString(36)}`,
+      label: displayLabel,
+      kind: isExclude ? 'exclude' : 'include',
+      tokens: cleanedTokens.toLowerCase(),
+    };
+    const nextActive = [...activeFilterChips, nextChip];
+    setActiveFilterChips(nextActive);
+    setNewFilterDraft('');
+    setNewFilterIsExclude(false);
+    setAddingFilterChip(false);
+    focusTopAfterRerank(buildIntentCriteriaFromChips(nextActive, activeIntentText));
+    flashCalibrationToast(`Added "${displayLabel}" · Re-ranked`, 1900);
   }, [
-    draftApproach,
-    draftAvoid,
-    draftWant,
+    activeFilterChips,
+    activeIntentText,
     flashCalibrationToast,
     focusTopAfterRerank,
-    intentCriteria.approach,
-    intentCriteria.avoid,
-    intentCriteria.want,
+    newFilterDraft,
+    newFilterIsExclude,
   ]);
-
-  // Live Intent Strip tip handlers: Apply & re-rank / Skip / Another idea
-  const handleInterventionAction = useCallback(
-    async (action: 'accept' | 'reject' | 'different_angle') => {
-      if (!currentIntervention) return;
-      const baseText = activePromptLabel.trim() || intentCard?.rawInput || mind.currentGoal;
-      await saveCalibrationMobile({
-        interventionId: currentIntervention.id,
-        category: currentIntervention.category,
-        action,
-        intentText: baseText,
-      });
-
-      if (action === 'accept') {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-        setAcceptedIntervention(currentIntervention);
-        const patch = currentIntervention.suggestedPatch;
-        const nextWant = patch?.want || intentCriteria.want || '';
-        const nextAvoid = patch?.avoid || intentCriteria.avoid || '';
-        const nextApproach =
-          patch?.approach || currentIntervention.title || intentCriteria.approach || '';
-        if (patch?.want) setIntentWant(nextWant);
-        if (patch?.avoid) setIntentAvoid(nextAvoid);
-        setIntentApproach(nextApproach);
-        focusTopAfterRerank({ want: nextWant, avoid: nextAvoid, approach: nextApproach });
-        flashCalibrationToast(`Applied ${currentIntervention.categoryLabel} · Re-ranked Top 3`, 2400);
-        return;
-      }
-
-      if (action === 'reject') {
-        if (acceptedIntervention?.id === currentIntervention.id) {
-          setAcceptedIntervention(null);
-        }
-        flashCalibrationToast('Skipped · Showing another idea', 2000);
-      }
-
-      if (interventions.length > 1) {
-        setActiveInterventionIdx(prev => (prev + 1) % interventions.length);
-      }
-    },
-    [
-      acceptedIntervention?.id,
-      activePromptLabel,
-      currentIntervention,
-      flashCalibrationToast,
-      focusTopAfterRerank,
-      intentCard?.rawInput,
-      intentCriteria.approach,
-      intentCriteria.avoid,
-      intentCriteria.want,
-      interventions.length,
-      mind.currentGoal,
-    ],
-  );
 
   const handleFivePersonTrial = useCallback(async () => {
     const baseLabel = activePromptLabel.trim() || homeDraft.trim() || HOME_PROMPT_CHIPS[0].label;
+    const includeBoost = activeFilterChips
+      .filter(c => c.kind === 'include')
+      .map(c => c.label)
+      .slice(0, 3)
+      .join(' ');
     const baseQuery = activeSearchQuery.trim() || baseLabel;
-    const delta = acceptedIntervention?.refinedQueryDelta;
-    const calibratedQuery = delta ? `${baseQuery} ${delta}`.trim() : baseQuery;
-    if (currentIntervention) {
-      await saveCalibrationMobile({
-        interventionId: currentIntervention.id,
-        category: currentIntervention.category,
-        action: 'trial_5',
-        intentText: baseLabel,
-      });
-    }
+    const calibratedQuery = includeBoost ? `${baseQuery} ${includeBoost}`.trim() : baseQuery;
     setFollowUpDraft('');
     runSearch(baseLabel, calibratedQuery, { pageSize: 5, trialLabel: '5-person check' });
-  }, [
-    acceptedIntervention?.refinedQueryDelta,
-    activePromptLabel,
-    activeSearchQuery,
-    currentIntervention,
-    homeDraft,
-    runSearch,
-  ]);
+  }, [activeFilterChips, activePromptLabel, activeSearchQuery, homeDraft, runSearch]);
 
   // Zero-friction direct search from Home, Quick Chips, and Follow-up Bar
   const handleHomeSubmit = useCallback(() => {
@@ -1883,7 +1910,8 @@ export default function BroadcastScreen() {
     [activeIntentText, approvedMaterials, inviterDisplayName, receptionLinks, twinName],
   );
 
-  // Step 1 (Biseoting): User clicks "Want to meet" -> record decision + silently create private match card link
+  // Step 1 (Biseoting): User clicks "Want to meet" anywhere (Results, More people, Intros)
+  // -> persist decision + ensure private ReceptionLink + immediately open centered confirmation modal!
   const handleWantToMeet = useCallback(
     async (
       candidate: HuntedCandidate,
@@ -1892,9 +1920,60 @@ export default function BroadcastScreen() {
     ) => {
       const existingBet = ledgerBets.find(b => b.candidateKey === candidate.key);
       await handleApproveMatch(candidate, preMatch, switchToConnected);
-      await ensureReceptionLinkForCandidate(candidate, preMatch, existingBet?.id);
+      const link = await ensureReceptionLinkForCandidate(candidate, preMatch, existingBet?.id);
+      setMatchSentModalData({ candidate, link, preMatch });
     },
     [ensureReceptionLinkForCandidate, handleApproveMatch, ledgerBets],
+  );
+
+  // Advance smoothly to the next pending match from the centered Private Match Sent modal
+  const handleReviewNextMatchFromModal = useCallback(
+    (currentKey: string) => {
+      setMatchSentModalData(null);
+      const nextPending =
+        visibleResults.find(c => {
+          if (c.key === currentKey) return false;
+          const st = getDecisionStatus(c.key);
+          return st !== 'approved' && st !== 'connected' && st !== 'passed';
+        }) || visibleResults.find(c => c.key !== currentKey);
+
+      if (viewMode === 'intros') {
+        if (waitingItems.some(item => item.candidate.key !== currentKey)) {
+          setIntrosSubTab('waiting');
+        } else if (nextPending) {
+          setViewMode('results');
+          userSelectedLoungeRef.current = true;
+          setActiveLoungeKey(nextPending.key);
+          if (!preMatchesByKey[nextPending.key]?.ok && !preMatchingKeys[nextPending.key]) {
+            handleRunSinglePreChat(nextPending, false);
+          }
+          scrollRef.current?.scrollTo({ y: 0, animated: true });
+        }
+        return;
+      }
+
+      if (nextPending) {
+        userSelectedLoungeRef.current = true;
+        setActiveLoungeKey(nextPending.key);
+        if (!preMatchesByKey[nextPending.key]?.ok && !preMatchingKeys[nextPending.key]) {
+          handleRunSinglePreChat(nextPending, false);
+        }
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
+      } else if (hasMoreHunt) {
+        handleBringNext3Matches();
+      }
+    },
+    [
+      getDecisionStatus,
+      handleBringNext3Matches,
+      handleRunSinglePreChat,
+      hasMoreHunt,
+      preMatchesByKey,
+      preMatchingKeys,
+      viewMode,
+      visibleResults,
+      waitingItems,
+    ],
   );
 
   const handleOpenDecisionCardPreview = useCallback(
@@ -2878,66 +2957,51 @@ export default function BroadcastScreen() {
                 {/* Unified Top 3-Step Linear Progress Bar */}
                 {renderFlowStepper(resultsFlowStage)}
 
-                {/* Right-Aligned Warm Charcoal User Prompt Bubble */}
-                <View style={styles.userBubbleRow}>
-                  <View style={styles.userBubble}>
-                    <Text style={styles.userBubbleText}>
-                      {trialBatchLabel ? `[${trialBatchLabel}] ` : ''}
-                      {activePromptLabel}
-                    </Text>
-                  </View>
-                </View>
-
                 {/* =================================================================
-                    LIVE INTENT STRIP — NON-BLOCKING INLINE CRITERIA + LIVE RE-RANK
+                    HAPPENSTANCE-STYLE AI LIVE FILTER CHIPS BAR (2–4 WORD CAPSULES)
                    ================================================================= */}
-                <View style={styles.liveIntentShell}>
-                  <View style={styles.liveIntentTopRow}>
-                    <Pressable
-                      onPress={handleToggleIntentStrip}
-                      style={({ pressed }) => [styles.liveIntentSummaryBtn, pressed && styles.pressed]}
-                      accessibilityLabel="Toggle Live Intent Strip"
-                    >
-                      <View style={styles.liveIntentDot} />
-                      <Text style={styles.liveIntentSummaryText} numberOfLines={1}>
-                        {smartClip(intentCriteria.want || activePromptLabel, 30)}
-                        {intentCriteria.avoid
-                          ? ` · No ${smartClip(intentCriteria.avoid, 22)}`
-                          : ''}
+                <View style={styles.filterBarShell}>
+                  {/* Top Row: Real-time Funnel Counter + Quick Filter / 5-Person Check */}
+                  <View style={styles.filterTopRow}>
+                    <View style={styles.funnelBadge}>
+                      <Animated.View
+                        style={[
+                          styles.funnelLiveDot,
+                          (hunting || huntScanActive || batchPreMatching) && {
+                            opacity: pulseAnim,
+                          },
+                        ]}
+                      />
+                      <Text style={styles.funnelText} numberOfLines={1}>
+                        ✦ {(swarmReport?.candidatesScanned || TOTAL_STANDALONE_FOUNDERS).toLocaleString()} →{' '}
+                        {hunting ? '…' : visibleResults.length} → Top{' '}
+                        {hunting ? '3' : Math.min(3, visibleResults.length)}
                       </Text>
-                    </Pressable>
-
-                    <View style={styles.liveIntentActions}>
-                      {currentIntervention && !acceptedIntervention ? (
-                        <Pressable
-                          onPress={handleToggleIntentStrip}
-                          style={({ pressed }) => [styles.liveIntentTipPill, pressed && styles.pressed]}
-                        >
-                          <View style={styles.liveIntentTipDot} />
-                          <Text style={styles.liveIntentTipText}>1 tip</Text>
-                        </Pressable>
-                      ) : acceptedIntervention ? (
-                        <View style={styles.liveIntentAppliedPill}>
-                          <Check color={Colors.signalLive} size={10} strokeWidth={2.7} />
-                          <Text style={styles.liveIntentAppliedText}>Applied</Text>
-                        </View>
+                      {trialBatchLabel ? (
+                        <Text style={styles.funnelTrialTag}>· 5-check</Text>
                       ) : null}
+                    </View>
 
+                    <View style={styles.filterTopActions}>
                       <Pressable
-                        onPress={handleToggleIntentStrip}
+                        onPress={() => {
+                          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                          setAddingFilterChip(prev => !prev);
+                        }}
                         style={({ pressed }) => [
-                          styles.liveIntentRefineBtn,
-                          intentStripExpanded && styles.liveIntentRefineBtnActive,
+                          styles.addFilterPillBtn,
+                          addingFilterChip && styles.addFilterPillBtnActive,
                           pressed && styles.pressed,
                         ]}
+                        accessibilityLabel="Add live filter chip"
                       >
                         <Text
                           style={[
-                            styles.liveIntentRefineText,
-                            intentStripExpanded && styles.liveIntentRefineTextActive,
+                            styles.addFilterPillText,
+                            addingFilterChip && styles.addFilterPillTextActive,
                           ]}
                         >
-                          {intentStripExpanded ? 'Refine ▴' : 'Refine ▾'}
+                          + Filter
                         </Text>
                       </Pressable>
 
@@ -2955,198 +3019,137 @@ export default function BroadcastScreen() {
                     </View>
                   </View>
 
-                  {calibrationToast ? (
-                    <View style={styles.liveIntentToastRow}>
-                      <Check color={Colors.signalLive} size={12} strokeWidth={2.6} />
-                      <Text style={styles.liveIntentToastText}>{calibrationToast}</Text>
+                  {/* Horizontal Scrollable Living Chips + Shimmering AI Suggestions */}
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.filterChipsScroll}
+                  >
+                    {activeFilterChips.map(chip => {
+                      const isExclude = chip.kind === 'exclude';
+                      const isApproach = chip.kind === 'approach';
+                      return (
+                        <View
+                          key={chip.id}
+                          style={[
+                            styles.filterChip,
+                            isExclude && styles.filterChipExclude,
+                            isApproach && styles.filterChipApproach,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.filterChipPrefix,
+                              isExclude && styles.filterChipPrefixExclude,
+                              isApproach && styles.filterChipPrefixApproach,
+                            ]}
+                          >
+                            {isExclude ? '⊘' : '✦'}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.filterChipText,
+                              isExclude && styles.filterChipTextExclude,
+                              isApproach && styles.filterChipTextApproach,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {chip.label}
+                          </Text>
+                          <Pressable
+                            onPress={() => handleRemoveFilterChip(chip)}
+                            hitSlop={6}
+                            style={({ pressed }) => [
+                              styles.filterChipRemoveBtn,
+                              pressed && styles.pressed,
+                            ]}
+                            accessibilityLabel={`Remove ${chip.label} filter`}
+                          >
+                            <X
+                              color={
+                                isExclude
+                                  ? Colors.signalDanger
+                                  : isApproach
+                                    ? Colors.signalLive
+                                    : Colors.inkTertiary
+                              }
+                              size={11}
+                              strokeWidth={2.4}
+                            />
+                          </Pressable>
+                        </View>
+                      );
+                    })}
+
+                    {suggestedFilterChips.map(sug => (
+                      <Pressable
+                        key={sug.id}
+                        onPress={() => handleAdoptSuggestedChip(sug)}
+                        style={({ pressed }) => [
+                          styles.filterChipSuggested,
+                          pressed && styles.pressed,
+                        ]}
+                        accessibilityLabel={`Add AI suggested filter ${sug.label}`}
+                      >
+                        <Text style={styles.filterChipSuggestedText} numberOfLines={1}>
+                          ✨ + {sug.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+
+                  {/* Compact 1-Line "+ Filter" Inline Input */}
+                  {addingFilterChip ? (
+                    <View style={styles.addFilterInlineRow}>
+                      <Pressable
+                        onPress={() => setNewFilterIsExclude(prev => !prev)}
+                        style={({ pressed }) => [
+                          styles.addFilterModeToggle,
+                          newFilterIsExclude && styles.addFilterModeToggleExclude,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.addFilterModeToggleText,
+                            newFilterIsExclude && styles.addFilterModeToggleTextExclude,
+                          ]}
+                        >
+                          {newFilterIsExclude ? '⊘ Avoid' : '✦ Want'}
+                        </Text>
+                      </Pressable>
+                      <TextInput
+                        value={newFilterDraft}
+                        onChangeText={setNewFilterDraft}
+                        onSubmitEditing={handleAddCustomFilterChip}
+                        returnKeyType="done"
+                        autoFocus
+                        placeholder={
+                          newFilterIsExclude
+                            ? 'e.g. Agencies, consultants…'
+                            : 'e.g. Open-source, YC founder…'
+                        }
+                        placeholderTextColor={Colors.inkTertiary}
+                        style={styles.addFilterInlineInput}
+                      />
+                      <Pressable
+                        onPress={handleAddCustomFilterChip}
+                        disabled={!newFilterDraft.trim()}
+                        style={({ pressed }) => [
+                          styles.addFilterConfirmBtn,
+                          !newFilterDraft.trim() && styles.btnDisabled,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.addFilterConfirmText}>Add</Text>
+                      </Pressable>
                     </View>
                   ) : null}
 
-                  {intentStripExpanded ? (
-                    <View style={styles.liveIntentDrawer}>
-                      {/* Editable Looking for / Avoiding / Approach */}
-                      <View style={styles.liveIntentDrawerHeader}>
-                        <Text style={styles.liveIntentDrawerEyebrow}>
-                          LIVE CRITERIA · INSTANT RE-RANK
-                        </Text>
-                        {!editingLiveIntent ? (
-                          <Pressable
-                            onPress={handleStartLiveIntentEdit}
-                            style={({ pressed }) => [styles.liveIntentEditLink, pressed && styles.pressed]}
-                          >
-                            <Text style={styles.liveIntentEditLinkText}>Edit</Text>
-                          </Pressable>
-                        ) : (
-                          <Pressable
-                            onPress={() => {
-                              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                              setEditingLiveIntent(false);
-                            }}
-                            style={({ pressed }) => [styles.liveIntentEditLink, pressed && styles.pressed]}
-                          >
-                            <Text style={styles.liveIntentEditLinkText}>Cancel</Text>
-                          </Pressable>
-                        )}
-                      </View>
-
-                      {editingLiveIntent ? (
-                        <View style={styles.liveIntentEditForm}>
-                          <View style={styles.liveIntentEditField}>
-                            <Text style={styles.liveIntentEditLabel}>Looking for</Text>
-                            <TextInput
-                              value={draftWant}
-                              onChangeText={setDraftWant}
-                              placeholder="e.g. Profitable AI SaaS founder, active shipper"
-                              placeholderTextColor={Colors.inkTertiary}
-                              style={styles.liveIntentEditInput}
-                            />
-                          </View>
-                          <View style={styles.liveIntentEditField}>
-                            <Text style={styles.liveIntentEditLabel}>Avoiding</Text>
-                            <TextInput
-                              value={draftAvoid}
-                              onChangeText={setDraftAvoid}
-                              placeholder="e.g. Recruiters, agencies, cold pitches"
-                              placeholderTextColor={Colors.inkTertiary}
-                              style={styles.liveIntentEditInput}
-                            />
-                          </View>
-                          <View style={styles.liveIntentEditField}>
-                            <Text style={styles.liveIntentEditLabel}>Approach</Text>
-                            <TextInput
-                              value={draftApproach}
-                              onChangeText={setDraftApproach}
-                              placeholder="e.g. 12-min peer check via warm path"
-                              placeholderTextColor={Colors.inkTertiary}
-                              style={styles.liveIntentEditInput}
-                            />
-                          </View>
-                          <Pressable
-                            onPress={handleSaveLiveIntentEdit}
-                            style={({ pressed }) => [styles.liveIntentSaveBtn, pressed && styles.pressed]}
-                          >
-                            <Check color={Colors.ctaInk} size={13} strokeWidth={2.5} />
-                            <Text style={styles.liveIntentSaveBtnText}>Apply &amp; re-rank</Text>
-                          </Pressable>
-                        </View>
-                      ) : (
-                        <Pressable
-                          onPress={handleStartLiveIntentEdit}
-                          style={({ pressed }) => [styles.intentSpecBox, pressed && styles.pressed]}
-                        >
-                          <View style={styles.goalLineRow}>
-                            <Text style={styles.goalLineLabel}>Looking for</Text>
-                            <Text style={styles.goalLineValue}>
-                              {intentCriteria.want || activePromptLabel}
-                            </Text>
-                          </View>
-                          <View style={styles.intentSpecDivider} />
-                          <View style={styles.goalLineRow}>
-                            <Text style={styles.goalLineLabel}>Avoiding</Text>
-                            <Text style={styles.goalLineValue}>{intentCriteria.avoid}</Text>
-                          </View>
-                          <View style={styles.intentSpecDivider} />
-                          <View style={styles.goalLineRow}>
-                            <Text style={styles.goalLineLabel}>Approach</Text>
-                            <View style={styles.intentApproachCol}>
-                              <Text style={styles.goalLineValue}>{intentCriteria.approach}</Text>
-                              {acceptedIntervention ? (
-                                <View style={styles.intentAppliedInlineBadge}>
-                                  <Check color={Colors.signalLive} size={10} strokeWidth={2.7} />
-                                  <Text style={styles.intentAppliedInlineText}>
-                                    Active · {acceptedIntervention.categoryLabel}
-                                  </Text>
-                                </View>
-                              ) : null}
-                            </View>
-                          </View>
-                        </Pressable>
-                      )}
-
-                      {/* Single Inline Breakthrough Suggestion */}
-                      {currentIntervention ? (
-                        <View style={styles.liveIntentTipCard}>
-                          <View style={styles.interventionHeader}>
-                            <View style={styles.liveIntentTipBadge}>
-                              <View style={styles.liveIntentTipDot} />
-                              <Text style={styles.liveIntentTipBadgeText}>
-                                Tip · {currentIntervention.categoryLabel}
-                              </Text>
-                            </View>
-                            {acceptedIntervention?.id === currentIntervention.id ? (
-                              <View style={styles.emeraldCuePill}>
-                                <Check color={Colors.signalLive} size={10.5} strokeWidth={2.5} />
-                                <Text style={styles.emeraldCueText}>Applied</Text>
-                              </View>
-                            ) : null}
-                          </View>
-
-                          <Text style={styles.tipSentenceText}>
-                            {currentIntervention.whereToMove}
-                          </Text>
-                          <Text style={styles.tipTradeoffText}>
-                            Trade-off: {currentIntervention.cost}
-                          </Text>
-
-                          <View style={styles.calibrationBtnRow}>
-                            <Pressable
-                              onPress={() => handleInterventionAction('accept')}
-                              style={({ pressed }) => [
-                                styles.calBtn,
-                                acceptedIntervention?.id === currentIntervention.id &&
-                                  styles.calBtnAccepted,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <Check
-                                color={
-                                  acceptedIntervention?.id === currentIntervention.id
-                                    ? Colors.signalLive
-                                    : Colors.inkPrimary
-                                }
-                                size={12.5}
-                                strokeWidth={2.3}
-                              />
-                              <Text
-                                style={[
-                                  styles.calBtnText,
-                                  acceptedIntervention?.id === currentIntervention.id &&
-                                    styles.calBtnTextAccepted,
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {acceptedIntervention?.id === currentIntervention.id
-                                  ? 'Applied'
-                                  : 'Apply & re-rank'}
-                              </Text>
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() => handleInterventionAction('reject')}
-                              style={({ pressed }) => [styles.calBtnCompact, pressed && styles.pressed]}
-                            >
-                              <Text style={styles.calBtnText}>Skip</Text>
-                            </Pressable>
-
-                            <Pressable
-                              onPress={() => handleInterventionAction('different_angle')}
-                              style={({ pressed }) => [styles.calBtn, pressed && styles.pressed]}
-                            >
-                              <RefreshCw color={Colors.inkSecondary} size={11.5} strokeWidth={2} />
-                              <Text style={styles.calBtnText} numberOfLines={1}>
-                                Another idea
-                              </Text>
-                            </Pressable>
-                          </View>
-                        </View>
-                      ) : loadingInterventions ? (
-                        <View style={styles.liveIntentLoadingRow}>
-                          <ActivityIndicator size="small" color={Colors.inkSecondary} />
-                          <Text style={styles.loungeChatLoadingText}>
-                            {twinName} is preparing a suggestion…
-                          </Text>
-                        </View>
-                      ) : null}
+                  {calibrationToast ? (
+                    <View style={styles.liveIntentToastRow}>
+                      <Check color={Colors.signalLive} size={11.5} strokeWidth={2.6} />
+                      <Text style={styles.liveIntentToastText}>{calibrationToast}</Text>
                     </View>
                   ) : null}
                 </View>
@@ -3256,55 +3259,13 @@ export default function BroadcastScreen() {
                   </View>
                 ) : null}
 
-                {/* Quiet Provenance Row (shown cleanly once scan finishes) */}
-                {!huntScanActive ? (
-                  <View style={styles.provenanceRow}>
-                    <View style={styles.provenanceLeft}>
-                      <Animated.View
-                        style={[
-                          styles.provenanceDot,
-                          (hunting || batchPreMatching) && styles.provenanceDotLive,
-                          { opacity: pulseAnim },
-                        ]}
-                      />
-                      <Text style={styles.provenanceText} numberOfLines={1}>
-                        {hunting
-                          ? `${twinName} finding your top 3…`
-                          : searchedNonZeroPlatforms.length > 0
-                            ? `Searched ${searchedNonZeroPlatforms.map(p => p.label).join(' · ')}`
-                            : 'Searched open web'}
-                      </Text>
-                    </View>
-
-                    {!hunting && visibleResults.length > 0 && unscreenedResults.length > 0 ? (
-                      <Pressable
-                        onPress={handleAutoPreScreenTop4}
-                        disabled={batchPreMatching}
-                        style={({ pressed }) => [
-                          styles.preScreenLink,
-                          batchPreMatching && styles.btnDisabled,
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        {batchPreMatching ? (
-                          <ActivityIndicator size="small" color={Colors.signalLive} />
-                        ) : (
-                          <Sparkles color={Colors.signalLive} size={12.5} strokeWidth={2.1} />
-                        )}
-                        <Text style={styles.preScreenLinkText}>
-                          {batchPreMatching && batchProgress
-                            ? `Previewing ${batchProgress.done}/${batchProgress.total}…`
-                            : 'Preview more'}
-                        </Text>
-                      </Pressable>
-                    ) : batchPreMatching && batchProgress ? (
-                      <View style={styles.preScreenLink}>
-                        <ActivityIndicator size="small" color={Colors.signalLive} />
-                        <Text style={styles.preScreenLinkText}>
-                          Previewing {batchProgress.done}/${batchProgress.total}…
-                        </Text>
-                      </View>
-                    ) : null}
+                {/* Compact Batch Preview Progress (only shown if previewing extra candidates) */}
+                {!huntScanActive && batchPreMatching && batchProgress ? (
+                  <View style={styles.compactProgressRow}>
+                    <ActivityIndicator size="small" color={Colors.signalLive} />
+                    <Text style={styles.preScreenLinkText}>
+                      Previewing Top {batchProgress.total} ({batchProgress.done}/{batchProgress.total})…
+                    </Text>
                   </View>
                 ) : null}
 
@@ -3510,16 +3471,73 @@ export default function BroadcastScreen() {
                         </ScrollView>
                       ) : null}
 
-                      {/* 1 Clean Plain-English Line: Why {firstName} */}
-                      <View style={styles.whyPersonBox}>
-                        <Text style={styles.whyPersonText}>
-                          <Text style={styles.whyPersonLead}>Why {loungeFirst}: </Text>
-                          {activeLoungeCandidate.role} at {activeLoungeCandidate.organization} ·{' '}
-                          {warmPlatformSignal(activeLoungeCandidate)}
-                        </Text>
+                      {/* Compact Unified Person + Match Score + 4 Mini-Metrics Header */}
+                      <View style={styles.compactPersonScoreBox}>
+                        <View style={styles.compactPersonRow}>
+                          <View style={styles.compactAvatar38}>
+                            {activeLoungeCandidate.avatarUrl ? (
+                              <Image
+                                source={{ uri: activeLoungeCandidate.avatarUrl }}
+                                style={styles.avatarImage}
+                                resizeMode="cover"
+                              />
+                            ) : (
+                              <Text style={styles.compactAvatarInitials}>
+                                {activeLoungeCandidate.initials}
+                              </Text>
+                            )}
+                          </View>
+
+                          <View style={styles.compactPersonMeta}>
+                            <Text style={styles.compactPersonName} numberOfLines={1}>
+                              {activeLoungeCandidate.name}
+                            </Text>
+                            <Text style={styles.compactPersonRole} numberOfLines={1}>
+                              {activeLoungeCandidate.role} · {activeLoungeCandidate.organization}
+                            </Text>
+                          </View>
+
+                          {scoreBreakdown ? (
+                            <View style={styles.compactScoreBadge}>
+                              <Text style={styles.compactScoreNum}>
+                                {scoreBreakdown.overall}%
+                              </Text>
+                              <Text style={styles.compactScoreLabel}>
+                                {scoreBreakdown.verdictLabel.replace(' Match', '')}
+                              </Text>
+                            </View>
+                          ) : (
+                            <View style={styles.compactScoreBadge}>
+                              <Text style={styles.compactScoreNum}>
+                                {Math.round(activeLoungeCandidate.matchPct || 84)}%
+                              </Text>
+                              <Text style={styles.compactScoreLabel}>Match</Text>
+                            </View>
+                          )}
+                        </View>
+
+                        {scoreBreakdown ? (
+                          <View style={styles.compactMiniDimsRow}>
+                            {scoreBreakdown.items.map(dim => (
+                              <View key={dim.id} style={styles.compactMiniDimPill}>
+                                <Text style={styles.compactMiniDimLabel} numberOfLines={1}>
+                                  {dim.label.replace(' Fit', '')}
+                                </Text>
+                                <Text
+                                  style={[
+                                    styles.compactMiniDimVal,
+                                    dim.value >= 84 && styles.compactMiniDimValStrong,
+                                  ]}
+                                >
+                                  {dim.value}
+                                </Text>
+                              </View>
+                            ))}
+                          </View>
+                        ) : null}
                       </View>
 
-                      {/* Simple Segmented Toggle: Twin Lounge (Default Left) | Ways to reach out (Right) */}
+                      {/* Compact Segmented Toggle: Twin Lounge | Ways to reach out */}
                       <View style={styles.modeSegmentWrap}>
                         <Pressable
                           onPress={() => setLoungeDetailTab('rehearsal')}
@@ -3535,7 +3553,7 @@ export default function BroadcastScreen() {
                               loungeDetailTab === 'rehearsal' && styles.modeSegmentTextActive,
                             ]}
                           >
-                            Twin Lounge
+                            Twin Lounge · 4 rounds
                           </Text>
                         </Pressable>
 
@@ -3558,7 +3576,7 @@ export default function BroadcastScreen() {
                         </Pressable>
                       </View>
 
-                      {/* TAB 1 (DEFAULT): TWIN LOUNGE — 100-PT SCORE + 4-ROUND CHAT + KEY TAKEAWAY */}
+                      {/* TAB 1 (DEFAULT): TWIN LOUNGE — CRISP 4-ROUND CHAT (<=18 WORDS EACH) */}
                       {loungeDetailTab === 'rehearsal' ? (
                         <View style={styles.loungeChatSection}>
                           {loungeLoading && !loungePm?.ok ? (
@@ -3569,86 +3587,33 @@ export default function BroadcastScreen() {
                               </Text>
                             </View>
                           ) : loungePm?.ok ? (
-                            <>
-                              {/* Consumer 100-Point Score Card + 4 Sleek Dimension Bars */}
-                              {scoreBreakdown ? (
-                                <View style={styles.scoreCard}>
-                                  <View style={styles.scoreCardHeader}>
-                                    <View style={styles.scoreHeadlineRow}>
-                                      <Text style={styles.scorePrimaryNum}>
-                                        {scoreBreakdown.overall}
+                            <View style={styles.loungeBubblesList}>
+                              {loungePm.turns.slice(0, 4).map(turn => {
+                                const isMine = turn.speaker === 'my_twin';
+                                return (
+                                  <View
+                                    key={`${activeLoungeCandidate.key}_lounge_r${turn.round}`}
+                                    style={[
+                                      styles.loungeBubble,
+                                      isMine ? styles.loungeBubbleMine : styles.loungeBubblePeer,
+                                    ]}
+                                  >
+                                    <View style={styles.loungeBubbleMetaRow}>
+                                      <Text
+                                        style={[
+                                          styles.loungeBubbleSpeaker,
+                                          !isMine && styles.loungeBubbleSpeakerPeer,
+                                        ]}
+                                      >
+                                        {isMine ? twinName : `${loungeFirst}'s Twin`}
                                       </Text>
-                                      <Text style={styles.scoreOutOf}>/ 100</Text>
-                                      <View style={styles.scoreVerdictPill}>
-                                        <Text style={styles.scoreVerdictText}>
-                                          {scoreBreakdown.verdictLabel}
-                                        </Text>
-                                      </View>
+                                      <Text style={styles.loungeRoundTag}>R{turn.round}</Text>
                                     </View>
-                                    <Text style={styles.scoreSubCaption}>4-round twin score</Text>
+                                    <Text style={styles.loungeBubbleText}>{turn.text}</Text>
                                   </View>
-
-                                  <View style={styles.scoreBarsStack}>
-                                    {scoreBreakdown.items.map(dim => (
-                                      <View key={dim.id} style={styles.scoreBarRow}>
-                                        <Text style={styles.scoreBarLabel}>{dim.label}</Text>
-                                        <View style={styles.scoreBarTrack}>
-                                          <View
-                                            style={[
-                                              styles.scoreBarFill,
-                                              dim.value >= 84 && styles.scoreBarFillStrong,
-                                              { width: `${dim.value}%` },
-                                            ]}
-                                          />
-                                        </View>
-                                        <Text style={styles.scoreBarValue}>{dim.value}</Text>
-                                      </View>
-                                    ))}
-                                  </View>
-                                </View>
-                              ) : null}
-
-                              {/* 4-Round Twin-to-Twin Deep Chat Bubbles */}
-                              <View style={styles.loungeBubblesList}>
-                                {loungePm.turns.slice(0, 4).map(turn => {
-                                  const isMine = turn.speaker === 'my_twin';
-                                  return (
-                                    <View
-                                      key={`${activeLoungeCandidate.key}_lounge_r${turn.round}`}
-                                      style={[
-                                        styles.loungeBubble,
-                                        isMine ? styles.loungeBubbleMine : styles.loungeBubblePeer,
-                                      ]}
-                                    >
-                                      <View style={styles.loungeBubbleMetaRow}>
-                                        <Text
-                                          style={[
-                                            styles.loungeBubbleSpeaker,
-                                            !isMine && styles.loungeBubbleSpeakerPeer,
-                                          ]}
-                                        >
-                                          {isMine ? twinName : `${loungeFirst}'s Twin`}
-                                        </Text>
-                                        <Text style={styles.loungeRoundTag}>
-                                          Round {turn.round}
-                                        </Text>
-                                      </View>
-                                      <Text style={styles.loungeBubbleText}>{turn.text}</Text>
-                                    </View>
-                                  );
-                                })}
-                              </View>
-
-                              {/* Bottom 1-Sentence Key Takeaway Consensus */}
-                              {loungePm.synergySummary ? (
-                                <View style={styles.previewTakeawayBox}>
-                                  <Text style={styles.keyTakeawayLabel}>Key takeaway</Text>
-                                  <Text style={styles.whyMeetBody}>
-                                    {loungePm.synergySummary}
-                                  </Text>
-                                </View>
-                              ) : null}
-                            </>
+                                );
+                              })}
+                            </View>
                           ) : (
                             <Pressable
                               onPress={() => handleRunSinglePreChat(activeLoungeCandidate, false)}
@@ -3665,7 +3630,7 @@ export default function BroadcastScreen() {
                           )}
                         </View>
                       ) : (
-                        /* TAB 2: WAYS TO REACH OUT */
+                        /* TAB 2: WAYS TO REACH OUT (Concise, no verbose Trade-off paragraphs) */
                         <View style={styles.playbooksSection}>
                           {loadingPlaybookKey === activeLoungeCandidate.key &&
                           sortedActivePlaybooks.length === 0 ? (
@@ -3698,13 +3663,8 @@ export default function BroadcastScreen() {
                                     <Text style={styles.playbookTitle}>{pb.title}</Text>
 
                                     <Text style={styles.playbookMetaLine} numberOfLines={2}>
-                                      {pb.angle || pb.downside}
+                                      {pb.angle}
                                     </Text>
-                                    {pb.angle && pb.downside ? (
-                                      <Text style={styles.approachTradeoffLine} numberOfLines={2}>
-                                        Trade-off: {pb.downside}
-                                      </Text>
-                                    ) : null}
 
                                     {/* Copyable Draft first message */}
                                     <View style={styles.skeletonBox}>
@@ -3897,7 +3857,7 @@ export default function BroadcastScreen() {
                                   <ActivityIndicator size="small" color={Colors.ctaInk} />
                                 ) : (
                                   <Text style={styles.optInPrimaryBtnText} numberOfLines={1}>
-                                    Want to meet
+                                    Want to meet →
                                   </Text>
                                 )}
                               </Pressable>
@@ -4296,16 +4256,59 @@ export default function BroadcastScreen() {
                                 </Pressable>
 
                                 {expanded ? (
-                                  <View style={styles.inlineDrawer}>
+                                  <View style={styles.inlineDrawerRow}>
                                     <Pressable
                                       onPress={() => handleBringToLounge(person)}
                                       style={({ pressed }) => [
-                                        styles.obsidianFullBtn,
+                                        styles.passBtn,
+                                        styles.flex1,
                                         pressed && styles.pressed,
                                       ]}
                                     >
-                                      <Text style={styles.obsidianFullBtnText}>View →</Text>
+                                      <Text style={styles.passBtnText}>Twin Lounge</Text>
                                     </Pressable>
+                                    {isChosen ? (
+                                      <Pressable
+                                        onPress={() =>
+                                          handleOpenDecisionCardPreview(
+                                            person,
+                                            preMatchesByKey[person.key],
+                                          )
+                                        }
+                                        style={({ pressed }) => [
+                                          styles.approveBtn,
+                                          pressed && styles.pressed,
+                                        ]}
+                                      >
+                                        <Text style={styles.approveBtnText}>
+                                          Decision card
+                                        </Text>
+                                      </Pressable>
+                                    ) : (
+                                      <Pressable
+                                        onPress={() =>
+                                          handleWantToMeet(
+                                            person,
+                                            preMatchesByKey[person.key],
+                                            false,
+                                          )
+                                        }
+                                        disabled={creatingLinkForKey === person.key}
+                                        style={({ pressed }) => [
+                                          styles.approveBtn,
+                                          creatingLinkForKey === person.key && styles.btnDisabled,
+                                          pressed && styles.pressed,
+                                        ]}
+                                      >
+                                        {creatingLinkForKey === person.key ? (
+                                          <ActivityIndicator size="small" color={Colors.ctaInk} />
+                                        ) : (
+                                          <Text style={styles.approveBtnText}>
+                                            Want to meet →
+                                          </Text>
+                                        )}
+                                      </Pressable>
+                                    )}
                                   </View>
                                 ) : null}
                               </View>
@@ -4992,12 +4995,18 @@ export default function BroadcastScreen() {
 
                             <Pressable
                               onPress={() => handleWantToMeet(candidate, preMatch, true)}
+                              disabled={creatingLinkForKey === candidate.key}
                               style={({ pressed }) => [
                                 styles.approveBtn,
+                                creatingLinkForKey === candidate.key && styles.btnDisabled,
                                 pressed && styles.pressed,
                               ]}
                             >
-                              <Text style={styles.approveBtnText}>Want to meet</Text>
+                              {creatingLinkForKey === candidate.key ? (
+                                <ActivityIndicator size="small" color={Colors.ctaInk} />
+                              ) : (
+                                <Text style={styles.approveBtnText}>Want to meet →</Text>
+                              )}
                             </Pressable>
                           </View>
                         </View>
@@ -5851,6 +5860,185 @@ export default function BroadcastScreen() {
             );
           })() : null}
         </Modal>
+        {/* =================================================================
+            MODAL 5 — CENTERED CONFIRMATION: PRIVATE MATCH SENT (STEP 2 · WAITING)
+           ================================================================= */}
+        <Modal
+          visible={Boolean(matchSentModalData)}
+          animationType="fade"
+          transparent
+          onRequestClose={() => setMatchSentModalData(null)}
+        >
+          {matchSentModalData ? (() => {
+            const { candidate: sentCand, link: sentLink, preMatch: sentPm } = matchSentModalData;
+            const sentFirst = sentCand.name.split(/\s+/)[0] || sentCand.name;
+            const isSentLinkCopied = copiedId === `sent_link_${sentLink.id}`;
+            const myInitials = inviterDisplayName.slice(0, 2).toUpperCase();
+
+            return (
+              <View style={styles.sentModalBackdrop}>
+                <Pressable
+                  style={styles.sentModalScrimTap}
+                  onPress={() => setMatchSentModalData(null)}
+                  accessibilityLabel="Dismiss confirmation modal"
+                />
+                <View style={styles.sentModalCard}>
+                  {/* Top Pill + Close Button */}
+                  <View style={styles.sentModalTopRow}>
+                    <View style={styles.sentModalStatusBadge}>
+                      <Check color={Colors.signalLive} size={11.5} strokeWidth={2.7} />
+                      <Text style={styles.sentModalStatusText}>
+                        Private Match Sent · Double Opt-In
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => setMatchSentModalData(null)}
+                      style={({ pressed }) => [styles.sentModalCloseBtn, pressed && styles.pressed]}
+                      accessibilityLabel="Close Private Match Sent dialog"
+                    >
+                      <X color={Colors.inkSecondary} size={15} strokeWidth={2.2} />
+                    </Pressable>
+                  </View>
+
+                  {/* Title */}
+                  <View style={styles.sentModalTitleBlock}>
+                    <Text style={styles.sentModalTitle}>
+                      Step 2 · Waiting on {sentFirst}
+                    </Text>
+                    <Text style={styles.sentModalSubtitle}>
+                      {sentCand.role} · {sentCand.organization}
+                    </Text>
+                  </View>
+
+                  {/* Two-Sided Avatar Connection Bridge */}
+                  <View style={styles.sentAvatarBridgeRow}>
+                    <View style={styles.sentAvatarCol}>
+                      <View style={styles.sentAvatarYou}>
+                        <Text style={styles.sentAvatarYouText}>{myInitials}</Text>
+                        <View style={styles.sentAvatarBadgeDone}>
+                          <Check color={Colors.ctaInk} size={9.5} strokeWidth={3} />
+                        </View>
+                      </View>
+                      <Text style={styles.sentAvatarCaption}>You said yes</Text>
+                    </View>
+
+                    <View style={styles.sentBridgeCenter}>
+                      <View style={styles.sentBridgeLine} />
+                      <View style={styles.sentBridgeLockCircle}>
+                        <Lock color={Colors.signalLive} size={12.5} strokeWidth={2.2} />
+                      </View>
+                      <View style={styles.sentBridgeLine} />
+                    </View>
+
+                    <View style={styles.sentAvatarCol}>
+                      <View style={styles.sentAvatarPeer}>
+                        {sentCand.avatarUrl ? (
+                          <Image
+                            source={{ uri: sentCand.avatarUrl }}
+                            style={styles.sentAvatarPeerImage}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <Text style={styles.sentAvatarPeerText}>{sentCand.initials}</Text>
+                        )}
+                        <View style={styles.sentAvatarBadgeWaiting}>
+                          <View style={styles.sentAvatarWaitingInnerDot} />
+                        </View>
+                      </View>
+                      <Text style={styles.sentAvatarCaption} numberOfLines={1}>
+                        {sentFirst} decides
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* 3-Step Visual Status Bar */}
+                  <View style={styles.sentStepsStrip}>
+                    <View style={[styles.sentStepPill, styles.sentStepPillDone]}>
+                      <Text style={styles.sentStepTextDone} numberOfLines={1}>
+                        ✓ 1. You said yes
+                      </Text>
+                    </View>
+                    <Text style={styles.sentStepArrow}>→</Text>
+                    <View style={[styles.sentStepPill, styles.sentStepPillWaiting]}>
+                      <Text style={styles.sentStepTextWaiting} numberOfLines={1}>
+                        ● 2. Waiting on {sentFirst}
+                      </Text>
+                    </View>
+                    <Text style={styles.sentStepArrow}>→</Text>
+                    <View style={styles.sentStepPill}>
+                      <Text style={styles.sentStepTextPending} numberOfLines={1}>
+                        3. Mutual CC Intro
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Privacy Guarantee Box */}
+                  <View style={styles.sentPrivacyBox}>
+                    <ShieldCheck color={Colors.signalLive} size={14} strokeWidth={2.1} />
+                    <Text style={styles.sentPrivacyText}>
+                      Blind double opt-in active — your email and contact details stay private
+                      until {sentFirst} also says yes.
+                    </Text>
+                  </View>
+
+                  {/* 3 Immediate Action Buttons */}
+                  <View style={styles.sentModalActions}>
+                    <Pressable
+                      onPress={() => {
+                        setMatchSentModalData(null);
+                        handleOpenDecisionCardPreview(sentCand, sentPm);
+                      }}
+                      style={({ pressed }) => [
+                        styles.previewDecisionCardBtn,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Sparkles color={Colors.ctaInk} size={13.5} strokeWidth={2.1} />
+                      <Text style={styles.previewDecisionCardBtnText} numberOfLines={1}>
+                        Preview {sentFirst}&apos;s decision card
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => markCopied(`sent_link_${sentLink.id}`, sentLink.url)}
+                      style={({ pressed }) => [
+                        styles.copyPrivateLinkBtn,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      {isSentLinkCopied ? (
+                        <Check color={Colors.signalLive} size={13} strokeWidth={2.5} />
+                      ) : (
+                        <Link2 color={Colors.inkPrimary} size={13} strokeWidth={2} />
+                      )}
+                      <Text
+                        style={[
+                          styles.copyPrivateLinkBtnText,
+                          isSentLinkCopied && styles.copyMiniBtnTextDone,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {isSentLinkCopied
+                          ? 'Copied private match link ✓'
+                          : 'Copy private match link'}
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => handleReviewNextMatchFromModal(sentCand.key)}
+                      style={({ pressed }) => [
+                        styles.sentReviewNextBtn,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={styles.sentReviewNextBtnText}>Review next match →</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </View>
+            );
+          })() : null}
+        </Modal>
       </SafeAreaView>
     </View>
   );
@@ -6328,10 +6516,10 @@ const styles = StyleSheet.create({
      STATE B — RESULTS (PRECISION TOP 3 + PLAYBOOKS + RECEPTION LINK)
      ================================================================= */
   resultsScrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 28,
-    gap: 13,
+    paddingHorizontal: 14,
+    paddingTop: 6,
+    paddingBottom: 24,
+    gap: 9,
   },
   userBubbleRow: {
     flexDirection: 'row',
@@ -6396,12 +6584,12 @@ const styles = StyleSheet.create({
 
   /* Hero Rehearsal & Playbook Card */
   loungeCard: {
-    padding: 15,
+    padding: 12,
     borderRadius: Radii.xl,
     backgroundColor: Colors.bgChassis,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
-    gap: 13,
+    gap: 9,
     ...Shadows.card,
   },
   loungeHeader: {
@@ -6653,7 +6841,7 @@ const styles = StyleSheet.create({
   },
   modeSegmentBtn: {
     flex: 1,
-    paddingVertical: 8,
+    paddingVertical: 6,
     borderRadius: Radii.pill,
     alignItems: 'center',
     justifyContent: 'center',
@@ -6854,49 +7042,49 @@ const styles = StyleSheet.create({
     color: Colors.inkPrimary,
   },
 
-  /* 4-Round Rehearsal Bubbles */
+  /* 4-Round Rehearsal Bubbles — Compact & Glanceable */
   loungeChatSection: {
-    gap: 10,
+    gap: 6,
   },
   loungeChatLoading: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 9,
-    paddingVertical: 18,
-    paddingHorizontal: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 12,
     borderRadius: Radii.md,
     backgroundColor: Colors.bgScreen,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
   },
   loungeChatLoadingText: {
-    fontSize: 12.5,
+    fontSize: 12,
     color: Colors.inkSecondary,
     flexShrink: 1,
   },
   loungeBubblesList: {
-    gap: 7,
+    gap: 5,
   },
   loungeBubble: {
-    paddingHorizontal: 12,
-    paddingVertical: 9.5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     borderRadius: Radii.md,
     borderWidth: 1,
-    gap: 3,
+    gap: 2,
   },
   loungeBubbleMine: {
     backgroundColor: Colors.bgScreen,
     borderColor: Colors.borderSubtle,
-    marginRight: 14,
+    marginRight: 10,
   },
   loungeBubblePeer: {
     backgroundColor: Colors.bgChassis,
     borderColor: Colors.signalLiveBorder,
-    marginLeft: 14,
+    marginLeft: 10,
   },
   loungeBubbleSpeaker: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '700',
     color: Colors.inkTertiary,
   },
@@ -6904,8 +7092,8 @@ const styles = StyleSheet.create({
     color: Colors.signalLive,
   },
   loungeBubbleText: {
-    fontSize: 12.5,
-    lineHeight: 18,
+    fontSize: 12,
+    lineHeight: 16.5,
     color: Colors.inkPrimary,
   },
   scorecardBox: {
@@ -8539,11 +8727,11 @@ const styles = StyleSheet.create({
      3-STEP DOUBLE OPT-IN & WARM INTRO TOOLKIT
      ================================================================= */
   doubleOptInBox: {
-    marginTop: 4,
-    paddingTop: 14,
+    marginTop: 2,
+    paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: Colors.borderSubtle,
-    gap: 12,
+    gap: 8,
   },
   optInStepperRow: {
     flexDirection: 'row',
@@ -9814,5 +10002,582 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingVertical: 6,
+  },
+
+  /* =================================================================
+     HAPPENSTANCE-STYLE AI LIVE FILTER CHIPS BAR
+     ================================================================= */
+  filterBarShell: {
+    backgroundColor: Colors.bgChassis,
+    borderRadius: Radii.lg,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    gap: 8,
+    ...Shadows.buttonLight,
+  },
+  filterTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  funnelBadge: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minWidth: 0,
+  },
+  funnelLiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Colors.signalLive,
+    flexShrink: 0,
+  },
+  funnelText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+    letterSpacing: -0.15,
+  },
+  funnelTrialTag: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: Colors.signalLive,
+  },
+  filterTopActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  addFilterPillBtn: {
+    paddingHorizontal: 8.5,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.surfaceActive,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  addFilterPillBtnActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+  },
+  addFilterPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  addFilterPillTextActive: {
+    color: Colors.ctaInk,
+  },
+  filterChipsScroll: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 1,
+  },
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4.5,
+    paddingLeft: 9,
+    paddingRight: 6,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  filterChipExclude: {
+    backgroundColor: Colors.signalDangerBg,
+    borderColor: Colors.signalDangerBorder,
+  },
+  filterChipApproach: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  filterChipPrefix: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: Colors.inkSecondary,
+  },
+  filterChipPrefixExclude: {
+    color: Colors.signalDanger,
+  },
+  filterChipPrefixApproach: {
+    color: Colors.signalLive,
+  },
+  filterChipText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+    maxWidth: 132,
+  },
+  filterChipTextExclude: {
+    color: Colors.signalDanger,
+  },
+  filterChipTextApproach: {
+    color: Colors.signalLive,
+  },
+  filterChipRemoveBtn: {
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterChipSuggested: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 9.5,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalAmberBg,
+    borderWidth: 1,
+    borderColor: Colors.signalAmberBorder,
+    borderStyle: 'dashed',
+  },
+  filterChipSuggestedText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.signalAmber,
+  },
+  addFilterInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingTop: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Colors.borderSubtle,
+  },
+  addFilterModeToggle: {
+    paddingHorizontal: 8,
+    paddingVertical: 6.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.surfaceActive,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  addFilterModeToggleExclude: {
+    backgroundColor: Colors.signalDangerBg,
+    borderColor: Colors.signalDangerBorder,
+  },
+  addFilterModeToggleText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  addFilterModeToggleTextExclude: {
+    color: Colors.signalDanger,
+  },
+  addFilterInlineInput: {
+    flex: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    fontSize: 12.5,
+    color: Colors.inkPrimary,
+  },
+  addFilterConfirmBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+  },
+  addFilterConfirmText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  compactProgressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 2,
+  },
+
+  /* =================================================================
+     COMPACT PERSON + SCORE + MINI-DIMS STRIP (TWIN LOUNGE HEADER)
+     ================================================================= */
+  compactPersonScoreBox: {
+    paddingHorizontal: 10,
+    paddingVertical: 8.5,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 7,
+  },
+  compactPersonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  compactAvatar38: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: Colors.surfaceActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  compactAvatarInitials: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  compactPersonMeta: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
+  },
+  compactPersonName: {
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    color: Colors.inkPrimary,
+  },
+  compactPersonRole: {
+    fontSize: 11.5,
+    color: Colors.inkSecondary,
+  },
+  compactScoreBadge: {
+    alignItems: 'flex-end',
+    paddingHorizontal: 8.5,
+    paddingVertical: 4,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  compactScoreNum: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: Colors.signalLive,
+    fontVariant: ['tabular-nums'],
+    lineHeight: 16,
+  },
+  compactScoreLabel: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: Colors.signalLive,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  compactMiniDimsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  compactMiniDimPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 7,
+    paddingVertical: 3.5,
+    borderRadius: Radii.xs,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  compactMiniDimLabel: {
+    fontSize: 10,
+    fontWeight: '500',
+    color: Colors.inkTertiary,
+  },
+  compactMiniDimVal: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  compactMiniDimValStrong: {
+    color: Colors.signalLive,
+  },
+  inlineDrawerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 15,
+    paddingBottom: 14,
+    paddingTop: 2,
+  },
+
+  /* =================================================================
+     MODAL 5 — CENTERED CONFIRMATION: PRIVATE MATCH SENT (STEP 2)
+     ================================================================= */
+  sentModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(24, 23, 21, 0.48)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 18,
+  },
+  sentModalScrimTap: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  sentModalCard: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: Colors.bgChassis,
+    borderRadius: Radii.xl,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    padding: 18,
+    gap: 13,
+    ...Shadows.composer,
+  },
+  sentModalTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  sentModalStatusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9.5,
+    paddingVertical: 4.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  sentModalStatusText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  sentModalCloseBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sentModalTitleBlock: {
+    alignItems: 'center',
+    gap: 2,
+  },
+  sentModalTitle: {
+    fontSize: 19,
+    fontWeight: '700',
+    letterSpacing: -0.45,
+    color: Colors.inkPrimary,
+    textAlign: 'center',
+  },
+  sentModalSubtitle: {
+    fontSize: 12.5,
+    color: Colors.inkSecondary,
+    textAlign: 'center',
+  },
+  sentAvatarBridgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  sentAvatarCol: {
+    alignItems: 'center',
+    gap: 5,
+    width: 82,
+  },
+  sentAvatarYou: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: Colors.ctaBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  sentAvatarYouText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  sentAvatarPeer: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: Colors.surfaceActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+    borderWidth: 1.5,
+    borderColor: Colors.signalAmberBorder,
+  },
+  sentAvatarPeerText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  sentAvatarPeerImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 23,
+  },
+  sentAvatarBadgeDone: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    backgroundColor: Colors.signalLive,
+    borderWidth: 2,
+    borderColor: Colors.bgChassis,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sentAvatarBadgeWaiting: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    backgroundColor: Colors.signalAmberBg,
+    borderWidth: 2,
+    borderColor: Colors.bgChassis,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sentAvatarWaitingInnerDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: Colors.signalAmber,
+  },
+  sentAvatarCaption: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+    textAlign: 'center',
+  },
+  sentBridgeCenter: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    marginBottom: 16,
+  },
+  sentBridgeLine: {
+    flex: 1,
+    height: 1.5,
+    backgroundColor: Colors.signalLiveBorder,
+  },
+  sentBridgeLockCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginHorizontal: 4,
+  },
+  sentStepsStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 3,
+  },
+  sentStepPill: {
+    flex: 1,
+    paddingHorizontal: 5,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sentStepPillDone: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  sentStepPillWaiting: {
+    backgroundColor: Colors.signalAmberBg,
+    borderColor: Colors.signalAmberBorder,
+  },
+  sentStepTextDone: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  sentStepTextWaiting: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: Colors.signalAmber,
+  },
+  sentStepTextPending: {
+    fontSize: 9.5,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+  },
+  sentStepArrow: {
+    fontSize: 9.5,
+    color: Colors.inkMuted,
+  },
+  sentPrivacyBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  sentPrivacyText: {
+    flex: 1,
+    fontSize: 11.5,
+    lineHeight: 16.5,
+    color: Colors.inkSecondary,
+  },
+  sentModalActions: {
+    gap: 7.5,
+  },
+  sentReviewNextBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.surfaceActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sentReviewNextBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
   },
 });
