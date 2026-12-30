@@ -102,9 +102,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 
 type ScreenViewMode = 'home' | 'results' | 'ledger' | 'intros';
 type IntrosSubTab = 'waiting' | 'connected';
-type LoungeDetailTab = 'rehearsal' | 'playbooks';
 type ExpertTierFilter = 'all' | 'legend' | 'titan' | 'github_agent';
-type FlowStepStage = 'lounge' | 'optin' | 'mutual';
 
 const CUSTOM_TWIN_MEMORIES_KEY = '@lokachat/twin-custom-memories-v1';
 
@@ -120,13 +118,29 @@ const HUNT_SCAN_CHANNELS: Array<{ id: string; label: string; detail: string }> =
   },
 ];
 
-function resolveScoreBreakdown(preMatch?: TwinPreMatchResult): {
+function resolveScoreBreakdown(
+  preMatch?: TwinPreMatchResult,
+  fallbackOverall?: number,
+): {
   overall: number;
   verdictLabel: string;
   items: Array<{ id: string; label: string; value: number }>;
 } | null {
-  if (!preMatch?.ok) return null;
   const clamp = (v: number) => Math.max(1, Math.min(100, Math.round(v)));
+  if (!preMatch?.ok) {
+    if (typeof fallbackOverall !== 'number') return null;
+    const overall = clamp(fallbackOverall);
+    return {
+      overall,
+      verdictLabel: overall >= 84 ? 'Strong Match' : overall < 65 ? 'Low Match' : 'Good Match',
+      items: [
+        { id: 'domain', label: 'Domain Fit', value: clamp(overall + 2) },
+        { id: 'stage', label: 'Stage Fit', value: clamp(overall - 1) },
+        { id: 'timing', label: 'Timing', value: clamp(overall - 3) },
+        { id: 'warmPath', label: 'Warm Path', value: clamp(overall + 1) },
+      ],
+    };
+  }
   const overall = clamp(preMatch.mutualFitScore || 82);
   const ext = preMatch as unknown as {
     scoreBreakdown?: {
@@ -198,12 +212,11 @@ function deriveLiveFilterChips(rawInput?: string): {
     const active: LiveFilterChip[] = [
       { id: 'c_role', label: /cto/.test(q) ? 'Founding CTO' : 'Systems Engineer', kind: 'include', tokens: 'founding cto engineer architect builder' },
       { id: 'c_domain', label: /voice|webrtc/.test(q) ? 'Voice AI' : 'AI Infra', kind: 'include', tokens: /voice|webrtc/.test(q) ? 'voice ai webrtc realtime audio' : 'ai infra distributed systems developer' },
-      { id: 'c_ship', label: 'Hands-on shipper', kind: 'include', tokens: 'shipping building github open source systems' },
       { id: 'c_ex', label: 'No agencies', kind: 'exclude', tokens: 'agency recruiter staffing consulting' },
     ];
     const suggested: LiveFilterChip[] = [
       { id: 's_oss', label: 'Open-source', kind: 'include', tokens: 'github open source repos code' },
-      { id: 's_li', label: 'LinkedIn warm', kind: 'approach', tokens: 'linkedin warm peer mutual bridge' },
+      { id: 's_ship', label: 'Hands-on shipper', kind: 'include', tokens: 'shipping building github open source systems' },
     ];
     return { active, suggested };
   }
@@ -212,12 +225,11 @@ function deriveLiveFilterChips(rawInput?: string): {
     const active: LiveFilterChip[] = [
       { id: 'c_inv', label: 'Seed investor', kind: 'include', tokens: 'seed investor angel vc partner fund' },
       { id: 'c_dom', label: /infra|dev/.test(q) ? 'AI infra' : 'AI thesis', kind: 'include', tokens: 'ai infrastructure developer tools saas' },
-      { id: 'c_op', label: 'Former operator', kind: 'include', tokens: 'founder operator technical angel' },
       { id: 'c_ex', label: 'No late-stage', kind: 'exclude', tokens: 'growth late stage corporate recruiter' },
     ];
     const suggested: LiveFilterChip[] = [
+      { id: 's_op', label: 'Former operator', kind: 'include', tokens: 'founder operator technical angel' },
       { id: 's_x', label: 'Active on X', kind: 'approach', tokens: 'x twitter dm social warm' },
-      { id: 's_li', label: 'LinkedIn warm', kind: 'approach', tokens: 'linkedin warm peer mutual' },
     ];
     return { active, suggested };
   }
@@ -226,12 +238,11 @@ function deriveLiveFilterChips(rawInput?: string): {
     const active: LiveFilterChip[] = [
       { id: 'c_buy', label: 'Enterprise buyer', kind: 'include', tokens: 'enterprise buyer vp head director chief' },
       { id: 'c_ai', label: 'AI workflow', kind: 'include', tokens: 'ai workflow saas fintech engineering' },
-      { id: 'c_dp', label: 'Design partner', kind: 'include', tokens: 'design partner pilot leader' },
       { id: 'c_ex', label: 'No recruiters', kind: 'exclude', tokens: 'recruiter agency intern staffing' },
     ];
     const suggested: LiveFilterChip[] = [
+      { id: 's_dp', label: 'Design partner', kind: 'include', tokens: 'design partner pilot leader' },
       { id: 's_li', label: 'LinkedIn warm', kind: 'approach', tokens: 'linkedin warm peer mutual' },
-      { id: 's_ship', label: 'Recent launcher', kind: 'approach', tokens: 'recent shipping launch active' },
     ];
     return { active, suggested };
   }
@@ -239,13 +250,12 @@ function deriveLiveFilterChips(rawInput?: string): {
   if (/(saas|profitable|revenue|b2b|founder|ceo)/.test(q)) {
     const active: LiveFilterChip[] = [
       { id: 'c_saas', label: /saas/.test(q) ? 'AI SaaS' : 'AI Startup', kind: 'include', tokens: 'ai saas b2b startup software' },
-      { id: 'c_fdr', label: /profitable|revenue/.test(q) ? 'Profitable founder' : 'Founder / CEO', kind: 'include', tokens: 'profitable founder ceo revenue arr' },
-      { id: 'c_act', label: 'Active shipper', kind: 'include', tokens: 'shipping building launching active' },
+      { id: 'c_fdr', label: /profitable|revenue/.test(q) ? 'Profitable founder' : 'Founder CEO', kind: 'include', tokens: 'profitable founder ceo revenue arr' },
       { id: 'c_ex', label: 'No agencies', kind: 'exclude', tokens: 'agency recruiter staffing cold' },
     ];
     const suggested: LiveFilterChip[] = [
       { id: 's_oss', label: 'Open-source', kind: 'include', tokens: 'github open source builder' },
-      { id: 's_li', label: 'LinkedIn warm', kind: 'approach', tokens: 'linkedin warm peer mutual' },
+      { id: 's_act', label: 'Active shipper', kind: 'include', tokens: 'shipping building launching active' },
     ];
     return { active, suggested };
   }
@@ -545,7 +555,7 @@ export default function BroadcastScreen() {
   const [respondingDecision, setRespondingDecision] = useState<'accepted' | 'declined' | null>(null);
   const [highlightedMatchedKey, setHighlightedMatchedKey] = useState<string | null>(null);
   const [activeLoungeKey, setActiveLoungeKey] = useState<string | null>(null);
-  const [loungeDetailTab, setLoungeDetailTab] = useState<LoungeDetailTab>('rehearsal');
+  const [scoreDetailExpanded, setScoreDetailExpanded] = useState(false);
   const [fullPoolExpanded, setFullPoolExpanded] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const userSelectedLoungeRef = useRef(false);
@@ -1062,7 +1072,7 @@ export default function BroadcastScreen() {
       setPreMatchingKeys({});
       setExpandedCandidateKey(null);
       setActiveLoungeKey(null);
-      setLoungeDetailTab('rehearsal');
+      setScoreDetailExpanded(false);
       setFullPoolExpanded(false);
       setRequiresApiKeyPrompt(false);
       setPreMatchBannerError(null);
@@ -1270,23 +1280,23 @@ export default function BroadcastScreen() {
     [activeFilterChips, activeIntentText, flashCalibrationToast, focusTopAfterRerank],
   );
 
-  // Adopt a shimmering AI Suggestion Chip and immediately re-rank results
+  // Adopt a shimmering AI Suggestion Chip and immediately re-rank results (max 3 active chips)
   const handleAdoptSuggestedChip = useCallback(
     (chip: LiveFilterChip) => {
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       const nextActive = [
         ...activeFilterChips.filter(c => c.id !== chip.id),
         chip,
-      ];
+      ].slice(-3);
       setActiveFilterChips(nextActive);
       setSuggestedFilterChips(prev => prev.filter(s => s.id !== chip.id));
       focusTopAfterRerank(buildIntentCriteriaFromChips(nextActive, activeIntentText));
-      flashCalibrationToast(`Added "${chip.label}" · Re-ranked`, 1900);
+      flashCalibrationToast(`Added "${chip.label}" · Re-ranked`, 1800);
     },
     [activeFilterChips, activeIntentText, flashCalibrationToast, focusTopAfterRerank],
   );
 
-  // Add a custom 2–4 word filter chip via "+ Filter"
+  // Add a custom 2–3 word filter chip via "+" (max 3 active chips)
   const handleAddCustomFilterChip = useCallback(() => {
     const raw = newFilterDraft.trim();
     if (!raw) return;
@@ -1307,13 +1317,13 @@ export default function BroadcastScreen() {
       kind: isExclude ? 'exclude' : 'include',
       tokens: cleanedTokens.toLowerCase(),
     };
-    const nextActive = [...activeFilterChips, nextChip];
+    const nextActive = [...activeFilterChips, nextChip].slice(-3);
     setActiveFilterChips(nextActive);
     setNewFilterDraft('');
     setNewFilterIsExclude(false);
     setAddingFilterChip(false);
     focusTopAfterRerank(buildIntentCriteriaFromChips(nextActive, activeIntentText));
-    flashCalibrationToast(`Added "${displayLabel}" · Re-ranked`, 1900);
+    flashCalibrationToast(`Added "${displayLabel}" · Re-ranked`, 1800);
   }, [
     activeFilterChips,
     activeIntentText,
@@ -1553,6 +1563,7 @@ export default function BroadcastScreen() {
     (candidate: HuntedCandidate) => {
       userSelectedLoungeRef.current = true;
       setActiveLoungeKey(candidate.key);
+      setScoreDetailExpanded(false);
       scrollRef.current?.scrollTo({ y: 0, animated: true });
       if (!preMatchesByKey[candidate.key]?.ok && !preMatchingKeys[candidate.key]) {
         handleRunSinglePreChat(candidate, false);
@@ -1830,6 +1841,7 @@ export default function BroadcastScreen() {
         }));
       }
       setExpandedCandidateKey(prev => (prev === candidate.key ? null : prev));
+      setScoreDetailExpanded(false);
       const remaining = visibleResults.filter(c => c.key !== candidate.key);
       setActiveLoungeKey(prev => {
         if (prev !== candidate.key) return prev;
@@ -1955,6 +1967,7 @@ export default function BroadcastScreen() {
       if (nextPending) {
         userSelectedLoungeRef.current = true;
         setActiveLoungeKey(nextPending.key);
+        setScoreDetailExpanded(false);
         if (!preMatchesByKey[nextPending.key]?.ok && !preMatchingKeys[nextPending.key]) {
           handleRunSinglePreChat(nextPending, false);
         }
@@ -2558,102 +2571,6 @@ export default function BroadcastScreen() {
     }
   }, [rotateVaultKey, rotatingNostrKey]);
 
-  const resultsFlowStage = useMemo<FlowStepStage>(() => {
-    if (!activeLoungeCandidate || hunting || huntScanActive) return 'lounge';
-    const decision = getDecisionStatus(activeLoungeCandidate.key);
-    const linkAccepted = activeLoungeReceptionLink?.counterpartyDecision === 'accepted';
-    if (decision === 'connected' || linkAccepted) return 'mutual';
-    if (decision === 'approved') return 'optin';
-    return 'lounge';
-  }, [
-    activeLoungeCandidate,
-    activeLoungeReceptionLink?.counterpartyDecision,
-    getDecisionStatus,
-    huntScanActive,
-    hunting,
-  ]);
-
-  const renderFlowStepper = (stage: FlowStepStage) => {
-    const steps: Array<{
-      id: string;
-      label: string;
-      done: boolean;
-      active: boolean;
-      onPress?: () => void;
-    }> = [
-      {
-        id: 'ask',
-        label: '1. Ask',
-        done: true,
-        active: false,
-        onPress: handleReturnHome,
-      },
-      {
-        id: 'lounge',
-        label: '2. Twin Lounge',
-        done: stage === 'optin' || stage === 'mutual',
-        active: stage === 'lounge',
-      },
-      {
-        id: 'optin',
-        label: '3. Mutual Intro',
-        done: stage === 'mutual',
-        active: stage === 'optin',
-      },
-    ];
-
-    return (
-      <View style={styles.flowStepperShell}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.flowStepperContent}
-        >
-          {steps.map((step, idx) => {
-            const pillStyle = [
-              styles.flowStepPill,
-              step.done && styles.flowStepPillDone,
-              step.active && styles.flowStepPillActive,
-            ];
-            const textStyle = [
-              styles.flowStepText,
-              step.done && styles.flowStepTextDone,
-              step.active && styles.flowStepTextActive,
-            ];
-
-            const inner = (
-              <>
-                {step.done ? (
-                  <Check color={Colors.signalLive} size={10.5} strokeWidth={2.8} />
-                ) : null}
-                <Text style={textStyle} numberOfLines={1}>
-                  {step.label}
-                </Text>
-              </>
-            );
-
-            return (
-              <React.Fragment key={step.id}>
-                {idx > 0 ? <Text style={styles.flowStepArrow}>→</Text> : null}
-                {step.onPress ? (
-                  <Pressable
-                    onPress={step.onPress}
-                    style={({ pressed }) => [...pillStyle, pressed && styles.pressed]}
-                    accessibilityLabel={`Go to ${step.label}`}
-                  >
-                    {inner}
-                  </Pressable>
-                ) : (
-                  <View style={pillStyle}>{inner}</View>
-                )}
-              </React.Fragment>
-            );
-          })}
-        </ScrollView>
-      </View>
-    );
-  };
-
   const renderApiKeyPromptCard = (compact = false) => (
     <View style={[styles.apiPromptCard, compact && styles.apiPromptCardCompact]}>
       <View style={styles.apiPromptHeader}>
@@ -2816,10 +2733,9 @@ export default function BroadcastScreen() {
                 {/* Editorial Display Headline */}
                 <Text style={styles.homeHeadline}>Who do you want to meet?</Text>
 
-                {/* Calm Subtitle */}
+                {/* Ultra-Short Calm Subtitle */}
                 <Text style={styles.homeSubtitle}>
-                  {twinName} scouts the right people, previews fit privately in the Twin Lounge, and
-                  only introduces on mutual yes.
+                  {twinName} finds your top 3 and only introduces on mutual yes.
                 </Text>
 
                 {/* Pure White Rounded Pill Search Bar */}
@@ -2878,72 +2794,51 @@ export default function BroadcastScreen() {
                     );
                   })}
                 </View>
-
-                {/* Lightweight 1-Line 3-Step Flow Preview */}
-                <View style={styles.homeFlowPreviewPill}>
-                  <Text style={styles.homeFlowPreviewText} numberOfLines={1}>
-                    <Text style={styles.homeFlowPreviewCurrent}>1. Ask</Text>
-                    {' · 2. Twin Lounge · 3. Mutual Intro'}
-                  </Text>
-                </View>
               </View>
 
-              {/* Bottom 4 Studio Capabilities Pills + Subtle Privacy Footer */}
-              <View style={styles.homeBottomDock}>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.studioQuickBar}
+              {/* Minimal Borderless Single-Line Capabilities Bar */}
+              <View style={styles.homeMinimalFooter}>
+                <Pressable
+                  onPress={() => handleJoinVoiceRoom()}
+                  hitSlop={8}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                  accessibilityLabel="Open Voice Room"
                 >
-                  <Pressable
-                    onPress={() => handleJoinVoiceRoom()}
-                    style={({ pressed }) => [styles.studioCapPill, pressed && styles.pressed]}
-                    accessibilityLabel="Open Voice Room"
-                  >
-                    <Phone color={Colors.inkPrimary} size={12.5} strokeWidth={2} />
-                    <Text style={styles.studioCapPillText}>Voice Room</Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => setExpertsModalVisible(true)}
-                    style={({ pressed }) => [styles.studioCapPill, pressed && styles.pressed]}
-                    accessibilityLabel="Browse 46 Experts and AI Agents"
-                  >
-                    <Users color={Colors.inkPrimary} size={12.5} strokeWidth={2} />
-                    <Text style={styles.studioCapPillText}>46 Experts</Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => setMemoryModalVisible(true)}
-                    style={({ pressed }) => [styles.studioCapPill, pressed && styles.pressed]}
-                    accessibilityLabel="Open Twin Memory"
-                  >
-                    <Brain color={Colors.inkPrimary} size={12.5} strokeWidth={2} />
-                    <Text style={styles.studioCapPillText}>Twin Memory</Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => setNostrModalVisible(true)}
-                    style={({ pressed }) => [styles.studioCapPill, pressed && styles.pressed]}
-                    accessibilityLabel="Inspect Nostr E2E encryption"
-                  >
-                    <Lock color={Colors.signalLive} size={12.5} strokeWidth={2} />
-                    <Text style={styles.studioCapPillText}>Nostr E2E</Text>
-                  </Pressable>
-                </ScrollView>
-
-                <View style={styles.homeTrustFooter}>
-                  <ShieldCheck color={Colors.inkTertiary} size={13} strokeWidth={1.8} />
-                  <Text style={styles.homeTrustText}>
-                    Private prep · {twinName} never contacts anyone without your go-ahead
-                  </Text>
-                </View>
+                  <Text style={styles.homeMinimalLink}>Voice</Text>
+                </Pressable>
+                <Text style={styles.homeMinimalDot}>·</Text>
+                <Pressable
+                  onPress={() => setExpertsModalVisible(true)}
+                  hitSlop={8}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                  accessibilityLabel="Browse 46 Experts and AI Agents"
+                >
+                  <Text style={styles.homeMinimalLink}>46 Experts</Text>
+                </Pressable>
+                <Text style={styles.homeMinimalDot}>·</Text>
+                <Pressable
+                  onPress={() => setMemoryModalVisible(true)}
+                  hitSlop={8}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                  accessibilityLabel="Open Twin Memory"
+                >
+                  <Text style={styles.homeMinimalLink}>Memory</Text>
+                </Pressable>
+                <Text style={styles.homeMinimalDot}>·</Text>
+                <Pressable
+                  onPress={() => setNostrModalVisible(true)}
+                  hitSlop={8}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                  accessibilityLabel="Inspect Nostr E2E encryption"
+                >
+                  <Text style={styles.homeMinimalLink}>Private</Text>
+                </Pressable>
               </View>
             </ScrollView>
           ) : null}
 
           {/* =================================================================
-              RESULTS — SCANNER -> LIVE INTENT STRIP -> TWIN LOUNGE -> DOUBLE OPT-IN
+              RESULTS — FRAMELESS LIVE CHIPS -> MINIMAL HERO CARD -> DOUBLE OPT-IN
              ================================================================= */}
           {viewMode === 'results' ? (
             <View style={styles.flex1}>
@@ -2954,153 +2849,93 @@ export default function BroadcastScreen() {
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
               >
-                {/* Unified Top 3-Step Linear Progress Bar */}
-                {renderFlowStepper(resultsFlowStage)}
-
                 {/* =================================================================
-                    HAPPENSTANCE-STYLE AI LIVE FILTER CHIPS BAR (2–4 WORD CAPSULES)
+                    FRAMELESS SINGLE-ROW AI LIVE FILTER CHIPS (MAX 3 + 1 AI SUGGEST + "+")
                    ================================================================= */}
-                <View style={styles.filterBarShell}>
-                  {/* Top Row: Real-time Funnel Counter + Quick Filter / 5-Person Check */}
-                  <View style={styles.filterTopRow}>
-                    <View style={styles.funnelBadge}>
-                      <Animated.View
-                        style={[
-                          styles.funnelLiveDot,
-                          (hunting || huntScanActive || batchPreMatching) && {
-                            opacity: pulseAnim,
-                          },
-                        ]}
-                      />
-                      <Text style={styles.funnelText} numberOfLines={1}>
-                        ✦ {(swarmReport?.candidatesScanned || TOTAL_STANDALONE_FOUNDERS).toLocaleString()} →{' '}
-                        {hunting ? '…' : visibleResults.length} → Top{' '}
-                        {hunting ? '3' : Math.min(3, visibleResults.length)}
-                      </Text>
-                      {trialBatchLabel ? (
-                        <Text style={styles.funnelTrialTag}>· 5-check</Text>
-                      ) : null}
-                    </View>
-
-                    <View style={styles.filterTopActions}>
-                      <Pressable
-                        onPress={() => {
-                          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                          setAddingFilterChip(prev => !prev);
-                        }}
-                        style={({ pressed }) => [
-                          styles.addFilterPillBtn,
-                          addingFilterChip && styles.addFilterPillBtnActive,
-                          pressed && styles.pressed,
-                        ]}
-                        accessibilityLabel="Add live filter chip"
-                      >
-                        <Text
-                          style={[
-                            styles.addFilterPillText,
-                            addingFilterChip && styles.addFilterPillTextActive,
-                          ]}
-                        >
-                          + Filter
-                        </Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={handleFivePersonTrial}
-                        disabled={hunting || huntScanActive}
-                        style={({ pressed }) => [
-                          styles.liveIntentTrialBtn,
-                          (hunting || huntScanActive) && styles.btnDisabled,
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        <Text style={styles.liveIntentTrialText}>5-person check</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-
-                  {/* Horizontal Scrollable Living Chips + Shimmering AI Suggestions */}
+                <View style={styles.minimalFilterWrap}>
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.filterChipsScroll}
+                    contentContainerStyle={styles.minimalFilterRow}
                   >
-                    {activeFilterChips.map(chip => {
+                    {activeFilterChips.slice(0, 3).map(chip => {
                       const isExclude = chip.kind === 'exclude';
                       const isApproach = chip.kind === 'approach';
                       return (
-                        <View
+                        <Pressable
                           key={chip.id}
-                          style={[
-                            styles.filterChip,
-                            isExclude && styles.filterChipExclude,
-                            isApproach && styles.filterChipApproach,
+                          onPress={() => handleRemoveFilterChip(chip)}
+                          style={({ pressed }) => [
+                            styles.minFilterChip,
+                            isExclude && styles.minFilterChipExclude,
+                            isApproach && styles.minFilterChipApproach,
+                            pressed && styles.pressed,
                           ]}
+                          accessibilityLabel={`Remove ${chip.label} filter`}
                         >
                           <Text
                             style={[
-                              styles.filterChipPrefix,
-                              isExclude && styles.filterChipPrefixExclude,
-                              isApproach && styles.filterChipPrefixApproach,
-                            ]}
-                          >
-                            {isExclude ? '⊘' : '✦'}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.filterChipText,
-                              isExclude && styles.filterChipTextExclude,
-                              isApproach && styles.filterChipTextApproach,
+                              styles.minFilterChipText,
+                              isExclude && styles.minFilterChipTextExclude,
+                              isApproach && styles.minFilterChipTextApproach,
                             ]}
                             numberOfLines={1}
                           >
                             {chip.label}
                           </Text>
-                          <Pressable
-                            onPress={() => handleRemoveFilterChip(chip)}
-                            hitSlop={6}
-                            style={({ pressed }) => [
-                              styles.filterChipRemoveBtn,
-                              pressed && styles.pressed,
-                            ]}
-                            accessibilityLabel={`Remove ${chip.label} filter`}
-                          >
-                            <X
-                              color={
-                                isExclude
-                                  ? Colors.signalDanger
-                                  : isApproach
-                                    ? Colors.signalLive
-                                    : Colors.inkTertiary
-                              }
-                              size={11}
-                              strokeWidth={2.4}
-                            />
-                          </Pressable>
-                        </View>
+                          <X
+                            color={
+                              isExclude
+                                ? Colors.signalDanger
+                                : isApproach
+                                  ? Colors.signalLive
+                                  : Colors.inkTertiary
+                            }
+                            size={10.5}
+                            strokeWidth={2.4}
+                          />
+                        </Pressable>
                       );
                     })}
 
-                    {suggestedFilterChips.map(sug => (
+                    {suggestedFilterChips.slice(0, 1).map(sug => (
                       <Pressable
                         key={sug.id}
                         onPress={() => handleAdoptSuggestedChip(sug)}
                         style={({ pressed }) => [
-                          styles.filterChipSuggested,
+                          styles.minFilterChipSuggested,
                           pressed && styles.pressed,
                         ]}
                         accessibilityLabel={`Add AI suggested filter ${sug.label}`}
                       >
-                        <Text style={styles.filterChipSuggestedText} numberOfLines={1}>
+                        <Text style={styles.minFilterChipSuggestedText} numberOfLines={1}>
                           ✨ + {sug.label}
                         </Text>
                       </Pressable>
                     ))}
+
+                    <Pressable
+                      onPress={() => {
+                        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                        setAddingFilterChip(prev => !prev);
+                      }}
+                      style={({ pressed }) => [
+                        styles.minAddFilterBtn,
+                        addingFilterChip && styles.minAddFilterBtnActive,
+                        pressed && styles.pressed,
+                      ]}
+                      accessibilityLabel="Add custom filter chip"
+                    >
+                      <Plus
+                        color={addingFilterChip ? Colors.ctaInk : Colors.inkSecondary}
+                        size={12.5}
+                        strokeWidth={2.4}
+                      />
+                    </Pressable>
                   </ScrollView>
 
-                  {/* Compact 1-Line "+ Filter" Inline Input */}
                   {addingFilterChip ? (
-                    <View style={styles.addFilterInlineRow}>
+                    <View style={styles.minAddInlineRow}>
                       <Pressable
                         onPress={() => setNewFilterIsExclude(prev => !prev)}
                         style={({ pressed }) => [
@@ -3147,9 +2982,9 @@ export default function BroadcastScreen() {
                   ) : null}
 
                   {calibrationToast ? (
-                    <View style={styles.liveIntentToastRow}>
-                      <Check color={Colors.signalLive} size={11.5} strokeWidth={2.6} />
-                      <Text style={styles.liveIntentToastText}>{calibrationToast}</Text>
+                    <View style={styles.minToastRow}>
+                      <Check color={Colors.signalLive} size={11} strokeWidth={2.6} />
+                      <Text style={styles.minToastText}>{calibrationToast}</Text>
                     </View>
                   ) : null}
                 </View>
@@ -3278,7 +3113,7 @@ export default function BroadcastScreen() {
                 {requiresApiKeyPrompt ? renderApiKeyPromptCard(true) : null}
 
                 {/* =================================================================
-                    HERO TOP 3 CARD (Twin Lounge default | Ways to reach out)
+                    ULTRA-MINIMAL HERO TOP 3 CARD
                    ================================================================= */}
                 {!hunting && !huntScanActive && activeLoungeCandidate ? (() => {
                   const loungeFirst =
@@ -3295,12 +3130,20 @@ export default function BroadcastScreen() {
                     activeLoungeReceptionLink?.counterpartyDecision === 'declined';
                   const loungeConnected = loungeDecision === 'connected' || linkAccepted;
                   const loungeWaitingOnThem = !loungeConnected && loungeApproved;
-                  const isLiveLlm = loungePm?.engineMode === 'live_llm';
                   const fpt = activeLoungeStrategy?.fitPathTiming;
-                  const scoreBreakdown = resolveScoreBreakdown(loungePm);
-                  const step1Done = loungeWaitingOnThem || loungeConnected;
-                  const step2Done = loungeConnected;
-                  const step3Done = loungeConnected;
+                  const fallbackPct = Math.max(
+                    1,
+                    Math.min(100, Math.round(activeLoungeCandidate.matchPct || 88)),
+                  );
+                  const scoreBreakdown = resolveScoreBreakdown(loungePm, fallbackPct);
+                  const displayMatchPct = scoreBreakdown?.overall ?? fallbackPct;
+                  const oneLineReason = (
+                    loungePm?.synergySummary?.trim() ||
+                    loungePm?.synergyBullets?.[0]?.trim() ||
+                    fpt?.fit?.evidence?.trim() ||
+                    activeLoungeCandidate.bio?.trim() ||
+                    `Strong overlap with ${activeLoungeCandidate.role} work at ${activeLoungeCandidate.organization}.`
+                  ).replace(/\s+/g, ' ');
                   const fallbackCcLink: ReceptionLink = activeLoungeReceptionLink || {
                     id: `cc_${activeLoungeCandidate.key}`,
                     token: `cc_${activeLoungeCandidate.key}`,
@@ -3315,7 +3158,7 @@ export default function BroadcastScreen() {
                     expiresAt: '',
                     approvedMaterialIds: [],
                     escalationsCount: 0,
-                    matchScore: scoreBreakdown?.overall,
+                    matchScore: displayMatchPct,
                     sharedHighlights: buildSharedHighlights(
                       activeLoungeCandidate,
                       loungePm,
@@ -3337,55 +3180,7 @@ export default function BroadcastScreen() {
 
                   return (
                     <View style={styles.loungeCard}>
-                      {/* Quiet Private Prep Header */}
-                      <View style={styles.loungeHeader}>
-                        <View style={styles.loungeTitleWrap}>
-                          <Animated.View
-                            style={[
-                              styles.loungeLiveDot,
-                              loungeLoading && { opacity: pulseAnim },
-                            ]}
-                          />
-                          <Text style={styles.privatePrepLabel}>
-                            Virtual Twin Lounge · Private preview
-                          </Text>
-                        </View>
-
-                        <View style={styles.loungeHeaderActions}>
-                          <Pressable
-                            onPress={() => handleJoinVoiceRoom(activeLoungeCandidate)}
-                            style={({ pressed }) => [
-                              styles.groundedBadge,
-                              pressed && styles.pressed,
-                            ]}
-                            accessibilityLabel={`Start Voice Room with ${loungeFirst}`}
-                          >
-                            <Phone color={Colors.inkPrimary} size={10.5} strokeWidth={2.1} />
-                            <Text style={styles.groundedBadgeText}>Voice</Text>
-                          </Pressable>
-
-                          {isLiveLlm ? (
-                            <View style={styles.liveAiBadge}>
-                              <Sparkles color={Colors.signalLive} size={11} strokeWidth={2.2} />
-                              <Text style={styles.liveAiBadgeText}>Live AI</Text>
-                            </View>
-                          ) : (
-                            <Pressable
-                              onPress={() => router.push('/(tabs)/brain')}
-                              style={({ pressed }) => [
-                                styles.groundedBadge,
-                                pressed && styles.pressed,
-                              ]}
-                              accessibilityLabel="Add AI key for live LLM"
-                            >
-                              <KeyRound color={Colors.inkSecondary} size={10.5} strokeWidth={2} />
-                              <Text style={styles.groundedBadgeText}>Add Key</Text>
-                            </Pressable>
-                          )}
-                        </View>
-                      </View>
-
-                      {/* Clean Top 3 Avatar Tabs */}
+                      {/* Top 3 Name + Avatar Switcher Pills (Bright Green ✓ when chosen) */}
                       {loungeTabs.length > 0 ? (
                         <ScrollView
                           horizontal
@@ -3406,6 +3201,7 @@ export default function BroadcastScreen() {
                                 onPress={() => {
                                   userSelectedLoungeRef.current = true;
                                   setActiveLoungeKey(tabCand.key);
+                                  setScoreDetailExpanded(false);
                                   if (!tabPm?.ok && !tabLoading) {
                                     handleRunSinglePreChat(tabCand, false);
                                   }
@@ -3448,21 +3244,11 @@ export default function BroadcastScreen() {
                                 >
                                   {tabFirst}
                                 </Text>
-                                {tabPm?.ok ? (
-                                  <Text
-                                    style={[
-                                      styles.tabMiniScore,
-                                      isActive && styles.tabMiniScoreActive,
-                                    ]}
-                                  >
-                                    {Math.round(tabPm.mutualFitScore)}
-                                  </Text>
-                                ) : null}
                                 {tabChosen ? (
                                   <Check
-                                    color={isActive ? Colors.ctaInk : Colors.signalLive}
-                                    size={11.5}
-                                    strokeWidth={2.6}
+                                    color={isActive ? '#34D399' : '#10B981'}
+                                    size={12.5}
+                                    strokeWidth={3}
                                   />
                                 ) : null}
                               </Pressable>
@@ -3471,10 +3257,10 @@ export default function BroadcastScreen() {
                         </ScrollView>
                       ) : null}
 
-                      {/* Compact Unified Person + Match Score + 4 Mini-Metrics Header */}
-                      <View style={styles.compactPersonScoreBox}>
-                        <View style={styles.compactPersonRow}>
-                          <View style={styles.compactAvatar38}>
+                      {/* Clean Person Row: Avatar + Name/Company + Clickable "93% match" Light Pill */}
+                      <View style={styles.minPersonBlock}>
+                        <View style={styles.minPersonRow}>
+                          <View style={styles.minAvatar42}>
                             {activeLoungeCandidate.avatarUrl ? (
                               <Image
                                 source={{ uri: activeLoungeCandidate.avatarUrl }}
@@ -3489,358 +3275,143 @@ export default function BroadcastScreen() {
                           </View>
 
                           <View style={styles.compactPersonMeta}>
-                            <Text style={styles.compactPersonName} numberOfLines={1}>
+                            <Text style={styles.minPersonName} numberOfLines={1}>
                               {activeLoungeCandidate.name}
                             </Text>
-                            <Text style={styles.compactPersonRole} numberOfLines={1}>
+                            <Text style={styles.minPersonRole} numberOfLines={1}>
                               {activeLoungeCandidate.role} · {activeLoungeCandidate.organization}
                             </Text>
                           </View>
 
-                          {scoreBreakdown ? (
-                            <View style={styles.compactScoreBadge}>
-                              <Text style={styles.compactScoreNum}>
-                                {scoreBreakdown.overall}%
-                              </Text>
-                              <Text style={styles.compactScoreLabel}>
-                                {scoreBreakdown.verdictLabel.replace(' Match', '')}
-                              </Text>
-                            </View>
-                          ) : (
-                            <View style={styles.compactScoreBadge}>
-                              <Text style={styles.compactScoreNum}>
-                                {Math.round(activeLoungeCandidate.matchPct || 84)}%
-                              </Text>
-                              <Text style={styles.compactScoreLabel}>Match</Text>
-                            </View>
-                          )}
+                          <Pressable
+                            onPress={() => {
+                              LayoutAnimation.configureNext(
+                                LayoutAnimation.Presets.easeInEaseOut,
+                              );
+                              setScoreDetailExpanded(prev => !prev);
+                            }}
+                            style={({ pressed }) => [
+                              styles.matchPctPill,
+                              scoreDetailExpanded && styles.matchPctPillOpen,
+                              pressed && styles.pressed,
+                            ]}
+                            accessibilityLabel={`Toggle 4-dimension score breakdown for ${displayMatchPct}% match`}
+                          >
+                            <Text style={styles.matchPctPillText}>
+                              {displayMatchPct}% match
+                            </Text>
+                            {scoreDetailExpanded ? (
+                              <ChevronUp color={Colors.signalLive} size={11.5} strokeWidth={2.4} />
+                            ) : (
+                              <ChevronDown
+                                color={Colors.signalLive}
+                                size={11.5}
+                                strokeWidth={2.4}
+                              />
+                            )}
+                          </Pressable>
                         </View>
 
-                        {scoreBreakdown ? (
-                          <View style={styles.compactMiniDimsRow}>
+                        {/* 4-Dimension Progress Bars — Hidden by Default, Revealed on Tap */}
+                        {scoreDetailExpanded && scoreBreakdown ? (
+                          <View style={styles.dimBreakdownPanel}>
                             {scoreBreakdown.items.map(dim => (
-                              <View key={dim.id} style={styles.compactMiniDimPill}>
-                                <Text style={styles.compactMiniDimLabel} numberOfLines={1}>
-                                  {dim.label.replace(' Fit', '')}
+                              <View key={dim.id} style={styles.dimBarRow}>
+                                <Text style={styles.dimBarLabel} numberOfLines={1}>
+                                  {dim.label}
                                 </Text>
-                                <Text
-                                  style={[
-                                    styles.compactMiniDimVal,
-                                    dim.value >= 84 && styles.compactMiniDimValStrong,
-                                  ]}
-                                >
-                                  {dim.value}
-                                </Text>
+                                <View style={styles.dimBarTrack}>
+                                  <View
+                                    style={[
+                                      styles.dimBarFill,
+                                      { width: `${dim.value}%` },
+                                    ]}
+                                  />
+                                </View>
+                                <Text style={styles.dimBarVal}>{dim.value}</Text>
                               </View>
                             ))}
                           </View>
                         ) : null}
+
+                        {/* 1 Natural Short Reason (Frameless, No Box, No Checkmark Tags) */}
+                        <Text style={styles.minReasonLine} numberOfLines={2}>
+                          {oneLineReason}
+                        </Text>
                       </View>
 
-                      {/* Compact Segmented Toggle: Twin Lounge | Ways to reach out */}
-                      <View style={styles.modeSegmentWrap}>
-                        <Pressable
-                          onPress={() => setLoungeDetailTab('rehearsal')}
-                          style={({ pressed }) => [
-                            styles.modeSegmentBtn,
-                            loungeDetailTab === 'rehearsal' && styles.modeSegmentBtnActive,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.modeSegmentText,
-                              loungeDetailTab === 'rehearsal' && styles.modeSegmentTextActive,
+                      {/* Clean 4-Round Short Conversation (No Tab Bar, No R1/R2 Numbers) */}
+                      <View style={styles.loungeChatSection}>
+                        {loungeLoading && !loungePm?.ok ? (
+                          <View style={styles.loungeChatLoading}>
+                            <ActivityIndicator size="small" color={Colors.signalLive} />
+                            <Text style={styles.loungeChatLoadingText}>
+                              {twinName} and {loungeFirst}&apos;s Twin are chatting…
+                            </Text>
+                          </View>
+                        ) : loungePm?.ok ? (
+                          <View style={styles.loungeBubblesList}>
+                            {loungePm.turns.slice(0, 4).map(turn => {
+                              const isMine = turn.speaker === 'my_twin';
+                              return (
+                                <View
+                                  key={`${activeLoungeCandidate.key}_lounge_r${turn.round}`}
+                                  style={[
+                                    styles.minChatBubble,
+                                    isMine ? styles.minChatBubbleMine : styles.minChatBubblePeer,
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.loungeBubbleSpeaker,
+                                      !isMine && styles.loungeBubbleSpeakerPeer,
+                                    ]}
+                                  >
+                                    {isMine ? twinName : `${loungeFirst}'s Twin`}
+                                  </Text>
+                                  <Text style={styles.minChatBubbleText}>{turn.text}</Text>
+                                </View>
+                              );
+                            })}
+                          </View>
+                        ) : (
+                          <Pressable
+                            onPress={() => handleRunSinglePreChat(activeLoungeCandidate, false)}
+                            style={({ pressed }) => [
+                              styles.obsidianFullBtn,
+                              pressed && styles.pressed,
                             ]}
                           >
-                            Twin Lounge · 4 rounds
-                          </Text>
-                        </Pressable>
-
-                        <Pressable
-                          onPress={() => setLoungeDetailTab('playbooks')}
-                          style={({ pressed }) => [
-                            styles.modeSegmentBtn,
-                            loungeDetailTab === 'playbooks' && styles.modeSegmentBtnActive,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.modeSegmentText,
-                              loungeDetailTab === 'playbooks' && styles.modeSegmentTextActive,
-                            ]}
-                          >
-                            Ways to reach out
-                          </Text>
-                        </Pressable>
+                            <MessageSquare color={Colors.ctaInk} size={14} strokeWidth={2} />
+                            <Text style={styles.obsidianFullBtnText}>
+                              Preview twin chat
+                            </Text>
+                          </Pressable>
+                        )}
                       </View>
-
-                      {/* TAB 1 (DEFAULT): TWIN LOUNGE — CRISP 4-ROUND CHAT (<=18 WORDS EACH) */}
-                      {loungeDetailTab === 'rehearsal' ? (
-                        <View style={styles.loungeChatSection}>
-                          {loungeLoading && !loungePm?.ok ? (
-                            <View style={styles.loungeChatLoading}>
-                              <ActivityIndicator size="small" color={Colors.signalLive} />
-                              <Text style={styles.loungeChatLoadingText}>
-                                {twinName} and {loungeFirst}&apos;s Twin are running a 4-round chat…
-                              </Text>
-                            </View>
-                          ) : loungePm?.ok ? (
-                            <View style={styles.loungeBubblesList}>
-                              {loungePm.turns.slice(0, 4).map(turn => {
-                                const isMine = turn.speaker === 'my_twin';
-                                return (
-                                  <View
-                                    key={`${activeLoungeCandidate.key}_lounge_r${turn.round}`}
-                                    style={[
-                                      styles.loungeBubble,
-                                      isMine ? styles.loungeBubbleMine : styles.loungeBubblePeer,
-                                    ]}
-                                  >
-                                    <View style={styles.loungeBubbleMetaRow}>
-                                      <Text
-                                        style={[
-                                          styles.loungeBubbleSpeaker,
-                                          !isMine && styles.loungeBubbleSpeakerPeer,
-                                        ]}
-                                      >
-                                        {isMine ? twinName : `${loungeFirst}'s Twin`}
-                                      </Text>
-                                      <Text style={styles.loungeRoundTag}>R{turn.round}</Text>
-                                    </View>
-                                    <Text style={styles.loungeBubbleText}>{turn.text}</Text>
-                                  </View>
-                                );
-                              })}
-                            </View>
-                          ) : (
-                            <Pressable
-                              onPress={() => handleRunSinglePreChat(activeLoungeCandidate, false)}
-                              style={({ pressed }) => [
-                                styles.obsidianFullBtn,
-                                pressed && styles.pressed,
-                              ]}
-                            >
-                              <MessageSquare color={Colors.ctaInk} size={14} strokeWidth={2} />
-                              <Text style={styles.obsidianFullBtnText}>
-                                Start Twin Lounge chat
-                              </Text>
-                            </Pressable>
-                          )}
-                        </View>
-                      ) : (
-                        /* TAB 2: WAYS TO REACH OUT (Concise, no verbose Trade-off paragraphs) */
-                        <View style={styles.playbooksSection}>
-                          {loadingPlaybookKey === activeLoungeCandidate.key &&
-                          sortedActivePlaybooks.length === 0 ? (
-                            <View style={styles.loungeChatLoading}>
-                              <ActivityIndicator size="small" color={Colors.signalLive} />
-                              <Text style={styles.loungeChatLoadingText}>
-                                Preparing outreach ideas for {loungeFirst}…
-                              </Text>
-                            </View>
-                          ) : (
-                            <View style={styles.playbooksList}>
-                              {sortedActivePlaybooks.map(pb => {
-                                const isThisChosen =
-                                  selectedPlaybookIdByKey[activeLoungeCandidate.key] === pb.id ||
-                                  activeLoungeLockedBet?.playbookId === pb.id ||
-                                  (activeLoungeLockedBet?.playbookTitle === pb.title &&
-                                    activeLoungeLockedBet?.candidateKey ===
-                                      activeLoungeCandidate.key);
-                                const isChoosing = lockingPlaybookId === pb.id;
-                                const isCopied = copiedId === `skel_${pb.id}`;
-
-                                return (
-                                  <View
-                                    key={pb.id}
-                                    style={[
-                                      styles.playbookCard,
-                                      isThisChosen && styles.playbookCardLocked,
-                                    ]}
-                                  >
-                                    <Text style={styles.playbookTitle}>{pb.title}</Text>
-
-                                    <Text style={styles.playbookMetaLine} numberOfLines={2}>
-                                      {pb.angle}
-                                    </Text>
-
-                                    {/* Copyable Draft first message */}
-                                    <View style={styles.skeletonBox}>
-                                      <View style={styles.skeletonHeader}>
-                                        <Text style={styles.skeletonLabel}>
-                                          Draft first message
-                                        </Text>
-                                        <Pressable
-                                          onPress={() =>
-                                            markCopied(`skel_${pb.id}`, pb.firstMessageSkeleton)
-                                          }
-                                          style={({ pressed }) => [
-                                            styles.copyMiniBtn,
-                                            pressed && styles.pressed,
-                                          ]}
-                                        >
-                                          {isCopied ? (
-                                            <Check
-                                              color={Colors.signalLive}
-                                              size={11.5}
-                                              strokeWidth={2.5}
-                                            />
-                                          ) : (
-                                            <Copy
-                                              color={Colors.inkSecondary}
-                                              size={11.5}
-                                              strokeWidth={2}
-                                            />
-                                          )}
-                                          <Text
-                                            style={[
-                                              styles.copyMiniBtnText,
-                                              isCopied && styles.copyMiniBtnTextDone,
-                                            ]}
-                                          >
-                                            {isCopied ? 'Copied' : 'Copy'}
-                                          </Text>
-                                        </Pressable>
-                                      </View>
-                                      <Text style={styles.skeletonText}>
-                                        {pb.firstMessageSkeleton}
-                                      </Text>
-                                    </View>
-
-                                    {/* Select opening angle CTA (decoupled from Double Opt-In) */}
-                                    {isThisChosen ? (
-                                      <View style={styles.betLockedFooter}>
-                                        <View style={styles.emeraldCuePill}>
-                                          <Check
-                                            color={Colors.signalLive}
-                                            size={11}
-                                            strokeWidth={2.5}
-                                          />
-                                          <Text style={styles.emeraldCueText}>Selected angle</Text>
-                                        </View>
-                                        <Pressable
-                                          onPress={handleToggleLedger}
-                                          style={({ pressed }) => [pressed && styles.pressed]}
-                                        >
-                                          <Text style={styles.viewLedgerLink}>Open Tracker →</Text>
-                                        </Pressable>
-                                      </View>
-                                    ) : (
-                                      <Pressable
-                                        onPress={() => {
-                                          if (fpt) {
-                                            handleLockBet(activeLoungeCandidate, pb, fpt);
-                                          }
-                                        }}
-                                        disabled={isChoosing || !fpt}
-                                        style={({ pressed }) => [
-                                          styles.lockBetBtn,
-                                          isChoosing && styles.btnDisabled,
-                                          pressed && styles.pressed,
-                                        ]}
-                                      >
-                                        {isChoosing ? (
-                                          <ActivityIndicator size="small" color={Colors.ctaInk} />
-                                        ) : null}
-                                        <Text style={styles.lockBetBtnText}>
-                                          Select opening angle →
-                                        </Text>
-                                      </Pressable>
-                                    )}
-                                  </View>
-                                );
-                              })}
-                            </View>
-                          )}
-                        </View>
-                      )}
 
                       {/* ===============================================================
-                          3-STEP DOUBLE OPT-IN (BISEOTING + BOARDY DOUBLE-CC WARM INTRO)
-                          1. Want to meet -> 2. {FirstName} decides -> 3. Mutual CC intro
+                          CLEAN DECISION FOOTER (NO 3-STEP PROGRESS BAR)
+                          Step 1: Skip | Meet {FirstName} →
+                          Step 2: ✓ Waiting for {FirstName} to say yes + Same Quick Buttons
+                          Step 3: Boardy Double-CC Intro + Join Voice Room
                          =============================================================== */}
-                      <View style={styles.doubleOptInBox}>
-                        {/* 3-Step Visual Stepper */}
-                        <View style={styles.optInStepperRow}>
-                          <View
-                            style={[
-                              styles.optInStepPill,
-                              step1Done
-                                ? styles.optInStepPillDone
-                                : styles.optInStepPillActive,
-                            ]}
-                          >
-                            {step1Done ? (
-                              <Check color={Colors.signalLive} size={10} strokeWidth={2.8} />
-                            ) : null}
-                            <Text
-                              style={[
-                                styles.optInStepText,
-                                step1Done
-                                  ? styles.optInStepTextDone
-                                  : styles.optInStepTextActive,
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {step1Done ? '1. Want to meet' : '1. Your pick'}
-                            </Text>
-                          </View>
-
-                          <Text style={styles.optInStepArrow}>→</Text>
-
-                          <View
-                            style={[
-                              styles.optInStepPill,
-                              step2Done
-                                ? styles.optInStepPillDone
-                                : loungeWaitingOnThem && styles.optInStepPillActive,
-                            ]}
-                          >
-                            {step2Done ? (
-                              <Check color={Colors.signalLive} size={10} strokeWidth={2.8} />
-                            ) : null}
-                            <Text
-                              style={[
-                                styles.optInStepText,
-                                step2Done
-                                  ? styles.optInStepTextDone
-                                  : loungeWaitingOnThem && styles.optInStepTextActive,
-                              ]}
-                              numberOfLines={1}
-                            >
-                              2. {loungeFirst} decides
-                            </Text>
-                          </View>
-
-                          <Text style={styles.optInStepArrow}>→</Text>
-
-                          <View
-                            style={[
-                              styles.optInStepPill,
-                              step3Done && styles.optInStepPillDone,
-                            ]}
-                          >
-                            {step3Done ? (
-                              <Check color={Colors.signalLive} size={10} strokeWidth={2.8} />
-                            ) : null}
-                            <Text
-                              style={[
-                                styles.optInStepText,
-                                step3Done && styles.optInStepTextDone,
-                              ]}
-                              numberOfLines={1}
-                            >
-                              3. Mutual intro
-                            </Text>
-                          </View>
-                        </View>
-
-                        {/* STEP 1: Pure Biseoting — Want to meet / Pass + Privacy Line */}
+                      <View style={styles.minDecisionFooter}>
                         {!loungeWaitingOnThem && !loungeConnected ? (
                           <View style={styles.biseotingStep1Wrap}>
                             <View style={styles.optInDecisionRow}>
+                              <Pressable
+                                onPress={() =>
+                                  handlePassMatch(activeLoungeCandidate, loungePm)
+                                }
+                                style={({ pressed }) => [
+                                  styles.minSkipBtn,
+                                  pressed && styles.pressed,
+                                ]}
+                              >
+                                <Text style={styles.minSkipBtnText}>Skip</Text>
+                              </Pressable>
+
                               <Pressable
                                 onPress={() =>
                                   handleWantToMeet(activeLoungeCandidate, loungePm, false)
@@ -3857,34 +3428,18 @@ export default function BroadcastScreen() {
                                   <ActivityIndicator size="small" color={Colors.ctaInk} />
                                 ) : (
                                   <Text style={styles.optInPrimaryBtnText} numberOfLines={1}>
-                                    Want to meet →
+                                    Meet {loungeFirst} →
                                   </Text>
                                 )}
                               </Pressable>
-
-                              <Pressable
-                                onPress={() =>
-                                  handlePassMatch(activeLoungeCandidate, loungePm)
-                                }
-                                style={({ pressed }) => [
-                                  styles.optInPassBtn,
-                                  pressed && styles.pressed,
-                                ]}
-                              >
-                                <Text style={styles.optInPassBtnText}>Pass</Text>
-                              </Pressable>
                             </View>
 
-                            <View style={styles.privacyNoticeRow}>
-                              <Lock color={Colors.inkTertiary} size={11.5} strokeWidth={2} />
-                              <Text style={styles.privacyNoticeText}>
-                                Contact details stay private until {loungeFirst} also says yes.
-                              </Text>
-                            </View>
+                            <Text style={styles.minPrivacyCaption}>
+                              Private until {loungeFirst} also says yes
+                            </Text>
                           </View>
                         ) : null}
 
-                        {/* STEP 2: Calm Waiting State — Zero Cold Email, Zero Fake Buttons */}
                         {loungeWaitingOnThem ? (
                           linkDeclined ? (
                             <View style={styles.waitingCalmCard}>
@@ -3903,22 +3458,17 @@ export default function BroadcastScreen() {
                                   pressed && styles.pressed,
                                 ]}
                               >
-                                <Text style={styles.optInPassBtnText}>Move to next match</Text>
+                                <Text style={styles.optInPassBtnText}>Next match →</Text>
                               </Pressable>
                             </View>
                           ) : (
                             <View style={styles.waitingCalmCard}>
                               <View style={styles.waitingCalmHeader}>
-                                <View style={styles.waitingCalmDot} />
+                                <Check color="#10B981" size={14.5} strokeWidth={2.8} />
                                 <Text style={styles.waitingCalmTitle}>
-                                  Waiting for {loungeFirst} to decide privately
+                                  Waiting for {loungeFirst} to say yes
                                 </Text>
                               </View>
-
-                              <Text style={styles.waitingCalmSubtext}>
-                                Your private match card is ready. Contact details and double-CC
-                                intro unlock automatically once {loungeFirst} also says yes.
-                              </Text>
 
                               <View style={styles.waitingCalmActionsCol}>
                                 <Pressable
@@ -3945,54 +3495,69 @@ export default function BroadcastScreen() {
                                     style={styles.previewDecisionCardBtnText}
                                     numberOfLines={1}
                                   >
-                                    Preview {loungeFirst}&apos;s decision card
+                                    Preview {loungeFirst}&apos;s card
                                   </Text>
                                 </Pressable>
 
-                                <Pressable
-                                  onPress={() =>
-                                    handleCopyPrivateMatchCardLink(
-                                      activeLoungeCandidate,
-                                      loungePm,
-                                    )
-                                  }
-                                  disabled={creatingLinkForKey === activeLoungeCandidate.key}
-                                  style={({ pressed }) => [
-                                    styles.copyPrivateLinkBtn,
-                                    pressed && styles.pressed,
-                                  ]}
-                                >
-                                  {isLinkCopied ? (
-                                    <Check
-                                      color={Colors.signalLive}
-                                      size={13}
-                                      strokeWidth={2.5}
-                                    />
-                                  ) : (
-                                    <Link2
-                                      color={Colors.inkPrimary}
-                                      size={13}
-                                      strokeWidth={2}
-                                    />
-                                  )}
-                                  <Text
-                                    style={[
-                                      styles.copyPrivateLinkBtnText,
-                                      isLinkCopied && styles.copyMiniBtnTextDone,
+                                <View style={styles.waitingSecondaryRow}>
+                                  <Pressable
+                                    onPress={() =>
+                                      handleCopyPrivateMatchCardLink(
+                                        activeLoungeCandidate,
+                                        loungePm,
+                                      )
+                                    }
+                                    disabled={creatingLinkForKey === activeLoungeCandidate.key}
+                                    style={({ pressed }) => [
+                                      styles.copyPrivateLinkBtn,
+                                      styles.flex1,
+                                      pressed && styles.pressed,
                                     ]}
-                                    numberOfLines={1}
                                   >
-                                    {isLinkCopied
-                                      ? 'Copied private match card link'
-                                      : 'Copy private match card link'}
-                                  </Text>
-                                </Pressable>
+                                    {isLinkCopied ? (
+                                      <Check
+                                        color={Colors.signalLive}
+                                        size={13}
+                                        strokeWidth={2.5}
+                                      />
+                                    ) : (
+                                      <Link2
+                                        color={Colors.inkPrimary}
+                                        size={13}
+                                        strokeWidth={2}
+                                      />
+                                    )}
+                                    <Text
+                                      style={[
+                                        styles.copyPrivateLinkBtnText,
+                                        isLinkCopied && styles.copyMiniBtnTextDone,
+                                      ]}
+                                      numberOfLines={1}
+                                    >
+                                      {isLinkCopied ? 'Copied link ✓' : 'Copy invite link'}
+                                    </Text>
+                                  </Pressable>
+
+                                  <Pressable
+                                    onPress={() =>
+                                      handleReviewNextMatchFromModal(activeLoungeCandidate.key)
+                                    }
+                                    style={({ pressed }) => [
+                                      styles.waitingNextPillBtn,
+                                      pressed && styles.pressed,
+                                    ]}
+                                  >
+                                    <Text style={styles.waitingNextPillText} numberOfLines={1}>
+                                      Next match →
+                                    </Text>
+                                  </Pressable>
+                                </View>
                               </View>
                             </View>
                           )
                         ) : null}
 
-                        {/* STEP 3: Mutual Match — True Boardy Double-CC Warm Intro + Voice Room */}
+                        {/* Mutual Match — True Boardy Double-CC Formal Intro + Join Voice Room */}
                         {loungeConnected ? (
                           <View style={styles.mutualMatchStack}>
                             <View style={styles.mutualBanner}>
@@ -4304,7 +3869,7 @@ export default function BroadcastScreen() {
                                           <ActivityIndicator size="small" color={Colors.ctaInk} />
                                         ) : (
                                           <Text style={styles.approveBtnText}>
-                                            Want to meet →
+                                            Meet {person.name.split(/\s+/)[0] || person.name} →
                                           </Text>
                                         )}
                                       </Pressable>
@@ -4990,7 +4555,7 @@ export default function BroadcastScreen() {
                               onPress={() => handlePassMatch(candidate, preMatch)}
                               style={({ pressed }) => [styles.passBtn, pressed && styles.pressed]}
                             >
-                              <Text style={styles.passBtnText}>Pass</Text>
+                              <Text style={styles.passBtnText}>Skip</Text>
                             </Pressable>
 
                             <Pressable
@@ -5005,7 +4570,9 @@ export default function BroadcastScreen() {
                               {creatingLinkForKey === candidate.key ? (
                                 <ActivityIndicator size="small" color={Colors.ctaInk} />
                               ) : (
-                                <Text style={styles.approveBtnText}>Want to meet →</Text>
+                                <Text style={styles.approveBtnText}>
+                                  Meet {candidate.name.split(/\s+/)[0] || candidate.name} →
+                                </Text>
                               )}
                             </Pressable>
                           </View>
@@ -5166,13 +4733,13 @@ export default function BroadcastScreen() {
                           ) : (
                             <View style={styles.waitingCalmCard}>
                               <View style={styles.waitingCalmHeader}>
-                                <View style={styles.waitingCalmDot} />
+                                <Check color="#10B981" size={14} strokeWidth={2.8} />
                                 <Text style={styles.waitingCalmTitle}>
-                                  Waiting for {firstName} to decide privately
+                                  Waiting for {firstName} to say yes
                                 </Text>
                               </View>
                               <Text style={styles.waitingCalmSubtext}>
-                                Contact details stay private until {firstName} also says yes.
+                                Private until {firstName} also says yes
                               </Text>
                               <View style={styles.waitingCalmActionsCol}>
                                 <Pressable
@@ -5187,7 +4754,7 @@ export default function BroadcastScreen() {
                                     style={styles.previewDecisionCardBtnText}
                                     numberOfLines={1}
                                   >
-                                    Preview {firstName}&apos;s decision card
+                                    Preview {firstName}&apos;s card
                                   </Text>
                                 </Pressable>
 
@@ -5212,9 +4779,7 @@ export default function BroadcastScreen() {
                                     ]}
                                     numberOfLines={1}
                                   >
-                                    {isCardLinkCopied
-                                      ? 'Copied private match card link'
-                                      : 'Copy private match card link'}
+                                    {isCardLinkCopied ? 'Copied invite link ✓' : 'Copy invite link'}
                                   </Text>
                                 </Pressable>
                               </View>
@@ -5883,34 +5448,22 @@ export default function BroadcastScreen() {
                   accessibilityLabel="Dismiss confirmation modal"
                 />
                 <View style={styles.sentModalCard}>
-                  {/* Top Pill + Close Button */}
+                  {/* Top Row: Quiet Status Pill + Close */}
                   <View style={styles.sentModalTopRow}>
                     <View style={styles.sentModalStatusBadge}>
-                      <Check color={Colors.signalLive} size={11.5} strokeWidth={2.7} />
-                      <Text style={styles.sentModalStatusText}>
-                        Private Match Sent · Double Opt-In
-                      </Text>
+                      <Check color="#10B981" size={11.5} strokeWidth={2.8} />
+                      <Text style={styles.sentModalStatusText}>Private invite sent</Text>
                     </View>
                     <Pressable
                       onPress={() => setMatchSentModalData(null)}
                       style={({ pressed }) => [styles.sentModalCloseBtn, pressed && styles.pressed]}
-                      accessibilityLabel="Close Private Match Sent dialog"
+                      accessibilityLabel="Close confirmation dialog"
                     >
                       <X color={Colors.inkSecondary} size={15} strokeWidth={2.2} />
                     </Pressable>
                   </View>
 
-                  {/* Title */}
-                  <View style={styles.sentModalTitleBlock}>
-                    <Text style={styles.sentModalTitle}>
-                      Step 2 · Waiting on {sentFirst}
-                    </Text>
-                    <Text style={styles.sentModalSubtitle}>
-                      {sentCand.role} · {sentCand.organization}
-                    </Text>
-                  </View>
-
-                  {/* Two-Sided Avatar Connection Bridge */}
+                  {/* Dual-Avatar Private Connection State */}
                   <View style={styles.sentAvatarBridgeRow}>
                     <View style={styles.sentAvatarCol}>
                       <View style={styles.sentAvatarYou}>
@@ -5919,7 +5472,7 @@ export default function BroadcastScreen() {
                           <Check color={Colors.ctaInk} size={9.5} strokeWidth={3} />
                         </View>
                       </View>
-                      <Text style={styles.sentAvatarCaption}>You said yes</Text>
+                      <Text style={styles.sentAvatarCaption}>You</Text>
                     </View>
 
                     <View style={styles.sentBridgeCenter}>
@@ -5946,42 +5499,22 @@ export default function BroadcastScreen() {
                         </View>
                       </View>
                       <Text style={styles.sentAvatarCaption} numberOfLines={1}>
-                        {sentFirst} decides
+                        {sentFirst}
                       </Text>
                     </View>
                   </View>
 
-                  {/* 3-Step Visual Status Bar */}
-                  <View style={styles.sentStepsStrip}>
-                    <View style={[styles.sentStepPill, styles.sentStepPillDone]}>
-                      <Text style={styles.sentStepTextDone} numberOfLines={1}>
-                        ✓ 1. You said yes
-                      </Text>
-                    </View>
-                    <Text style={styles.sentStepArrow}>→</Text>
-                    <View style={[styles.sentStepPill, styles.sentStepPillWaiting]}>
-                      <Text style={styles.sentStepTextWaiting} numberOfLines={1}>
-                        ● 2. Waiting on {sentFirst}
-                      </Text>
-                    </View>
-                    <Text style={styles.sentStepArrow}>→</Text>
-                    <View style={styles.sentStepPill}>
-                      <Text style={styles.sentStepTextPending} numberOfLines={1}>
-                        3. Mutual CC Intro
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Privacy Guarantee Box */}
-                  <View style={styles.sentPrivacyBox}>
-                    <ShieldCheck color={Colors.signalLive} size={14} strokeWidth={2.1} />
-                    <Text style={styles.sentPrivacyText}>
-                      Blind double opt-in active — your email and contact details stay private
-                      until {sentFirst} also says yes.
+                  {/* Clean Title + 1-Line Privacy Note */}
+                  <View style={styles.sentModalTitleBlock}>
+                    <Text style={styles.sentModalTitle}>
+                      Waiting for {sentFirst} to say yes
+                    </Text>
+                    <Text style={styles.sentModalSubtitle}>
+                      Private until {sentFirst} also says yes
                     </Text>
                   </View>
 
-                  {/* 3 Immediate Action Buttons */}
+                  {/* 3 Clean Action Buttons */}
                   <View style={styles.sentModalActions}>
                     <Pressable
                       onPress={() => {
@@ -5995,7 +5528,7 @@ export default function BroadcastScreen() {
                     >
                       <Sparkles color={Colors.ctaInk} size={13.5} strokeWidth={2.1} />
                       <Text style={styles.previewDecisionCardBtnText} numberOfLines={1}>
-                        Preview {sentFirst}&apos;s decision card
+                        Preview {sentFirst}&apos;s card
                       </Text>
                     </Pressable>
 
@@ -6018,21 +5551,33 @@ export default function BroadcastScreen() {
                         ]}
                         numberOfLines={1}
                       >
-                        {isSentLinkCopied
-                          ? 'Copied private match link ✓'
-                          : 'Copy private match link'}
+                        {isSentLinkCopied ? 'Copied invite link ✓' : 'Copy invite link'}
                       </Text>
                     </Pressable>
 
-                    <Pressable
-                      onPress={() => handleReviewNextMatchFromModal(sentCand.key)}
-                      style={({ pressed }) => [
-                        styles.sentReviewNextBtn,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Text style={styles.sentReviewNextBtnText}>Review next match →</Text>
-                    </Pressable>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 16, marginTop: 4 }}>
+                      <Pressable
+                        onPress={() => {
+                          setMatchSentModalData(null);
+                          setViewMode('intros');
+                        }}
+                        style={({ pressed }) => [
+                          styles.sentReviewNextBtn,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.sentReviewNextBtnText}>Track in Intros</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => setMatchSentModalData(null)}
+                        style={({ pressed }) => [
+                          styles.sentReviewNextBtn,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={styles.sentReviewNextBtnText}>Back to card</Text>
+                      </Pressable>
+                    </View>
                   </View>
                 </View>
               </View>
@@ -6584,12 +6129,12 @@ const styles = StyleSheet.create({
 
   /* Hero Rehearsal & Playbook Card */
   loungeCard: {
-    padding: 12,
+    padding: 16,
     borderRadius: Radii.xl,
     backgroundColor: Colors.bgChassis,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
-    gap: 9,
+    gap: 13,
     ...Shadows.card,
   },
   loungeHeader: {
@@ -10576,6 +10121,262 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   sentReviewNextBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+
+  /* =================================================================
+     ULTRA-MINIMAL AI ERA REFINEMENTS (HOME + FRAMELESS FILTERS + HERO)
+     ================================================================= */
+  homeMinimalFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingTop: 12,
+    paddingBottom: 4,
+  },
+  homeMinimalLink: {
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: Colors.inkTertiary,
+    letterSpacing: -0.1,
+  },
+  homeMinimalDot: {
+    fontSize: 12.5,
+    color: Colors.inkMuted,
+  },
+  minimalFilterWrap: {
+    gap: 7,
+  },
+  minimalFilterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 1,
+  },
+  minFilterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingLeft: 10,
+    paddingRight: 8,
+    paddingVertical: 5.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.surfaceActive,
+  },
+  minFilterChipExclude: {
+    backgroundColor: Colors.signalDangerBg,
+  },
+  minFilterChipApproach: {
+    backgroundColor: Colors.signalLiveBg,
+  },
+  minFilterChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+    maxWidth: 132,
+  },
+  minFilterChipTextExclude: {
+    color: Colors.signalDanger,
+  },
+  minFilterChipTextApproach: {
+    color: Colors.signalLive,
+  },
+  minFilterChipSuggested: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 5.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalAmberBg,
+    borderWidth: 1,
+    borderColor: Colors.signalAmberBorder,
+    borderStyle: 'dashed',
+  },
+  minFilterChipSuggestedText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.signalAmber,
+  },
+  minAddFilterBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Colors.surfaceActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  minAddFilterBtnActive: {
+    backgroundColor: Colors.ctaBg,
+  },
+  minAddInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingTop: 2,
+  },
+  minToastRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 2,
+  },
+  minToastText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Colors.signalLive,
+  },
+  minPersonBlock: {
+    gap: 9,
+  },
+  minPersonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  minAvatar42: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: Colors.surfaceActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  minPersonName: {
+    fontSize: 15.5,
+    fontWeight: '700',
+    letterSpacing: -0.25,
+    color: Colors.inkPrimary,
+  },
+  minPersonRole: {
+    fontSize: 12.5,
+    color: Colors.inkSecondary,
+  },
+  matchPctPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+  },
+  matchPctPillOpen: {
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  matchPctPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.signalLive,
+    fontVariant: ['tabular-nums'],
+  },
+  dimBreakdownPanel: {
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    gap: 6.5,
+  },
+  dimBarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  dimBarLabel: {
+    width: 72,
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  dimBarTrack: {
+    flex: 1,
+    height: 4.5,
+    borderRadius: 3,
+    backgroundColor: Colors.surfaceActive,
+    overflow: 'hidden',
+  },
+  dimBarFill: {
+    height: '100%',
+    borderRadius: 3,
+    backgroundColor: Colors.signalLive,
+  },
+  dimBarVal: {
+    width: 24,
+    textAlign: 'right',
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+    fontVariant: ['tabular-nums'],
+  },
+  minReasonLine: {
+    fontSize: 13.5,
+    lineHeight: 19.5,
+    color: Colors.inkSecondary,
+    letterSpacing: -0.1,
+  },
+  minChatBubble: {
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: Radii.md,
+    gap: 2.5,
+  },
+  minChatBubbleMine: {
+    backgroundColor: Colors.bgScreen,
+    marginRight: 12,
+  },
+  minChatBubblePeer: {
+    backgroundColor: Colors.signalLiveBg,
+    marginLeft: 12,
+  },
+  minChatBubbleText: {
+    fontSize: 12.5,
+    lineHeight: 17.5,
+    color: Colors.inkPrimary,
+  },
+  minDecisionFooter: {
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Colors.borderSubtle,
+    gap: 8,
+  },
+  minSkipBtn: {
+    paddingVertical: 12.5,
+    paddingHorizontal: 20,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.surfaceActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  minSkipBtnText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
+  },
+  minPrivacyCaption: {
+    fontSize: 11.5,
+    color: Colors.inkTertiary,
+    textAlign: 'center',
+    paddingTop: 1,
+  },
+  waitingSecondaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  waitingNextPillBtn: {
+    paddingVertical: 10.5,
+    paddingHorizontal: 13,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.surfaceActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  waitingNextPillText: {
     fontSize: 12.5,
     fontWeight: '700',
     color: Colors.inkPrimary,
