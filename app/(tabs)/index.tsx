@@ -21,6 +21,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import {
+  ArrowLeft,
   ArrowRight,
   ArrowUp,
   Ban,
@@ -95,10 +96,11 @@ import {
 } from '../../src/services/lokaStrategy';
 import { RoundtableParticipant, useTwin } from '../../src/store/TwinContext';
 
-type ScreenViewMode = 'home' | 'results' | 'ledger' | 'intros';
+type ScreenViewMode = 'home' | 'intent' | 'results' | 'ledger' | 'intros';
 type IntrosSubTab = 'waiting' | 'connected';
 type LoungeDetailTab = 'rehearsal' | 'playbooks';
 type ExpertTierFilter = 'all' | 'legend' | 'titan' | 'github_agent';
+type FlowStepStage = 'intent' | 'lounge' | 'optin' | 'mutual';
 
 const CUSTOM_TWIN_MEMORIES_KEY = '@lokachat/twin-custom-memories-v1';
 
@@ -163,7 +165,22 @@ const HOME_FOUNDER_AVATARS = [
   { id: 'graham', source: LEGEND_PORTRAITS.graham },
   { id: 'naval', source: LEGEND_PORTRAITS.naval },
   { id: 'huang', source: LEGEND_PORTRAITS.huang },
+  { id: 'jobs', source: LEGEND_PORTRAITS.jobs },
 ];
+
+function resolveAvoidingLine(rawInput?: string): string {
+  const q = (rawInput || '').toLowerCase();
+  if (/(investor|angel|seed|vc|partner|fund|raise|capital)/.test(q)) {
+    return 'Cold deck blasts, wrong-stage funds & unvetted intros';
+  }
+  if (/(cto|engineer|founding|architect|webrtc|voice|infra|developer)/.test(q)) {
+    return 'Generic recruiter blasts & low-context technical outreach';
+  }
+  if (/(buyer|enterprise|vp|customer|design partner|sales|head of)/.test(q)) {
+    return 'Cold sales pitches & non-decision-maker intros';
+  }
+  return 'Cold mass blasts & low-context intros';
+}
 
 const HOME_PROMPT_CHIPS: Array<{ id: string; label: string; query: string }> = [
   {
@@ -282,8 +299,13 @@ function buildSharedHighlights(
 export default function BroadcastScreen() {
   const router = useRouter();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const intentScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const homeInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
+  const inlineIntentInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const pulseAnim = useRef(new Animated.Value(1)).current;
+  const lastMainViewRef = useRef<'home' | 'intent' | 'results'>('home');
+  const intentRequestIdRef = useRef(0);
+  const lastFetchedIntentSeedRef = useRef('');
 
   const {
     mind,
@@ -299,12 +321,16 @@ export default function BroadcastScreen() {
 
   const twinName = mind.twinName || 'Nora';
 
-  // Core 4-State Navigation: Home (default) | Results | Ledger | Intros
+  // Core 5-State Navigation: Home (Step 1) | Intent Card (Step 2) | Results (Steps 3-4) | Tracker | Intros
   const [viewMode, setViewMode] = useState<ScreenViewMode>('home');
   const [introsSubTab, setIntrosSubTab] = useState<IntrosSubTab>('waiting');
 
-  // Search Inputs (Home + Follow-up)
+  // Search Inputs (Home + Step 2 Intent Draft + Follow-up)
   const [homeDraft, setHomeDraft] = useState('');
+  const [pendingIntentLabel, setPendingIntentLabel] = useState('');
+  const [pendingIntentQuery, setPendingIntentQuery] = useState('');
+  const [editingIntentInline, setEditingIntentInline] = useState(false);
+  const [inlineIntentDraft, setInlineIntentDraft] = useState('');
   const [followUpDraft, setFollowUpDraft] = useState('');
   const [activePromptLabel, setActivePromptLabel] = useState('');
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
@@ -475,35 +501,51 @@ export default function BroadcastScreen() {
     };
   }, []);
 
-  // Refresh Guessed Intent Card + 7 Axiom Interventions as user types on Home Canvas
-  useEffect(() => {
-    let alive = true;
-    const timer = setTimeout(() => {
+  // Fetch/refresh Guessed Intent Card + 7 Axiom Interventions for any ask
+  const refreshIntentCard = useCallback(
+    async (rawText: string, force = false) => {
+      const normalizedSeed = (rawText.trim() || mind.currentGoal || '').trim();
+      if (!force && normalizedSeed && lastFetchedIntentSeedRef.current === normalizedSeed) {
+        return;
+      }
+      lastFetchedIntentSeedRef.current = normalizedSeed;
+      const reqId = intentRequestIdRef.current + 1;
+      intentRequestIdRef.current = reqId;
       setLoadingInterventions(true);
-      fetchInterventionsMobile({
-        rawInput: homeDraft.trim() || mind.currentGoal,
-        twinName,
-        role: mind.role,
-        currentGoal: mind.currentGoal,
-        bias: mind.bias,
-      })
-        .then(res => {
-          if (!alive) return;
-          setIntentCard(res.intentCard);
-          setInterventions(res.interventions);
-          setActiveInterventionIdx(0);
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (alive) setLoadingInterventions(false);
+      try {
+        const res = await fetchInterventionsMobile({
+          rawInput: normalizedSeed,
+          twinName,
+          role: mind.role,
+          currentGoal: mind.currentGoal,
+          bias: mind.bias,
         });
-    }, homeDraft.trim() ? 320 : 0);
+        if (intentRequestIdRef.current !== reqId) return;
+        setIntentCard(res.intentCard);
+        setInterventions(res.interventions);
+        setActiveInterventionIdx(0);
+      } catch {
+        // fallback handled inside fetchInterventionsMobile
+      } finally {
+        if (intentRequestIdRef.current === reqId) {
+          setLoadingInterventions(false);
+        }
+      }
+    },
+    [mind.bias, mind.currentGoal, mind.role, twinName],
+  );
+
+  // Hydrate initial Intent Card on mount and keep in sync when Step 2 ask updates
+  useEffect(() => {
+    const seed = pendingIntentLabel.trim() || homeDraft.trim() || mind.currentGoal;
+    const timer = setTimeout(() => {
+      refreshIntentCard(seed);
+    }, homeDraft.trim() && viewMode === 'home' ? 320 : 0);
 
     return () => {
-      alive = false;
       clearTimeout(timer);
     };
-  }, [homeDraft, mind.bias, mind.currentGoal, mind.role, twinName]);
+  }, [homeDraft, mind.currentGoal, pendingIntentLabel, refreshIntentCard, viewMode]);
 
   // Gentle pulse dot while scouting or rehearsing
   useEffect(() => {
@@ -849,6 +891,7 @@ export default function BroadcastScreen() {
       setActivePromptLabel(cleanLabel);
       setActiveSearchQuery(cleanQuery);
       setTrialBatchLabel(options?.trialLabel ?? null);
+      lastMainViewRef.current = 'results';
       setViewMode('results');
       setHunting(true);
       setHuntScanActive(true);
@@ -1029,11 +1072,39 @@ export default function BroadcastScreen() {
     ],
   );
 
-  // LEAP 1 handlers: Accept / Reject / Different angle / 5-Person Trial / Find Precision Top 3
+  // Step 1 -> Step 2: Proactively push user into dedicated Intent Card confirmation screen
+  const openIntentStep = useCallback(
+    (displayLabel: string, queryText?: string) => {
+      const cleanLabel =
+        displayLabel.trim() ||
+        intentCard?.rawInput ||
+        mind.currentGoal ||
+        HOME_PROMPT_CHIPS[0].label;
+      const cleanQuery = (queryText || cleanLabel).trim();
+
+      Keyboard.dismiss();
+      setHomeDraft(cleanLabel);
+      setPendingIntentLabel(cleanLabel);
+      setPendingIntentQuery(cleanQuery);
+      setInlineIntentDraft(cleanLabel);
+      setEditingIntentInline(false);
+      setAcceptedIntervention(null);
+      setCalibrationToast(null);
+      setFollowUpDraft('');
+      lastMainViewRef.current = 'intent';
+      setViewMode('intent');
+      refreshIntentCard(cleanLabel);
+      intentScrollRef.current?.scrollTo({ y: 0, animated: false });
+    },
+    [intentCard?.rawInput, mind.currentGoal, refreshIntentCard],
+  );
+
+  // LEAP 1 handlers: Apply to card / Skip / Another idea / 5-Person Check / Confirm & Scan
   const handleInterventionAction = useCallback(
     async (action: 'accept' | 'reject' | 'different_angle') => {
       if (!currentIntervention) return;
-      const baseText = homeDraft.trim() || intentCard?.rawInput || mind.currentGoal;
+      const baseText =
+        pendingIntentLabel.trim() || homeDraft.trim() || intentCard?.rawInput || mind.currentGoal;
       await saveCalibrationMobile({
         interventionId: currentIntervention.id,
         category: currentIntervention.category,
@@ -1043,7 +1114,7 @@ export default function BroadcastScreen() {
 
       if (action === 'accept') {
         setAcceptedIntervention(currentIntervention);
-        setCalibrationToast(`Using tip: ${currentIntervention.categoryLabel}`);
+        setCalibrationToast(`Applied to Intent Card · ${currentIntervention.categoryLabel}`);
         setTimeout(() => setCalibrationToast(null), 2200);
         return;
       }
@@ -1067,12 +1138,21 @@ export default function BroadcastScreen() {
       intentCard?.rawInput,
       interventions.length,
       mind.currentGoal,
+      pendingIntentLabel,
     ],
   );
 
   const buildCalibratedQuery = useCallback(() => {
-    const baseLabel = homeDraft.trim() || intentCard?.rawInput || 'Profitable AI SaaS founders';
-    const baseQuery = homeDraft.trim() || intentCard?.recommendedQuery || baseLabel;
+    const baseLabel =
+      pendingIntentLabel.trim() ||
+      homeDraft.trim() ||
+      intentCard?.rawInput ||
+      HOME_PROMPT_CHIPS[0].label;
+    const baseQuery =
+      pendingIntentQuery.trim() ||
+      homeDraft.trim() ||
+      intentCard?.recommendedQuery ||
+      baseLabel;
     if (acceptedIntervention?.refinedQueryDelta) {
       return {
         label: baseLabel,
@@ -1080,10 +1160,18 @@ export default function BroadcastScreen() {
       };
     }
     return { label: baseLabel, query: baseQuery };
-  }, [acceptedIntervention?.refinedQueryDelta, homeDraft, intentCard?.rawInput, intentCard?.recommendedQuery]);
+  }, [
+    acceptedIntervention?.refinedQueryDelta,
+    homeDraft,
+    intentCard?.rawInput,
+    intentCard?.recommendedQuery,
+    pendingIntentLabel,
+    pendingIntentQuery,
+  ]);
 
-  const handleFindPrecisionTop3 = useCallback(() => {
+  const handleConfirmIntentAndScan = useCallback(() => {
     const { label, query } = buildCalibratedQuery();
+    setEditingIntentInline(false);
     setFollowUpDraft('');
     runSearch(label, query, { pageSize: 8, trialLabel: null });
   }, [buildCalibratedQuery, runSearch]);
@@ -1098,57 +1186,118 @@ export default function BroadcastScreen() {
         intentText: label,
       });
     }
+    setEditingIntentInline(false);
     setFollowUpDraft('');
     runSearch(label, query, { pageSize: 5, trialLabel: '5-person check' });
   }, [buildCalibratedQuery, currentIntervention, runSearch]);
 
   const handleEditGoal = useCallback(() => {
-    if (!homeDraft.trim() && intentCard?.rawInput) {
-      setHomeDraft(intentCard.rawInput);
+    const seed = pendingIntentLabel.trim() || homeDraft.trim() || intentCard?.rawInput || '';
+    setInlineIntentDraft(seed);
+    setEditingIntentInline(prev => {
+      const next = !prev;
+      if (next) {
+        setTimeout(() => inlineIntentInputRef.current?.focus(), 80);
+      }
+      return next;
+    });
+  }, [homeDraft, intentCard?.rawInput, pendingIntentLabel]);
+
+  const handleApplyInlineIntentEdit = useCallback(() => {
+    const clean = inlineIntentDraft.trim();
+    if (!clean) {
+      setEditingIntentInline(false);
+      return;
     }
-    homeInputRef.current?.focus();
-  }, [homeDraft, intentCard?.rawInput]);
+    Keyboard.dismiss();
+    setHomeDraft(clean);
+    setPendingIntentLabel(clean);
+    setPendingIntentQuery(clean);
+    setAcceptedIntervention(null);
+    setEditingIntentInline(false);
+    refreshIntentCard(clean);
+    setCalibrationToast('Intent Card updated');
+    setTimeout(() => setCalibrationToast(null), 1800);
+  }, [inlineIntentDraft, refreshIntentCard]);
+
+  const handleBackToAsk = useCallback(() => {
+    Keyboard.dismiss();
+    const seed = pendingIntentLabel.trim() || activePromptLabel.trim() || homeDraft.trim();
+    if (seed) setHomeDraft(seed);
+    lastMainViewRef.current = 'home';
+    setViewMode('home');
+    setTimeout(() => homeInputRef.current?.focus(), 100);
+  }, [activePromptLabel, homeDraft, pendingIntentLabel]);
+
+  const handleReopenIntentCard = useCallback(() => {
+    Keyboard.dismiss();
+    const seedLabel =
+      activePromptLabel.trim() ||
+      pendingIntentLabel.trim() ||
+      homeDraft.trim() ||
+      intentCard?.rawInput ||
+      HOME_PROMPT_CHIPS[0].label;
+    const seedQuery = activeSearchQuery.trim() || pendingIntentQuery.trim() || seedLabel;
+    setHomeDraft(seedLabel);
+    setPendingIntentLabel(seedLabel);
+    setPendingIntentQuery(seedQuery);
+    setInlineIntentDraft(seedLabel);
+    setEditingIntentInline(false);
+    lastMainViewRef.current = 'intent';
+    setViewMode('intent');
+    refreshIntentCard(seedLabel);
+    intentScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [
+    activePromptLabel,
+    activeSearchQuery,
+    homeDraft,
+    intentCard?.rawInput,
+    pendingIntentLabel,
+    pendingIntentQuery,
+    refreshIntentCard,
+  ]);
 
   const handleHomeSubmit = useCallback(() => {
     const clean = homeDraft.trim();
     if (!clean) {
-      handleFindPrecisionTop3();
+      openIntentStep(HOME_PROMPT_CHIPS[0].label, HOME_PROMPT_CHIPS[0].query);
       return;
     }
-    setFollowUpDraft('');
-    const delta = acceptedIntervention?.refinedQueryDelta
-      ? ` ${acceptedIntervention.refinedQueryDelta}`
-      : '';
-    runSearch(clean, `${clean}${delta}`, { pageSize: 8, trialLabel: null });
-  }, [acceptedIntervention?.refinedQueryDelta, handleFindPrecisionTop3, homeDraft, runSearch]);
+    openIntentStep(clean, clean);
+  }, [homeDraft, openIntentStep]);
 
   const handleFollowUpSubmit = useCallback(() => {
     const clean = followUpDraft.trim();
     if (!clean) return;
     setFollowUpDraft('');
-    runSearch(clean, clean);
-  }, [followUpDraft, runSearch]);
+    openIntentStep(clean, clean);
+  }, [followUpDraft, openIntentStep]);
 
   const handleChipPress = useCallback(
     (chip: { id: string; label: string; query: string }) => {
-      setHomeDraft(chip.label);
-      setAcceptedIntervention(null);
-      setFollowUpDraft('');
-      runSearch(chip.label, chip.query, { pageSize: 8, trialLabel: null });
+      openIntentStep(chip.label, chip.query);
     },
-    [runSearch],
+    [openIntentStep],
   );
 
   const handleReturnHome = useCallback(() => {
     Keyboard.dismiss();
+    lastMainViewRef.current = 'home';
     setViewMode('home');
   }, []);
 
   const handleToggleLedger = useCallback(() => {
     Keyboard.dismiss();
     if (viewMode === 'ledger') {
-      setViewMode(activeSearchQuery ? 'results' : 'home');
+      const target =
+        lastMainViewRef.current === 'results' && !activeSearchQuery
+          ? 'home'
+          : lastMainViewRef.current;
+      setViewMode(target);
       return;
+    }
+    if (viewMode === 'home' || viewMode === 'intent' || viewMode === 'results') {
+      lastMainViewRef.current = viewMode;
     }
     loadLedgerBetsMobile()
       .then(res => setLedgerBets(res.bets))
@@ -1162,8 +1311,15 @@ export default function BroadcastScreen() {
   const handleToggleIntros = useCallback(() => {
     Keyboard.dismiss();
     if (viewMode === 'intros') {
-      setViewMode(activeSearchQuery ? 'results' : 'home');
+      const target =
+        lastMainViewRef.current === 'results' && !activeSearchQuery
+          ? 'home'
+          : lastMainViewRef.current;
+      setViewMode(target);
       return;
+    }
+    if (viewMode === 'home' || viewMode === 'intent' || viewMode === 'results') {
+      lastMainViewRef.current = viewMode;
     }
     if (waitingItems.length > 0) {
       setIntrosSubTab('waiting');
@@ -2104,6 +2260,117 @@ export default function BroadcastScreen() {
     }
   }, [rotateVaultKey, rotatingNostrKey]);
 
+  const resultsFlowStage = useMemo<FlowStepStage>(() => {
+    if (!activeLoungeCandidate || hunting || huntScanActive) return 'lounge';
+    const decision = getDecisionStatus(activeLoungeCandidate.key);
+    const linkAccepted = activeLoungeReceptionLink?.counterpartyDecision === 'accepted';
+    if (decision === 'connected' || linkAccepted) return 'mutual';
+    if (decision === 'approved' || Boolean(activeLoungeLockedBet)) return 'optin';
+    return 'lounge';
+  }, [
+    activeLoungeCandidate,
+    activeLoungeLockedBet,
+    activeLoungeReceptionLink?.counterpartyDecision,
+    getDecisionStatus,
+    huntScanActive,
+    hunting,
+  ]);
+
+  const renderFlowStepper = (stage: FlowStepStage) => {
+    const steps: Array<{
+      id: string;
+      label: string;
+      done: boolean;
+      active: boolean;
+      onPress?: () => void;
+    }> = [
+      {
+        id: 'ask',
+        label: '1. Ask',
+        done: true,
+        active: false,
+        onPress: handleReturnHome,
+      },
+      {
+        id: 'intent',
+        label: '2. Intent Card',
+        done: stage !== 'intent',
+        active: stage === 'intent',
+        onPress: stage !== 'intent' ? handleReopenIntentCard : undefined,
+      },
+      {
+        id: 'lounge',
+        label: '3. Twin Lounge',
+        done: stage === 'optin' || stage === 'mutual',
+        active: stage === 'lounge',
+        onPress:
+          stage === 'intent' && candidates.length > 0
+            ? () => {
+                lastMainViewRef.current = 'results';
+                setViewMode('results');
+              }
+            : undefined,
+      },
+      {
+        id: 'optin',
+        label: '4. Double Opt-In',
+        done: stage === 'mutual',
+        active: stage === 'optin',
+      },
+    ];
+
+    return (
+      <View style={styles.flowStepperShell}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.flowStepperContent}
+        >
+          {steps.map((step, idx) => {
+            const pillStyle = [
+              styles.flowStepPill,
+              step.done && styles.flowStepPillDone,
+              step.active && styles.flowStepPillActive,
+            ];
+            const textStyle = [
+              styles.flowStepText,
+              step.done && styles.flowStepTextDone,
+              step.active && styles.flowStepTextActive,
+            ];
+
+            const inner = (
+              <>
+                {step.done ? (
+                  <Check color={Colors.signalLive} size={10.5} strokeWidth={2.8} />
+                ) : null}
+                <Text style={textStyle} numberOfLines={1}>
+                  {step.label}
+                </Text>
+              </>
+            );
+
+            return (
+              <React.Fragment key={step.id}>
+                {idx > 0 ? <Text style={styles.flowStepArrow}>→</Text> : null}
+                {step.onPress ? (
+                  <Pressable
+                    onPress={step.onPress}
+                    style={({ pressed }) => [...pillStyle, pressed && styles.pressed]}
+                    accessibilityLabel={`Go to ${step.label}`}
+                  >
+                    {inner}
+                  </Pressable>
+                ) : (
+                  <View style={pillStyle}>{inner}</View>
+                )}
+              </React.Fragment>
+            );
+          })}
+        </ScrollView>
+      </View>
+    );
+  };
+
   const renderApiKeyPromptCard = (compact = false) => (
     <View style={[styles.apiPromptCard, compact && styles.apiPromptCardCompact]}>
       <View style={styles.apiPromptHeader}>
@@ -2237,7 +2504,7 @@ export default function BroadcastScreen() {
           keyboardVerticalOffset={0}
         >
           {/* =================================================================
-              STATE A — BOARDY HOME CANVAS + GUESSED INTENT & AXIOM INTERVENTION
+              STEP 1 — ULTRA-CLEAN SINGLE-SCREEN HOME CANVAS (ASK)
              ================================================================= */}
           {viewMode === 'home' ? (
             <ScrollView
@@ -2247,7 +2514,7 @@ export default function BroadcastScreen() {
               keyboardShouldPersistTaps="handled"
             >
               <View style={styles.homeHeroBlock}>
-                {/* Overlapping Circular Founder Avatars */}
+                {/* 6 Overlapping Circular Real Founder Avatars */}
                 <View style={styles.avatarStack}>
                   {HOME_FOUNDER_AVATARS.map((item, idx) => (
                     <View
@@ -2268,8 +2535,8 @@ export default function BroadcastScreen() {
 
                 {/* Calm Subtitle */}
                 <Text style={styles.homeSubtitle}>
-                  {twinName} finds the 3 best people to meet, previews the conversation privately,
-                  and never reaches out until you say go.
+                  {twinName} builds your Intent Card, previews top matches privately, and only
+                  introduces on mutual yes.
                 </Text>
 
                 {/* Pure White Rounded Pill Search Bar */}
@@ -2296,13 +2563,13 @@ export default function BroadcastScreen() {
                   <Pressable
                     onPress={handleHomeSubmit}
                     style={({ pressed }) => [styles.homeFindBtn, pressed && styles.pressed]}
-                    accessibilityLabel="Find top 3"
+                    accessibilityLabel="Continue to Intent Card"
                   >
                     <Text style={styles.homeFindBtnText}>Find →</Text>
                   </Pressable>
                 </View>
 
-                {/* 4 Soft Quick Chips */}
+                {/* 4 Soft Quick Topic Chips */}
                 <View style={styles.promptChipsWrap}>
                   {HOME_PROMPT_CHIPS.map(chip => {
                     const selected = homeDraft.trim() === chip.label;
@@ -2328,74 +2595,18 @@ export default function BroadcastScreen() {
                     );
                   })}
                 </View>
+
+                {/* Lightweight 1-Line 4-Step Flow Preview */}
+                <View style={styles.homeFlowPreviewPill}>
+                  <Text style={styles.homeFlowPreviewText} numberOfLines={1}>
+                    <Text style={styles.homeFlowPreviewCurrent}>1. Ask</Text>
+                    {' · 2. Intent Card · 3. Twin Lounge · 4. Mutual Intro'}
+                  </Text>
+                </View>
               </View>
 
-              {/* ===============================================================
-                  YOUR GOAL CARD + SINGLE SIMPLE TIP CARD
-                 =============================================================== */}
-              <View style={styles.strategyHomeStack}>
-                {calibrationToast ? (
-                  <View style={styles.calibrationToast}>
-                    <Check color={Colors.signalLive} size={12.5} strokeWidth={2.5} />
-                    <Text style={styles.calibrationToastText}>{calibrationToast}</Text>
-                  </View>
-                ) : null}
-
-                {/* Your Goal Card */}
-                {intentCard ? (
-                  <View style={styles.intentCard}>
-                    <View style={styles.intentCardTop}>
-                      <Text style={styles.goalCardTitle}>Your goal</Text>
-                      <View style={styles.goalHeaderLinks}>
-                        <Pressable
-                          onPress={handleEditGoal}
-                          style={({ pressed }) => [styles.goalHeaderAction, pressed && styles.pressed]}
-                        >
-                          <Text style={styles.goalHeaderActionText}>Edit</Text>
-                        </Pressable>
-                        <Text style={styles.goalHeaderDot}>·</Text>
-                        <Pressable
-                          onPress={handleFivePersonTrial}
-                          style={({ pressed }) => [styles.goalHeaderAction, pressed && styles.pressed]}
-                        >
-                          <Text style={styles.goalHeaderActionText}>5-person check</Text>
-                        </Pressable>
-                      </View>
-                    </View>
-
-                    <View style={styles.goalLinesStack}>
-                      <View style={styles.goalLineRow}>
-                        <Text style={styles.goalLineLabel}>Looking for</Text>
-                        <Text style={styles.goalLineValue}>{intentCard.targetArchetype}</Text>
-                      </View>
-                      <View style={styles.goalLineRow}>
-                        <Text style={styles.goalLineLabel}>Avoiding</Text>
-                        <Text style={styles.goalLineValue}>
-                          Cold mass blasts &amp; low-context intros
-                        </Text>
-                      </View>
-                      <View style={styles.goalLineRow}>
-                        <Text style={styles.goalLineLabel}>Approach</Text>
-                        <Text style={styles.goalLineValue}>
-                          {acceptedIntervention
-                            ? acceptedIntervention.title
-                            : intentCard.guessedObjective}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <Pressable
-                      onPress={handleFindPrecisionTop3}
-                      style={({ pressed }) => [styles.precisionTop3Btn, pressed && styles.pressed]}
-                    >
-                      <Text style={styles.precisionTop3BtnText} numberOfLines={1}>
-                        Find top 3 →
-                      </Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-
-                {/* Compact Studio Capabilities Quick Bar (Voice Room · 46 Experts · Twin Memory · Nostr E2E) */}
+              {/* Bottom 4 Studio Capabilities Pills + Subtle Privacy Footer */}
+              <View style={styles.homeBottomDock}>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
@@ -2438,97 +2649,248 @@ export default function BroadcastScreen() {
                   </Pressable>
                 </ScrollView>
 
-                {/* Single Quiet Tip Card */}
-                {currentIntervention ? (
-                  <View style={styles.interventionCard}>
-                    <View style={styles.interventionHeader}>
-                      <View style={styles.categoryChip}>
-                        <Text style={styles.categoryChipText}>
-                          Tip · {currentIntervention.categoryLabel}
-                        </Text>
-                      </View>
-                      {acceptedIntervention?.id === currentIntervention.id ? (
-                        <View style={styles.emeraldCuePill}>
-                          <Check color={Colors.signalLive} size={10.5} strokeWidth={2.5} />
-                          <Text style={styles.emeraldCueText}>Using</Text>
-                        </View>
-                      ) : null}
-                    </View>
-
-                    <Text style={styles.tipSentenceText}>{currentIntervention.whereToMove}</Text>
-                    <Text style={styles.tipTradeoffText}>
-                      Trade-off: {currentIntervention.cost}
-                    </Text>
-
-                    {/* Use this / Skip / Another idea */}
-                    <View style={styles.calibrationBtnRow}>
-                      <Pressable
-                        onPress={() => handleInterventionAction('accept')}
-                        style={({ pressed }) => [
-                          styles.calBtn,
-                          acceptedIntervention?.id === currentIntervention.id &&
-                            styles.calBtnAccepted,
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        <Check
-                          color={
-                            acceptedIntervention?.id === currentIntervention.id
-                              ? Colors.signalLive
-                              : Colors.inkPrimary
-                          }
-                          size={12.5}
-                          strokeWidth={2.3}
-                        />
-                        <Text
-                          style={[
-                            styles.calBtnText,
-                            acceptedIntervention?.id === currentIntervention.id &&
-                              styles.calBtnTextAccepted,
-                          ]}
-                        >
-                          Use this
-                        </Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={() => handleInterventionAction('reject')}
-                        style={({ pressed }) => [styles.calBtn, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.calBtnText}>Skip</Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={() => handleInterventionAction('different_angle')}
-                        style={({ pressed }) => [styles.calBtn, pressed && styles.pressed]}
-                      >
-                        <RefreshCw color={Colors.inkSecondary} size={11.5} strokeWidth={2} />
-                        <Text style={styles.calBtnText}>Another idea</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ) : loadingInterventions ? (
-                  <View style={styles.scoutingCard}>
-                    <ActivityIndicator size="small" color={Colors.inkSecondary} />
-                    <Text style={styles.scoutingCardBody}>
-                      {twinName} is preparing a quick suggestion…
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-
-              {/* Subtle Bottom Trust Note */}
-              <View style={styles.homeTrustFooter}>
-                <ShieldCheck color={Colors.inkTertiary} size={13} strokeWidth={1.8} />
-                <Text style={styles.homeTrustText}>
-                  Private prep · {twinName} never contacts anyone without your go-ahead
-                </Text>
+                <View style={styles.homeTrustFooter}>
+                  <ShieldCheck color={Colors.inkTertiary} size={13} strokeWidth={1.8} />
+                  <Text style={styles.homeTrustText}>
+                    Private prep · {twinName} never contacts anyone without your go-ahead
+                  </Text>
+                </View>
               </View>
             </ScrollView>
           ) : null}
 
           {/* =================================================================
-              STATE B — PRECISION TOP 3 RESULTS (PURE HUMAN SIMPLICITY)
+              STEP 2 — PROACTIVELY PUSHED INTENT CARD CONFIRMATION SCREEN
+             ================================================================= */}
+          {viewMode === 'intent' ? (
+            <ScrollView
+              ref={intentScrollRef}
+              style={styles.flex1}
+              contentContainerStyle={styles.intentStepScrollContent}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {/* Top 4-Step Linear Progress Bar */}
+              {renderFlowStepper('intent')}
+
+              {calibrationToast ? (
+                <View style={styles.calibrationToast}>
+                  <Check color={Colors.signalLive} size={12.5} strokeWidth={2.5} />
+                  <Text style={styles.calibrationToastText}>{calibrationToast}</Text>
+                </View>
+              ) : null}
+
+              {/* Main Intent Card */}
+              <View style={styles.intentCard}>
+                <View style={styles.intentCardHeaderBlock}>
+                  <View style={styles.intentCardTop}>
+                    <Text style={styles.intentStepCardTitle}>Your Intent Card</Text>
+                    <View style={styles.goalHeaderLinks}>
+                      <Pressable
+                        onPress={handleEditGoal}
+                        style={({ pressed }) => [styles.goalHeaderAction, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.goalHeaderActionText}>
+                          {editingIntentInline ? 'Close' : 'Edit'}
+                        </Text>
+                      </Pressable>
+                      <Text style={styles.goalHeaderDot}>·</Text>
+                      <Pressable
+                        onPress={handleFivePersonTrial}
+                        style={({ pressed }) => [styles.goalHeaderAction, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.goalHeaderActionText}>5-person check</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  <Text style={styles.intentStepCardExplain}>
+                    Confirm who {twinName} should scout and how to frame the intro before scanning.
+                  </Text>
+                </View>
+
+                {/* Inline Ask Preview or Inline Editor */}
+                {editingIntentInline ? (
+                  <View style={styles.inlineEditWrap}>
+                    <TextInput
+                      ref={inlineIntentInputRef}
+                      value={inlineIntentDraft}
+                      onChangeText={setInlineIntentDraft}
+                      onSubmitEditing={handleApplyInlineIntentEdit}
+                      returnKeyType="done"
+                      placeholder="Who do you want to meet?"
+                      placeholderTextColor={Colors.inkTertiary}
+                      style={styles.inlineEditInput}
+                    />
+                    <Pressable
+                      onPress={handleApplyInlineIntentEdit}
+                      style={({ pressed }) => [styles.inlineEditSaveBtn, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.inlineEditSaveBtnText}>Update</Text>
+                    </Pressable>
+                  </View>
+                ) : pendingIntentLabel || intentCard?.rawInput ? (
+                  <View style={styles.intentAskContextChip}>
+                    <Text style={styles.intentAskContextLabel}>Ask</Text>
+                    <Text style={styles.intentAskContextValue} numberOfLines={2}>
+                      {pendingIntentLabel || intentCard?.rawInput}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {/* Looking for / Avoiding / Approach */}
+                {intentCard ? (
+                  <View style={styles.intentSpecBox}>
+                    <View style={styles.goalLineRow}>
+                      <Text style={styles.goalLineLabel}>Looking for</Text>
+                      <Text style={styles.goalLineValue}>{intentCard.targetArchetype}</Text>
+                    </View>
+                    <View style={styles.intentSpecDivider} />
+                    <View style={styles.goalLineRow}>
+                      <Text style={styles.goalLineLabel}>Avoiding</Text>
+                      <Text style={styles.goalLineValue}>
+                        {resolveAvoidingLine(pendingIntentLabel || intentCard.rawInput)}
+                      </Text>
+                    </View>
+                    <View style={styles.intentSpecDivider} />
+                    <View style={styles.goalLineRow}>
+                      <Text style={styles.goalLineLabel}>Approach</Text>
+                      <View style={styles.intentApproachCol}>
+                        <Text style={styles.goalLineValue}>
+                          {acceptedIntervention
+                            ? acceptedIntervention.title
+                            : intentCard.guessedObjective}
+                        </Text>
+                        {acceptedIntervention ? (
+                          <View style={styles.intentAppliedInlineBadge}>
+                            <Check color={Colors.signalLive} size={10} strokeWidth={2.7} />
+                            <Text style={styles.intentAppliedInlineText}>
+                              Upgraded · {acceptedIntervention.categoryLabel}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.loungeChatLoading}>
+                    <ActivityIndicator size="small" color={Colors.inkSecondary} />
+                    <Text style={styles.loungeChatLoadingText}>
+                      {twinName} is drafting your Intent Card…
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Single Suggested Upgrade Card */}
+              {currentIntervention ? (
+                <View style={styles.interventionCard}>
+                  <View style={styles.interventionHeader}>
+                    <View style={styles.categoryChip}>
+                      <Text style={styles.categoryChipText}>
+                        Suggested upgrade · {currentIntervention.categoryLabel}
+                      </Text>
+                    </View>
+                    {acceptedIntervention?.id === currentIntervention.id ? (
+                      <View style={styles.emeraldCuePill}>
+                        <Check color={Colors.signalLive} size={10.5} strokeWidth={2.5} />
+                        <Text style={styles.emeraldCueText}>Applied</Text>
+                      </View>
+                    ) : null}
+                  </View>
+
+                  <Text style={styles.tipSentenceText}>{currentIntervention.whereToMove}</Text>
+                  <Text style={styles.tipTradeoffText}>
+                    Trade-off: {currentIntervention.cost}
+                  </Text>
+
+                  {/* Apply to card / Skip / Another idea */}
+                  <View style={styles.calibrationBtnRow}>
+                    <Pressable
+                      onPress={() => handleInterventionAction('accept')}
+                      style={({ pressed }) => [
+                        styles.calBtn,
+                        acceptedIntervention?.id === currentIntervention.id &&
+                          styles.calBtnAccepted,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Check
+                        color={
+                          acceptedIntervention?.id === currentIntervention.id
+                            ? Colors.signalLive
+                            : Colors.inkPrimary
+                        }
+                        size={12.5}
+                        strokeWidth={2.3}
+                      />
+                      <Text
+                        style={[
+                          styles.calBtnText,
+                          acceptedIntervention?.id === currentIntervention.id &&
+                            styles.calBtnTextAccepted,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {acceptedIntervention?.id === currentIntervention.id
+                          ? 'Applied'
+                          : 'Apply to card'}
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => handleInterventionAction('reject')}
+                      style={({ pressed }) => [styles.calBtnCompact, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.calBtnText}>Skip</Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => handleInterventionAction('different_angle')}
+                      style={({ pressed }) => [styles.calBtn, pressed && styles.pressed]}
+                    >
+                      <RefreshCw color={Colors.inkSecondary} size={11.5} strokeWidth={2} />
+                      <Text style={styles.calBtnText} numberOfLines={1}>
+                        Another idea
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : loadingInterventions ? (
+                <View style={styles.scoutingCard}>
+                  <ActivityIndicator size="small" color={Colors.inkSecondary} />
+                  <Text style={styles.scoutingCardBody}>
+                    {twinName} is preparing a quick upgrade suggestion…
+                  </Text>
+                </View>
+              ) : null}
+
+              {/* Prominent Primary Confirmation CTA + Back to Step 1 */}
+              <View style={styles.intentConfirmStack}>
+                <Pressable
+                  onPress={handleConfirmIntentAndScan}
+                  style={({ pressed }) => [styles.intentConfirmPrimaryBtn, pressed && styles.pressed]}
+                  accessibilityLabel="Confirm Intent Card and start scanning"
+                >
+                  <Text style={styles.intentConfirmPrimaryBtnText} numberOfLines={1}>
+                    Confirm Intent Card &amp; Scan →
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleBackToAsk}
+                  style={({ pressed }) => [styles.intentBackAskBtn, pressed && styles.pressed]}
+                  accessibilityLabel="Back to edit ask"
+                >
+                  <ArrowLeft color={Colors.inkSecondary} size={14} strokeWidth={2.1} />
+                  <Text style={styles.intentBackAskBtnText}>Edit ask</Text>
+                </Pressable>
+              </View>
+            </ScrollView>
+          ) : null}
+
+          {/* =================================================================
+              STEPS 3 & 4 — SCANNER -> TWIN LOUNGE -> DOUBLE OPT-IN RESULTS
              ================================================================= */}
           {viewMode === 'results' ? (
             <View style={styles.flex1}>
@@ -2539,6 +2901,9 @@ export default function BroadcastScreen() {
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
               >
+                {/* Unified Top 4-Step Linear Progress Bar (tappable back to Ask or Intent Card) */}
+                {renderFlowStepper(resultsFlowStage)}
+
                 {/* Right-Aligned Dark Obsidian User Prompt Bubble */}
                 <View style={styles.userBubbleRow}>
                   <View style={styles.userBubble}>
@@ -5373,14 +5738,15 @@ const styles = StyleSheet.create({
      ================================================================= */
   homeScrollContent: {
     flexGrow: 1,
+    justifyContent: 'space-between',
     paddingHorizontal: 18,
-    paddingTop: 14,
-    paddingBottom: 28,
-    gap: 18,
+    paddingTop: 28,
+    paddingBottom: 24,
+    gap: 24,
   },
   homeHeroBlock: {
     alignItems: 'center',
-    paddingTop: 8,
+    paddingTop: 18,
   },
   avatarStack: {
     flexDirection: 'row',
@@ -8746,5 +9112,237 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginTop: 4,
+  },
+
+  /* =================================================================
+     4-STEP LINEAR FLOW STEPPER + HOME PREVIEW + STEP 2 INTENT CARD
+     ================================================================= */
+  homeFlowPreviewPill: {
+    marginTop: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    maxWidth: '100%',
+  },
+  homeFlowPreviewText: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    color: Colors.inkTertiary,
+    letterSpacing: -0.1,
+    textAlign: 'center',
+  },
+  homeFlowPreviewCurrent: {
+    fontWeight: '700',
+    color: Colors.inkPrimary,
+  },
+  homeBottomDock: {
+    gap: 12,
+    paddingTop: 8,
+  },
+  flowStepperShell: {
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgChassis,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    paddingVertical: 5,
+    paddingHorizontal: 6,
+    ...Shadows.buttonLight,
+  },
+  flowStepperContent: {
+    flexGrow: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  flowStepPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  flowStepPillDone: {
+    backgroundColor: Colors.signalLiveBg,
+    borderColor: Colors.signalLiveBorder,
+  },
+  flowStepPillActive: {
+    backgroundColor: Colors.ctaBg,
+    borderColor: Colors.ctaBg,
+  },
+  flowStepText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.inkTertiary,
+    letterSpacing: -0.1,
+  },
+  flowStepTextDone: {
+    color: Colors.signalLive,
+  },
+  flowStepTextActive: {
+    color: Colors.ctaInk,
+    fontWeight: '700',
+  },
+  flowStepArrow: {
+    fontSize: 10.5,
+    color: Colors.inkMuted,
+  },
+  intentStepScrollContent: {
+    flexGrow: 1,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 32,
+    gap: 13,
+  },
+  intentCardHeaderBlock: {
+    gap: 4,
+  },
+  intentStepCardTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: -0.35,
+    color: Colors.inkPrimary,
+  },
+  intentStepCardExplain: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: Colors.inkSecondary,
+  },
+  intentAskContextChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8.5,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  intentAskContextLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    color: Colors.inkTertiary,
+  },
+  intentAskContextValue: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.inkPrimary,
+  },
+  inlineEditWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingLeft: 12,
+    paddingRight: 6,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+  },
+  inlineEditInput: {
+    flex: 1,
+    fontSize: 13.5,
+    color: Colors.inkPrimary,
+    paddingVertical: 6,
+  },
+  inlineEditSaveBtn: {
+    paddingHorizontal: 13,
+    paddingVertical: 7.5,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+  },
+  inlineEditSaveBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.ctaInk,
+  },
+  intentSpecBox: {
+    padding: 13,
+    borderRadius: Radii.lg,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 9,
+  },
+  intentSpecDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Colors.borderSubtle,
+  },
+  intentApproachCol: {
+    flex: 1,
+    gap: 5,
+  },
+  intentAppliedInlineBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.signalLiveBg,
+    borderWidth: 1,
+    borderColor: Colors.signalLiveBorder,
+  },
+  intentAppliedInlineText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: Colors.signalLive,
+  },
+  calBtnCompact: {
+    paddingVertical: 8.5,
+    paddingHorizontal: 13,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.bgScreen,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  intentConfirmStack: {
+    gap: 10,
+    paddingTop: 4,
+  },
+  intentConfirmPrimaryBtn: {
+    width: '100%',
+    height: 52,
+    paddingHorizontal: 20,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.ctaBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.buttonDark,
+  },
+  intentConfirmPrimaryBtnText: {
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    color: Colors.ctaInk,
+  },
+  intentBackAskBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    alignSelf: 'center',
+  },
+  intentBackAskBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.inkSecondary,
   },
 });
